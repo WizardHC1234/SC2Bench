@@ -6,7 +6,7 @@ search. Unit ownership and combat commands remain with ActCombatMission.
 from __future__ import annotations
 
 from collections import Counter
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from math import ceil, cos, pi, sin
 from typing import Optional
 
@@ -24,6 +24,19 @@ class SearchTarget:
     tag: Optional[int] = None
 
 
+@dataclass
+class SearchParty:
+    """Virtual search membership; never changes the public combat group."""
+
+    flying: bool
+    tags: set[int] = field(default_factory=set)
+    current: Optional[SearchTarget] = None
+    approach: Optional[Point2] = None
+    best_distance: float = float("inf")
+    progress_at: float = 0.0
+    retry: dict[str, tuple[float, str]] = field(default_factory=dict)
+
+
 class ClearMapSearch:
     """Keep a stable shared objective; search progress survives local combat."""
 
@@ -38,9 +51,114 @@ class ClearMapSearch:
         self._retry: dict[str, tuple[float, str]] = {}
         self._best_distance = float("inf")
         self._progress_at = 0.0
-        self._next_sweep = 0.0
+        self._patrolling = False
         self._initialized = False
         self._approach: Optional[Point2] = None
+        self._parties: list[SearchParty] = []
+
+    def _sync_parties(self, members):
+        """Preserve survivors and fill gaps without changing mission ownership."""
+        pools = {flying: {int(unit.tag): unit for unit in members
+                          if bool(unit.is_flying) == flying} for flying in (False, True)}
+        pools = {flying: units for flying, units in pools.items() if units}
+        count = min(len(members), 4, max(2, ceil(len(members) / 6)))
+        wanted = {flying: 1 for flying in pools}
+        while sum(wanted.values()) < count:
+            available = [kind for kind in pools if wanted[kind] < len(pools[kind])]
+            if not available:
+                break
+            kind = max(available, key=lambda kind: len(pools[kind]) / wanted[kind])
+            wanted[kind] += 1
+        parties = []
+        for flying, pool in pools.items():
+            existing = [party for party in self._parties if party.flying == flying][:wanted[flying]]
+            for party in existing:
+                party.tags.intersection_update(pool)
+            while len(existing) < wanted[flying]:
+                existing.append(SearchParty(flying))
+            assigned = set().union(*(party.tags for party in existing))
+            for tag in sorted(set(pool) - assigned):
+                min(existing, key=lambda party: len(party.tags)).tags.add(tag)
+            for party in existing:
+                if not party.tags:
+                    donor = max(existing, key=lambda candidate: len(candidate.tags))
+                    tag = max(donor.tags)
+                    donor.tags.remove(tag)
+                    party.tags.add(tag)
+                    party.current, party.approach = None, None
+            parties.extend(existing)
+        self._parties = parties
+
+    def search_parties(self, members):
+        """Disjoint owned subsets, with distinct reachable search objectives."""
+        by_tag = {int(unit.tag): unit for unit in members}
+        return [([by_tag[tag] for tag in sorted(party.tags) if tag in by_tag], party.approach)
+                for party in self._parties]
+
+    async def _search(self, ai, members, now):
+        by_tag = {int(unit.tag): unit for unit in members}
+        for party in self._parties:
+            party.retry = {key: row for key, row in party.retry.items() if row[0] > now}
+        # A point inaccessible to ground can still be searched by air.
+        self._skipped = (set.intersection(*(set(party.retry) for party in self._parties))
+                         if self._parties else set())
+        if self.route and self.visited and len(self.visited | self._skipped) == len(self.route):
+            self.sweeps += 1
+            self.visited.clear()
+            self._skipped.clear()
+            # Fully visible terrain still needs a continuous patrol. Merely
+            # re-adding every visible point would instantly finish that sweep
+            # and leave the whole mission without any movement objective.
+            self._patrolling = all(ai.is_visible(point.position) for point in self.route)
+            if not self._patrolling:
+                self.visited.update(point.key for point in self.route if ai.is_visible(point.position))
+        if self._patrolling:
+            self.visited.update(point.key for point in self.route
+                                if any(unit.distance_to(point.position) <= 2 for unit in members))
+        reserved = {id(party): party.current.position for party in self._parties
+                    if party.current is not None and party.current.key not in self.visited
+                    and party.current.key not in party.retry}
+        for party in self._parties:
+            reserved.pop(id(party), None)
+            units = [by_tag[tag] for tag in party.tags if tag in by_tag]
+            origin = Point2((sum(unit.position.x for unit in units) / len(units),
+                             sum(unit.position.y for unit in units) / len(units)))
+            points = [point for point in self.route if point.key not in self.visited
+                      and point.key not in party.retry
+                      and all(point.position.distance_to(other) >= 12 for other in reserved.values())]
+            points.sort(key=lambda point: (
+                not (party.current and party.current.key == point.key),
+                origin.distance_to(point.position), point.key,
+            ))
+            previous = party.current
+            previous_approach = party.approach
+            party.current, party.approach = None, None
+            for target in points:
+                same = previous is not None and previous.key == target.key
+                distance = min(unit.distance_to(target.position) for unit in units)
+                if same:
+                    if distance < party.best_distance - 1:
+                        party.best_distance, party.progress_at = distance, now
+                    if now - party.progress_at >= 20:
+                        party.retry[target.key] = (now + 30, "movement_stalled")
+                        continue
+                approach = (previous_approach if same and previous_approach is not None
+                            else await self._reachable(ai, target, units, False, 7))
+                if approach is None:
+                    party.retry[target.key] = (now + 30, "unreachable")
+                    continue
+                if not same:
+                    party.best_distance, party.progress_at = distance, now
+                party.current, party.approach = target, approach
+                reserved[id(party)] = target.position
+                break
+        self._skipped = (set.intersection(*(set(party.retry) for party in self._parties))
+                         if self._parties else set())
+        active = next((party for party in self._parties if party.current is not None), None)
+        self.current = active.current if active else None
+        self._approach = active.approach if active else None
+        self.phase = "searching" if active else "waiting"
+        return self._approach
 
     @staticmethod
     def _zone(registry, point):
@@ -146,19 +264,39 @@ class ClearMapSearch:
     async def update(self, ai, registry, members, can_hit, attack_range, *,
                      in_contact=False, can_transport=False, check_weapons=True):
         now = float(ai.time)
+        was_engaging = self.phase == "engaging"
         members = list(members)
         visible = self._observe(ai, registry)
+        visible.update({int(unit.tag): unit for unit in getattr(ai, "enemy_units", ())
+                        if is_currently_visible_enemy(unit)})
         if not self._initialized:
             self._make_route(ai, registry)
         self._retry = {key: row for key, row in self._retry.items() if row[0] > now}
+        self._sync_parties(members)
         if not members:
             return self._approach
         origin = Point2((sum(unit.position.x for unit in members) / len(members),
                          sum(unit.position.y for unit in members) / len(members)))
         # Seeing a search point counts as inspecting it, not clearing the map.
-        self.visited.update(point.key for point in self.route if ai.is_visible(point.position))
+        visible_points = {point.key for point in self.route if ai.is_visible(point.position)}
+        if self._patrolling and len(visible_points) < len(self.route):
+            # Fog returning is a new reason to inspect those places first.
+            self._patrolling = False
+            self.visited = visible_points
+        if not self._patrolling:
+            self.visited.update(visible_points)
+        else:
+            by_tag = {int(unit.tag): unit for unit in members}
+            for party in self._parties:
+                if party.current is not None and party.approach is not None and any(
+                    by_tag[tag].distance_to(party.approach) <= 2 for tag in party.tags if tag in by_tag
+                ):
+                    self.visited.add(party.current.key)
         candidates = []
-        for target in self._known.values():
+        objectives = list(self._known.values()) + [SearchTarget(
+            f"unit:{tag}", unit.position, "visible_unit", self._zone(registry, unit.position), tag,
+        ) for tag, unit in visible.items() if not getattr(unit, "is_structure", False)]
+        for target in objectives:
             unit = visible.get(target.tag)
             if unit is not None:
                 reason = None
@@ -177,31 +315,23 @@ class ClearMapSearch:
             if target.key not in self._retry:
                 candidates.append(target)
         candidates.sort(key=lambda target: (
-            target.kind != "visible_structure",
+            {"visible_structure": 0, "visible_unit": 1, "last_seen_structure": 2}[target.kind],
             not (self.current and target.key == self.current.key),
             origin.distance_to(target.position), target.key,
         ))
-        if in_contact and self.current is not None and self.current.key not in self._retry:
+        if in_contact and not candidates and self.current is not None and self.current.key not in self._retry:
             self.phase = "engaging"
             self._progress_at = now
+            for party in self._parties:
+                party.progress_at = now
             return self._approach or self.current.position
-        if self.route and len(self.visited | self._skipped) == len(self.route) and now >= self._next_sweep:
-            self.sweeps += 1
-            self.visited.clear()
-            self._skipped.clear()
-            self._next_sweep = now + 30
-            self.visited.update(point.key for point in self.route if ai.is_visible(point.position))
-        points = [point for point in self.route if point.key not in self.visited
-                  and point.key not in self._skipped and point.key not in self._retry]
-        points.sort(key=lambda target: (
-            not (self.current and target.key == self.current.key), origin.distance_to(target.position), target.key,
-        ))
-        candidates.extend(points)
         previous = self.current
         for target in candidates:
             same = previous is not None and previous.key == target.key
             if same:
                 distance = min(unit.distance_to(target.position) for unit in members)
+                if in_contact:
+                    self._progress_at = now
                 if distance < self._best_distance - 1:
                     self._best_distance, self._progress_at = distance, now
                 if now - self._progress_at >= 20:
@@ -213,6 +343,11 @@ class ClearMapSearch:
                 enemy = visible.get(target.tag)
                 reach = max((attack_range(unit, enemy) for unit in members), default=0) if enemy else 7
                 approach = await self._reachable(ai, target, members, can_transport, max(0, reach - .5))
+                if (approach is None and enemy is not None
+                        and any(unit.is_flying and can_hit(unit, enemy) for unit in members)):
+                    # Ground path failure must not hide a target that this
+                    # mission's airborne attackers can actually destroy.
+                    approach = target.position
             if approach is None:
                 self._block(target, now, "unreachable")
                 continue
@@ -220,11 +355,16 @@ class ClearMapSearch:
                 self._best_distance = min(unit.distance_to(target.position) for unit in members)
                 self._progress_at = now
             self.current, self._approach = target, approach
-            self.phase = "engaging" if in_contact else "searching"
+            self.phase = "engaging"
+            for party in self._parties:
+                party.progress_at = now
             return approach
-        self.current, self._approach = None, None
-        self.phase = "waiting"
-        return None
+        if was_engaging:
+            # Combat travel is not a stalled search. Resume each previous
+            # assignment with a fresh movement-progress grace period.
+            for party in self._parties:
+                party.progress_at = now
+        return await self._search(ai, members, now)
 
     def observation(self):
         row = {"visited": len(self.visited), "total": len(self.route), "sweeps": self.sweeps}
@@ -233,6 +373,12 @@ class ClearMapSearch:
         if self.current:
             row.update(target_kind=self.current.kind,
                        position=[round(self.current.position.x, 1), round(self.current.position.y, 1)])
-        if self._retry:
-            row["blocked"] = dict(Counter(reason for _, reason in self._retry.values()))
+        if self.phase == "searching":
+            row["parties"] = [{"units": len(party.tags), "zone": party.current.zone_id}
+                              for party in self._parties if party.current is not None]
+        blocked = {(key, reason) for key, (_, reason) in self._retry.items()}
+        blocked.update((key, reason) for party in self._parties
+                       for key, (_, reason) in party.retry.items())
+        if blocked:
+            row["blocked"] = dict(Counter(reason for _, reason in blocked))
         return row

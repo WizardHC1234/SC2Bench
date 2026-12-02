@@ -99,7 +99,28 @@ finally:
 
 实机只需将 `Environment("fake")` 改为 `Environment("sharpy")`，并使用有效的 SC2 对局配置。
 
-## 运行示例 LLM Agent
+## 运行原生 ReAct Agent
+
+[`agents/react_agent`](agents/react_agent/README.md) 提供原生工具调用的 ReAct 入口，支持三种族，默认保留整局完整会话。模型可交错查询和动作，并在准备就绪时调用 `advance` 推进游戏。
+
+```powershell
+# 查看配置，不启动游戏或调用模型
+python -m agents.react_agent --opponent mediumhard --enemy-style macro --dry-run
+
+# 使用公开小型 Suite 检查批量配置
+python scripts/run_react_suite.py --config agents/config.example.json --dry-run
+
+# 本地模型配置就绪后启动同一 Suite
+python scripts/run_react_suite.py --quiet
+```
+
+默认 Suite 为 [`benchmarks/react_example.json`](benchmarks/react_example.json)：KairosJunctionLE、人族镜像、MediumHard / Macro、1 局、30 分钟游戏时间。其他评测设置通过 `--suite` 指定，实验记录写入 `records/`。
+
+模型配置格式参考 `agents/config.example.json`，实际地址和密钥放在被忽略的 `agents/config.json` 或环境变量中。未显式指定 `--model-key` 时，连接配置按 `LLM_*` 环境变量 → 本地 `default_model_key` 所选条目 → 公共默认值解析；Suite 入口默认显式选择 `deepseek-v4-flash` 条目。温度和 Thinking 按各入口原有选项解析。
+
+ReAct 目录还提供 `CompactingReActAgent` 和 `PhasedReActAgent` 两个可选 Python 接口，默认 CLI 不启用。压缩接口需调用方提供计数器、摘要回调和审计目录；当前摘要输出预算为 1536 token。接口边界与接入要求见 [ReAct 文档](agents/react_agent/README.md)。
+
+## 其他 LLM Agent 示例
 
 [`agents/llm_agent`](agents/llm_agent/README.md) 是一个可运行的外部 Agent 示例，用于演示模型、Harness、Skill 与平台接口如何组合。它不是平台内部的固定 Agent。
 
@@ -208,15 +229,32 @@ Suite 可以固定或枚举地图、己方种族、敌方种族、AI 难度、AI
 
 批量目录还会保存 `batch.json`。新记录不再生成重复且体积较大的 `trajectory.json`；读取器和评估器仍兼容已有旧记录。
 
+## 跨局策略更新原型
+
+[`agents/evolution_agent`](agents/evolution_agent/README.md) 提供独立的“对局 → 分析 → 策略更新 → 下一局”原型，各阶段使用独立会话，以 `policy.md` 交接。`sc2bench_env.recording.text_replay` 为该原型提供局后回放导出，不改变实时观测。
+
+```powershell
+python -m pip install -e ".[evolution]"
+python -m agents.evolution_agent --help
+python -m agents.evolution_agent export records/YOUR_EPISODE --output records/text_match
+```
+
+回放导出需要本机 SC2 和匹配回放版本的解码支持；安装、文件格式与原型限制见该目录文档。
+
 ## 项目结构
 
 ```text
 src/sc2bench_env/       平台环境、工具协议、运行时、记录与评测
-agents/llm_agent/       可运行的外部 LLM Agent 示例
+agents/react_agent/     原生 ReAct 主入口及可选会话接口
+agents/llm_agent/       模型客户端、共享配置与基础 Agent 示例
+agents/evolution_agent/ 跨局分析和策略更新原型
+scripts/                批量启动与开发验证脚本
 examples/               单局、Runner、批量和 LLM 对战示例
 benchmarks/             可复用的评测 Suite 配置
 dependencies/           Sharpy 与寻路依赖
 docs/                   安装、接口、Agent 接入和架构文档
+tests/                  离线单元测试与单独运行的实机测试
+records/                本地实验记录与审计产物，不提交 Git
 ```
 
 ## 文档
@@ -229,5 +267,7 @@ docs/                   安装、接口、Agent 接入和架构文档
 | 评测补充记录与采样 | [docs/evaluation-recording.md](docs/evaluation-recording.md) |
 | 示例脚本 | [examples/README.md](examples/README.md) |
 | 示例 LLM Agent | [agents/llm_agent/README.md](agents/llm_agent/README.md) |
+| 原生 ReAct 与可选会话接口 | [agents/react_agent/README.md](agents/react_agent/README.md) |
+| 跨局策略更新原型 | [agents/evolution_agent/README.md](agents/evolution_agent/README.md) |
 
 开发依赖可通过 `python -m pip install -e ".[dev]"` 安装。

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Any, Mapping, Sequence
 
-from sc2bench_env.interface.observation_text import army_order_text, clear_search_lines, combat_phase_text
+from sc2bench_env.interface.observation_text import army_order_text, clear_search_lines, combat_phase_text, blocker_text
 
 def _display_value(value: Any) -> str:
     if value is None:
@@ -212,6 +212,39 @@ def _render_catalog_results(result: Mapping[str, Any], *, kind: str) -> str:
     return "\n".join(lines)
 
 
+def _ramp_zone_ids(value: Any) -> str:
+    if not isinstance(value, Sequence) or isinstance(value, (str, bytes)) or not value:
+        return "unknown"
+    names = [item if isinstance(item, str) and item else "unknown" for item in value]
+    return ("candidates " if len(names) > 1 else "") + ", ".join(names)
+
+
+def _terrain_ramp_lines(value: Any, *, vision: bool = False, indent: str = "") -> list[str]:
+    if not isinstance(value, Sequence) or isinstance(value, (str, bytes)):
+        return [indent + "Terrain ramps: unknown"]
+    if not value:
+        return [indent + "Terrain ramps: none"]
+    lines = [indent + "Terrain ramps:"]
+    for ramp in value:
+        if not isinstance(ramp, Mapping):
+            lines.append(indent + "- unknown")
+            continue
+        name = ramp.get("ramp_id")
+        name = name if isinstance(name, str) and name else "unknown"
+        text = (f"{indent}- {name}: lower {_ramp_zone_ids(ramp.get('lower_zone_ids'))}"
+                f" -> upper {_ramp_zone_ids(ramp.get('upper_zone_ids'))}")
+        if vision:
+            state = ramp.get("upper_vision")
+            state = state if isinstance(state, str) and state in {"none", "partial", "full", "unknown"} else "unknown"
+            text += f"; upper vision {state}"
+            if "upper_visible_points" in ramp or "upper_total_points" in ramp:
+                counts = [str(ramp[key]) if type(ramp.get(key)) is int and ramp[key] >= 0 else "unknown"
+                          for key in ("upper_visible_points", "upper_total_points")]
+                text += f" ({counts[0]}/{counts[1]} sampled points)"
+        lines.append(text)
+    return lines
+
+
 def _render_map_overview(result: Mapping[str, Any]) -> str:
     topology = result.get("map_topology")
     if not isinstance(topology, Mapping) or not topology:
@@ -226,6 +259,7 @@ def _render_map_overview(result: Mapping[str, Any]) -> str:
     zones = topology.get("zones")
     if not isinstance(zones, Sequence) or isinstance(zones, (str, bytes)) or not zones:
         lines.append("Zones: none")
+        lines.extend(_terrain_ramp_lines(topology.get("ramps")))
         return "\n".join(lines)
     lines.append("Zone | own-main | enemy-main | ramp | neighbors (path distance)")
     for zone in zones:
@@ -245,6 +279,7 @@ def _render_map_overview(result: Mapping[str, Any]) -> str:
             _display_value(zone.get("has_ramp")),
             ", ".join(neighbors) if neighbors else "none",
         )))
+    lines.extend(_terrain_ramp_lines(topology.get("ramps")))
     return "\n".join(lines)
 
 
@@ -286,6 +321,7 @@ def _render_zone_state(result: Mapping[str, Any]) -> str:
                 f"buildings={_display_counts(last_seen.get('buildings'))}; "
                 f"age={_display_value(zone.get('enemy_information_age_seconds'))}"
             )
+            lines.extend(_terrain_ramp_lines(zone.get("ramps"), vision=True, indent="  "))
             resource = resources_by_zone.get(zone_id)
             if isinstance(resource, Mapping):
                 lines.append(
@@ -332,7 +368,11 @@ def _render_production_state(result: Mapping[str, Any]) -> str:
             }
             for key, label in labels.items():
                 if key in row and row.get(key) is not None:
-                    fields.append(f"{label}={_display_value(row.get(key))}")
+                    if key == "waiting_for" and row[key] not in ("producer_busy", "production_slot"):
+                        shown = blocker_text(row[key])
+                    else:
+                        shown = _display_value(row[key])
+                    fields.append(f"{label}={shown}")
             known = {"action", "target", "to", *labels}
             fields.extend(
                 f"{key}={_display_value(value)}" for key, value in row.items()

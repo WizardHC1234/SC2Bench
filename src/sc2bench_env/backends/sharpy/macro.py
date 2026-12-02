@@ -11,6 +11,7 @@ from sharpy.plans.acts.act_base import ActBase
 from sc2bench_env.catalog.registry import get_target
 from sc2bench_env.interface.races import require_supported_own_race
 from sc2bench_env.backends.sharpy.races import get_adapter
+from sc2bench_env.backends.sharpy.resource_feedback import resource_shortfall
 
 logger = logging.getLogger("sc2bench_env.backends.sharpy.macro")
 
@@ -409,7 +410,8 @@ class ActOngoingMacroTasks(ActBase):
                 # Soft-reserve so later cheaper demands cannot starve this one.
                 task["_waiting_for"] = (
                     "supply" if cost["supply"] > budget_supply else
-                    "energy" if cost["energy"] > budget_e else "resources"
+                    "energy" if cost["energy"] > budget_e else
+                    resource_shortfall(cost["minerals"], cost["vespene"], budget_m, budget_v) or "resources"
                 )
                 # Unpaid work has no native population commitment.
                 _soft_reserve(include_supply=False)

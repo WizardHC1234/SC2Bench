@@ -479,8 +479,16 @@ def read_snapshot(
     for zone_id, row in zip(zones, base_resources):
         row["zone_id"] = zone_id
     from sc2bench_env.backends.sharpy.zone_topology import read_topology
+    from sc2bench_env.backends.sharpy.terrain_topology import read_terrain_facts
 
     map_topology = read_topology(registry, observed_zones)
+    terrain = read_terrain_facts(ai, registry)
+    if terrain["ramps"]:
+        map_topology["ramps"] = terrain["ramps"]
+    for row in zone_rows:
+        local_ramps = terrain["zone_ramps"].get(row["zone_id"], [])
+        if local_ramps:
+            row["ramps"] = local_ramps
     zones_under_attack = [
         row["zone_id"] for row in zone_rows if row["visible_enemy_weapon_in_range"]
     ]

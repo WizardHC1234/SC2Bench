@@ -416,12 +416,12 @@ def tool_specs(race: str = "terran") -> Tuple[ToolSpec, ...]:
     return (
         _spec(
             "query_map_overview",
-            "Read known zone topology and corridor distances. Does not scout or reveal enemies.",
+            "Read known zone topology, corridor distances and terrain ramps with lower/upper zone candidates. Does not scout or reveal enemies.",
             {},
         ),
         _spec(
             "query_zone_state",
-            "Read current or last-seen state and known resources for named zones, or all zones when zone_ids is omitted. Does not scout.",
+            "Read current or last-seen state, known resources and related ramp-top vision for named zones, or all zones when zone_ids is omitted. Center vision refers to the zone center; upper vision covers sampled ramp-top points only. Does not scout.",
             {"zone_ids": {"type": "array", "minItems": 1, "items": {"type": "string"}}},
         ),
         _spec(

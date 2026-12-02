@@ -14,9 +14,35 @@ from sharpy.plans.acts import ActBase
 from sc2bench_env.backends.sharpy.combat_styles import unit_available_for_background
 from sc2bench_env.backends.sharpy.races.base import owned_unit_count, owned_units
 from sc2bench_env.catalog.knowledge import snapshot_has_ability
+from sc2bench_env.backends.sharpy.resource_feedback import resource_shortfall
 
 _POWER_RADIUS = 6.5
 _FREE_WARP_ABILITY = 4115
+
+
+def _unit_resource_waiting(ai, unit_type):
+    """Use live native costs when known; never guess a particular currency."""
+    from math import isfinite
+
+    supply_cost = getattr(ai, "calculate_supply_cost", None)
+    supply_left = getattr(ai, "supply_left", None)
+    if callable(supply_cost) and type(supply_left) in (int, float) and isfinite(supply_left):
+        try:
+            required = supply_cost(unit_type)
+        except (AttributeError, KeyError, TypeError, ValueError):
+            required = None
+        if (type(required) in (int, float) and isfinite(required)
+                and required > 0 and required > supply_left):
+            return "supply"
+    calculate = getattr(ai, "calculate_cost", None)
+    if not callable(calculate):
+        return "resources"
+    try:
+        cost = calculate(unit_type)
+        return resource_shortfall(cost.minerals, cost.vespene,
+                                  ai.minerals, ai.vespene) or "resources"
+    except (AttributeError, KeyError, TypeError, ValueError):
+        return "resources"
 
 
 def warp_research_ready(ai) -> bool:
@@ -170,7 +196,7 @@ class ActWarpGateConversion(ActBase):
             return done + 1 + in_flight >= self.target_count
         minerals, gas = _first_conversion_price()
         if int(self.ai.minerals) < minerals or int(self.ai.vespene) < gas:
-            self.waiting_reason = "resources"
+            self.waiting_reason = resource_shortfall(minerals, gas, self.ai.minerals, self.ai.vespene) or "resources"
             return False
         gate(AbilityId.MORPH_WARPGATE)
         self._ordered_tags.add(int(gate.tag))
@@ -216,12 +242,12 @@ class ActGatewayTrain(ActBase):
         if not warpgates:
             any_producer = bool(list(self.ai.structures(UnitTypeId.GATEWAY).ready) or list(self.ai.structures(UnitTypeId.WARPGATE).ready))
             if powered:
-                self.waiting_reason = "resources"
+                self.waiting_reason = _unit_resource_waiting(self.ai, self.unit_type)
             elif any_producer:
                 self.waiting_reason = "producer_busy"
             return False
         if not self.ai.can_afford(self.unit_type):
-            self.waiting_reason = "resources"
+            self.waiting_reason = _unit_resource_waiting(self.ai, self.unit_type)
             return False
         ready = await _ready_warpgates(self.ai, warpgates)
         if ready is None:
@@ -235,7 +261,7 @@ class ActGatewayTrain(ActBase):
             self.waiting_reason = "no_powered_warp_location"
             return False
         if not self.ai.can_afford(self.unit_type):
-            self.waiting_reason = "resources"
+            self.waiting_reason = _unit_resource_waiting(self.ai, self.unit_type)
             return False
         from sc2.data import warpgate_abilities
         creation = self.ai._game_data.units[self.unit_type.value].creation_ability.id

@@ -1,4 +1,5 @@
 {
+  "default_model_key": "deepseek-v4-flash",
   "llm_agents_pool": {
     "deepseek-v4-flash": {
       "api_url": "https://api.deepseek.com",

@@ -1774,13 +1774,31 @@ class ActCombatMission(ActBase):
                 check_weapons=not cargo_tags,
             )
             if target is None:
-                target = free.center if free else self.ai.start_location
+                target = next(iter(free)).position if free else self.ai.start_location
             current = self.clear_search.current
             if self.phase == "fight" and current is not None and (
                 previous is None or previous.key != current.key
             ):
                 self._transport_attempted = False
                 self._load_started_at = self._unload_started_at = None
+            if (self.phase == "fight" and self.clear_search.phase in {"searching", "waiting"} and not cargo_tags
+                    and not any(unit.cargo_used > 0 for unit in self._mission_carriers(free))):
+                # Search parties are virtual subsets of this mission. Running
+                # micro separately prevents its regroup/march logic from
+                # pulling every scout back into the original whole army.
+                from sc2.units import Units
+
+                self._configure_micro_boundary(None)
+                self.transport_activity = "support"
+                for members, objective in self.clear_search.search_parties(free):
+                    if objective is None:
+                        # No reachable search point for this party. Do not
+                        # send it back to the whole group's center.
+                        for unit in members:
+                            self._move_mobile(unit, unit.position)
+                    elif members:
+                        await self._drive_combat(Units(members, self.ai), objective, MoveType.Assault)
+                return False
 
         _, zone = self._resolve_zone()
         if self.style == "defend" and zone is not None:
@@ -1895,7 +1913,7 @@ class ActCombatMission(ActBase):
 
     async def _drive_combat(self, units, target, move_type):
         ahead, hold = [], None
-        if getattr(move_type, "name", "") == "Assault":
+        if self.style != "clear" and getattr(move_type, "name", "") == "Assault":
             ahead, hold = self._units_to_keep_with_army(units, target)
         held = {unit.tag for unit in ahead}
         locked = set(getattr(self, "_creep_locked", set()))
@@ -1904,6 +1922,16 @@ class ActCombatMission(ActBase):
                 continue
             self.combat.add_unit(unit)
         rules = self._micro_rules if self._micro_started else None
+        if self.style == "clear":
+            # Search parties must converge on the contact itself, not on a
+            # nearer friendly cluster. Preserve unit micro and pathfinding;
+            # only bypass Sharpy's higher-level regroup/centroid detour.
+            from copy import copy
+
+            source = rules if rules is not None else getattr(self.combat, "default_rules", None)
+            if source is not None:
+                rules = copy(source)
+                rules.regroup = False
         raven_micro = rules.unit_micros.get(UnitTypeId.RAVEN) if rules is not None else None
         if raven_micro is not None and hasattr(raven_micro, "prepare"):
             await raven_micro.prepare(units, self.ai)

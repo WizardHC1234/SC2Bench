@@ -175,6 +175,12 @@ def clear_search_lines(row):
         detail.append(f"points skipped {search['skipped']}")
     detail.append(f"sweeps {search.get('sweeps', 0)}")
     lines = ["  Search: " + "; ".join(detail)]
+    parties = search.get("parties")
+    if isinstance(parties, (list, tuple)) and parties:
+        lines.append("  Search parties: " + "; ".join(
+            f"{value(party.get('units'))} units -> {value(party.get('zone'))}"
+            for party in parties if isinstance(party, dict)
+        ))
     if search.get("blocked"):
         lines.append("  Search obstacles: " + "; ".join(
             f"{reason.replace('_', ' ')} {count}" for reason, count in search["blocked"].items()
@@ -546,8 +552,13 @@ def brief_priority_lines(data):
             continue
         if reason == "supply":
             category = "supply"
-        elif reason == "resources":
-            category = "resources"
+        elif reason in {"minerals", "vespene", "minerals_and_vespene", "resources"}:
+            category = {
+                "minerals": "minerals", "vespene": "gas",
+                "minerals_and_vespene": "minerals+gas", "resources": "resources",
+            }[reason]
+        elif reason == "energy":
+            category = "energy"
         elif reason.startswith("prerequisite:"):
             category = "prerequisites"
         elif reason in {
@@ -670,6 +681,9 @@ def blocker_text(reason):
     explanations = {
         "no_available_geyser": "no eligible free geyser at a ready own base",
         "resources": "resource budget unavailable (including earlier spending priority)",
+        "minerals": "mineral budget (after earlier requests)",
+        "vespene": "gas budget (after earlier requests)",
+        "minerals_and_vespene": "mineral and gas budget (after earlier requests)",
         "supply": "insufficient available supply",
         "energy": "insufficient available energy",
         "producer_busy": "all compatible production lanes are currently occupied",

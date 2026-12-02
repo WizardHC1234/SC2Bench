@@ -419,7 +419,10 @@ def test_failed_tool_round_does_not_submit_buffered_actions():
         env.close()
 
 
-def test_llm_defaults_match_commander_deepseek_v4_flash(monkeypatch, capsys):
+def test_llm_defaults_match_commander_deepseek_v4_flash(monkeypatch, capsys, tmp_path):
+    from agents.llm_agent import config as model_config
+
+    monkeypatch.setattr(model_config, "_MODEL_CONFIG_PATH", tmp_path / "config.json")
     monkeypatch.delenv("LLM_API_KEY", raising=False)
     monkeypatch.delenv("LLM_BASE_URL", raising=False)
     monkeypatch.delenv("LLM_MODEL", raising=False)

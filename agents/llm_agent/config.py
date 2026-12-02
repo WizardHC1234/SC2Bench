@@ -3,13 +3,16 @@ from __future__ import annotations
 
 
 import argparse
+import json
 import math
 import os
+from pathlib import Path
 
 
 DEFAULT_API_KEY = "EMPTY"
 DEFAULT_API_BASE_URL = "https://api.deepseek.com"
 DEFAULT_MODEL = "deepseek-v4-flash"
+_MODEL_CONFIG_PATH = Path(__file__).resolve().parents[1] / "config.json"
 
 DEFAULT_TEMPERATURE = 0.5
 
@@ -58,13 +61,47 @@ def env_setting(name: str, default: str = "") -> str:
     return (os.environ.get(name) or "").strip() or default
 
 
+def _local_default_model() -> dict:
+    """Read the optional default entry from the existing local model pool."""
+    try:
+        data = json.loads(_MODEL_CONFIG_PATH.read_text(encoding="utf-8-sig"))
+    except FileNotFoundError:
+        return {}
+    except (json.JSONDecodeError, UnicodeError) as error:
+        raise ValueError("agents/config.json must contain valid JSON") from error
+    if not isinstance(data, dict):
+        raise ValueError("agents/config.json must contain a JSON object")
+    if "default_model_key" not in data:
+        return {}
+    key = data["default_model_key"]
+    if not isinstance(key, str) or not key.strip():
+        raise ValueError("default_model_key must be a nonempty string")
+    pool = data.get("llm_agents_pool")
+    if not isinstance(pool, dict):
+        raise ValueError("default_model_key requires llm_agents_pool")
+    row = pool.get(key.strip())
+    if not isinstance(row, dict):
+        raise ValueError("default_model_key must select an existing model entry")
+    for field in ("api_key", "api_url", "model_name"):
+        if not isinstance(row.get(field), str) or not row[field].strip():
+            raise ValueError(f"default model entry needs a nonempty {field}")
+    return row
+
+
+def _llm_setting(name: str, field: str, default: str) -> str:
+    override = env_setting(name)
+    if override:
+        return override
+    return _local_default_model().get(field, default)
+
+
 def llm_api_key() -> str:
-    return env_setting("LLM_API_KEY", DEFAULT_API_KEY)
+    return _llm_setting("LLM_API_KEY", "api_key", DEFAULT_API_KEY)
 
 
 def llm_base_url() -> str:
-    return env_setting("LLM_BASE_URL", DEFAULT_API_BASE_URL)
+    return _llm_setting("LLM_BASE_URL", "api_url", DEFAULT_API_BASE_URL)
 
 
 def llm_model() -> str:
-    return env_setting("LLM_MODEL", DEFAULT_MODEL)
+    return _llm_setting("LLM_MODEL", "model_name", DEFAULT_MODEL)

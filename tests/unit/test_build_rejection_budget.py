@@ -37,5 +37,5 @@ def test_rejected_build_resumes_its_resource_priority_on_the_next_frame():
     train.execute.assert_awaited_once()  # Invalid locations do not reserve money.
     build.execute.reset_mock();train.execute.reset_mock()
     asyncio.run(macro.execute())
-    assert first['_waiting_for']=='resources' and second['_waiting_for']=='resources'
+    assert first['_waiting_for']=='vespene' and second['_waiting_for']=='vespene'
     build.execute.assert_not_awaited();train.execute.assert_not_awaited()

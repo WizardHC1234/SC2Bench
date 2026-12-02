@@ -162,6 +162,6 @@ def test_resource_waiting_unit_does_not_reserve_unpaid_population():
     second=dict(action="train",target="marine",order_index=2,_act=marine,_started=True)
     m.active_tasks=[first,second]
     asyncio.run(m.execute())
-    assert first["_waiting_for"]=="resources"
+    assert first["_waiting_for"]=="vespene"
     tank.execute.assert_not_awaited()
     marine.execute.assert_awaited_once()

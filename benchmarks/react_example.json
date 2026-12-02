@@ -1,0 +1,24 @@
+{
+  "schema_version": "1",
+  "suite_id": "react_example",
+  "suite_version": "1",
+  "purpose": "workflow_pilot",
+  "repetitions": 1,
+  "max_decisions": 500,
+  "episode_defaults": {
+    "race": "terran",
+    "enemy_race": "terran",
+    "map_name": "KairosJunctionLE",
+    "blocking_decisions": true,
+    "game_time_limit_seconds": 1800.0
+  },
+  "cases": [
+    {
+      "case_id": "kairos_tvt_mediumhard_macro",
+      "episode": {
+        "opponent": "mediumhard",
+        "enemy_style": "macro"
+      }
+    }
+  ]
+}

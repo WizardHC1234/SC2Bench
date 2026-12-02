@@ -14,6 +14,16 @@ games/
 records/
 agents/config.json
 
+# Local credentials, browser sessions and generated research artifacts.
+.secrets/
+.env
+.env.*
+!.env.example
+.codex/
+.codex-feishu-auth.png
+analysis/
+docs/diagrams/_qa/
+
 # Local eval suites (keep on disk, do not publish)
 benchmarks/kimi_k25_ai.json
 benchmarks/terran_pilot.json

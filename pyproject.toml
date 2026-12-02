@@ -16,6 +16,7 @@ dependencies = []
 dev = ["pytest>=7.0", "cloudpickle>=3.0,<4", "psutil>=5.9,<8"]
 llm = ["cloudpickle>=3.0,<4", "psutil>=5.9,<8"]
 parallel = ["cloudpickle>=3.0,<4", "psutil>=5.9,<8"]
+evolution = ["mpyq==0.2.5", "s2protocol==5.0.16.97563.0"]
 sharpy = ["burnysc2==5.0.5", "numpy==1.26.4", "scipy==1.10.0", "scikit-learn==1.6.1", "protobuf==3.20.3", "sharpy-sc2==0.1.0", "sc2bench-pathlib==0.1.0"]
 
 [project.scripts]

@@ -6,7 +6,7 @@ from typing import Any, Mapping, Optional, Sequence
 
 from sc2bench_env.adapters.llm.tool_results import render_tool_result
 from sc2bench_env.interface.agent import AgentInput
-from sc2bench_env.interface.observation_text import render_feedback_text, army_order_text
+from sc2bench_env.interface.observation_text import render_feedback_text, army_order_text, blocker_text
 from sc2bench_env.interface.observations import render_observation_text
 from sc2bench_env.interface.platform_prompt import (
     PromptParts,
@@ -107,7 +107,9 @@ def _action_result_text(status: str, data: Mapping[str, Any]) -> str:
             if row.get("waiting_to_produce") is not None:
                 text += f"; unstarted {row['waiting_to_produce']}"
             if row.get("waiting_for"):
-                text += f"; waiting for {row['waiting_for']}"
+                reason = row["waiting_for"]
+                shown = reason if reason in ("producer_busy", "production_slot") else blocker_text(reason)
+                text += f"; waiting for {shown}"
             lines.append(text)
         if not production:
             lines.append("none")

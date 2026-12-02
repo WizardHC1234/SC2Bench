@@ -53,5 +53,5 @@ def test_new_unit_after_finished_or_lost_production_rechecks_resources():
     macro._count_ready = lambda name: 1
     macro.ai.minerals = 0
     asyncio.run(macro.execute())
-    assert task["_waiting_for"] == "resources"
+    assert task["_waiting_for"] == "minerals"
     act.execute.assert_not_awaited()

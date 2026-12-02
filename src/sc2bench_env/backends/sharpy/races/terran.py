@@ -471,7 +471,7 @@ class TerranAdapter(RaceAdapter):
                 PlanCancelBuilding(),
                 LowerDepots(),
                 PlanZoneDefenseSafe(),
-                DistributeWorkers(aggressive_gas_fill=True, fill_built_gas=True),
+                DistributeWorkers(aggressive_gas_fill=True),
                 Step(None, SpeedMining(), lambda ai: ai.client.game_step > 5),
                 Repair(),
                 ContinueBuilding(),
