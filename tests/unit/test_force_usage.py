@@ -1,7 +1,5 @@
 """Strategic profiles distinguish force use without rewarding a preferred style."""
 from copy import deepcopy
-import importlib.util
-from pathlib import Path
 import pytest
 from sc2bench_env.recording.engine import CompactEngineState
 from sc2bench_env.recording.engine import observation_sample
@@ -10,10 +8,7 @@ from s2clientprotocol import sc2api_pb2
 from types import SimpleNamespace as NS
 from tests.unit.test_engine_recording import sample
 
-path=Path(__file__).resolve().parents[2]/'analysis'/'metric_design'/'force_usage.py'
-spec=importlib.util.spec_from_file_location('force_usage_analysis',path)
-usage=importlib.util.module_from_spec(spec)
-spec.loader.exec_module(usage)
+from sc2bench_env.benchmark import force_usage as usage
 
 
 def group(tags,*,target='enemy',style='attack',relation='away',phase='executing'):

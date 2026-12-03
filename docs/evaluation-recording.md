@@ -70,8 +70,8 @@ Groups at the same target are combined for concentration. Assignment is not
 enemy contact; the controller phase `executing` is not proof of fighting.
 Unassigned units are under other/default control, not assumed idle. Membership
 removal is not automatically a retreat: join deaths and transfers from replay
-and task events. See `analysis/metric_design/force_usage_definitions.json` and
-the reusable reconstruction/statistic functions in `force_usage.py`.
+and task events. The reusable prototype reconstruction/statistic functions are
+in `src/sc2bench_env/benchmark/force_usage.py`.
 
 ## Configure the supplemental interval
 
