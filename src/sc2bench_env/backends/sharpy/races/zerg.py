@@ -18,7 +18,7 @@ from sharpy.plans.acts import (
 )
 from sharpy.plans.acts.morph_building import MorphBuilding
 from sharpy.plans.build_step import Step
-from sharpy.plans.tactics import DistributeWorkers, PlanCancelBuilding, SpeedMining
+from sharpy.plans.tactics import PlanCancelBuilding, SpeedMining
 
 from sc2bench_env.backends.sharpy.acts import (
     ActCombatMission, ActInject, ActMorphTownhall, ActScoutRoute, ActSpawnCreepTumor,
@@ -30,6 +30,7 @@ from sc2bench_env.backends.sharpy.defense_placement import (
 )
 from sc2bench_env.backends.sharpy.combat_styles import unit_available_for_background
 from sc2bench_env.backends.sharpy.gather import PlanHomeGather
+from sc2bench_env.backends.sharpy.worker_distribution import DynamicDistributeWorkers
 from sc2bench_env.backends.sharpy.races.base import RaceAdapter, owned_unit_count
 from sc2bench_env.catalog.registry import TargetSpec, get_target, targets_for_action
 from sc2bench_env.runtime.task import Demand, DemandState
@@ -567,7 +568,7 @@ class ZergAdapter(RaceAdapter):
                 MineOpenBlockedBase(),
                 PlanCancelBuilding(),
                 PlanZoneDefenseSafe(),
-                DistributeWorkers(aggressive_gas_fill=True),
+                DynamicDistributeWorkers(),
                 Step(None, SpeedMining(), lambda ai: ai.client.game_step > 5),
                 PlanHomeGather(self),
             ]

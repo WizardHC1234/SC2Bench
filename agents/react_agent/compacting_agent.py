@@ -20,14 +20,13 @@ from .agent import ReActAgent
 
 
 SUMMARY_PREFIX = "[Earlier game history]\n"
-SUMMARY_INSTRUCTION = """Compress the preceding StarCraft II interaction history into a faithful continuation summary.
-Write the summary in English Markdown. Aim for about 1000 tokens and stay within {max_tokens} output tokens.
-Preserve the latest stated strategic intent, important timestamped enemy observations and combat outcomes, consequential accepted or rejected actions, and unresolved work.
-Distinguish observed facts, the agent's plans, and uncertain inferences. Keep relevant zone and group identifiers unchanged.
-Treat older observations as historical snapshots at their recorded times. A staged request is accepted work, not proof that it started or completed.
-Combine an existing earlier-history summary with the newly supplied interaction history. Record superseded plans as superseded where that matters.
-Keep details that enable the same game to continue without repeating work or forgetting unresolved problems. Use the headings Strategic intent, Important observations and outcomes, Actions and unresolved work, and Uncertainty.
-Return the summary as the final response. Do not call tools or propose additional strategy changes. Recent complete decisions and the current Observation will be supplied separately afterward.
+SUMMARY_INSTRUCTION = """Summarize the supplied earlier StarCraft II history for continuation. State the last supplied Observation's game time as the history cutoff. The current Observation and any retained recent decisions are supplied separately. Newer observations override this history.
+
+Preserve the latest stated plan, consequential actions and outcomes, important enemy sightings with times, and unresolved work. Use observations and tool results for facts; label the agent's plans and hypotheses. Keep staged, started, and completed work distinct. Keep ready and under-construction counts separate. Preserve quantity scope, locations, identifiers, and units; do not add totals and their subsets.
+
+Update earlier summaries with newer evidence, removing outdated claims and resolved tasks. Omit routine opening/build history, repeated inventories and obsolete resource snapshots. Add no new tactical advice or unsupported causes.
+
+Write concise English Markdown under Strategic intent, Important observations and outcomes, Actions and unresolved work, and Uncertainty. Aim for 1000–1400 tokens when needed, using fewer when sufficient; finish within {max_tokens} output tokens. Return only the summary, without tools.
 """
 
 
@@ -55,7 +54,7 @@ class CompactingReActAgent(ReActAgent):
         self, call_llm: Callable[..., dict[str, Any]], *, trigger_tokens: int,
         token_counter: Callable[[list[dict], list[dict]], int], audit_dir: Path,
         summarize_llm: Optional[Callable[..., dict[str, Any]]] = None,
-        keep_recent_decisions: int = 10, summary_max_tokens: int = 1536,
+        keep_recent_decisions: int = 10, summary_max_tokens: int = 1600,
         episode_instance: Optional[str] = None, **agent_options: Any,
     ) -> None:
         if type(trigger_tokens) is not int or trigger_tokens < 0:

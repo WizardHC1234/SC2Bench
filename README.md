@@ -118,7 +118,7 @@ python scripts/run_react_suite.py --quiet
 
 模型配置格式参考 `agents/config.example.json`，实际地址和密钥放在被忽略的 `agents/config.json` 或环境变量中。未显式指定 `--model-key` 时，连接配置按 `LLM_*` 环境变量 → 本地 `default_model_key` 所选条目 → 公共默认值解析；Suite 入口默认显式选择 `deepseek-v4-flash` 条目。温度和 Thinking 按各入口原有选项解析。
 
-ReAct 目录还提供 `CompactingReActAgent` 和 `PhasedReActAgent` 两个可选 Python 接口，默认 CLI 不启用。压缩接口需调用方提供计数器、摘要回调和审计目录；当前摘要输出预算为 1536 token。接口边界与接入要求见 [ReAct 文档](agents/react_agent/README.md)。
+ReAct 目录还提供 `CompactingReActAgent` 和 `PhasedReActAgent` 两个可选 Python 接口，默认 CLI 不启用。压缩接口需调用方提供计数器、摘要回调和审计目录；摘要按需要通常控制在 1000–1400 token，默认输出上限为 1600 token。接口边界与接入要求见 [ReAct 文档](agents/react_agent/README.md)。
 
 ## 其他 LLM Agent 示例
 
@@ -271,3 +271,14 @@ records/                本地实验记录与审计产物，不提交 Git
 | 跨局策略更新原型 | [agents/evolution_agent/README.md](agents/evolution_agent/README.md) |
 
 开发依赖可通过 `python -m pip install -e ".[dev]"` 安装。
+
+
+## 动态工人调度（实验）
+
+三族自动配工使用 `backends/sharpy/worker_distribution.py`，复用 Sharpy 的角色保护、返矿和采集执行。它只调度现有工人，不训练工人、建造设施或修改生产队列。
+
+目标在原 Sharpy 基准与保留矿工后的采气容量之间调整：每 5 游戏秒最多增减 1 个目标采气工，反向调整至少间隔 15 秒。资源压力用库存相对于 15 秒近期收入的覆盖量估计，最低参照量为 150 矿、100 气；差异系数为 1.5。这些是首版启发式参数。两种资源都够或都不足时保持目标，工位失效与工人损失立即收紧上限。
+
+采气只使用安全、就绪且未耗尽的设施；保留至少 8 人或一半可分配工人采矿（取较大者，且不超过现有工人数与真实矿位）。没有可用矿位时取消这项矿工预留。派工计入当轮新分配的人数，避免同一帧多个空闲工人越过全局目标。MULE、建造者、侦察者的角色规则保持不变。
+
+本改动已通过离线回归和一批10局实机试验；基准实验需固定该执行器版本。

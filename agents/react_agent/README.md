@@ -55,7 +55,7 @@ Suite 入口默认选择 `deepseek-v4-flash` 配置条目；温度读取该条�
 | `compacting_agent.py` | 显式接入的会话压缩子类；默认 Agent 不启用 |
 | `phased_agent.py` | 显式接入的分阶段子类；同一回复分组查询或动作，查看回执后单独 `advance` |
 
-`CompactingReActAgent` 保留完整原始会话用于记录，只压缩实际发送给模型的历史。调用方应显式提供 `token_counter(messages, tools)`、摘要模型回调和 `audit_dir`，并配置触发阈值与最近决策保留数量。当前 `summary_max_tokens` 默认 1536，摘要回调也需在 API 请求中执行这个输出上限；调用方负责模型服务和计数器的接入。两个可选子类均保留原生工具定义，目前单局和 Suite CLI 没有启用它们的开关。
+`CompactingReActAgent` 保留完整原始会话用于记录，只压缩实际发送给模型的历史。调用方应显式提供 `token_counter(messages, tools)`、摘要模型回调和 `audit_dir`，并配置触发阈值与最近决策保留数量。摘要按需要通常控制在 1000–1400 token，`summary_max_tokens` 默认 1600；摘要回调也需在 API 请求中执行这个输出上限。调用方负责模型服务和计数器的接入。两个可选子类均保留原生工具定义，目前单局和 Suite CLI 没有启用它们的开关。
 
 跨局的对局、分析和策略更新原型位于 [`agents/evolution_agent`](../evolution_agent/README.md)，文本回放导出位于 `sc2bench_env.recording.text_replay`。它们通过独立入口运行。
 

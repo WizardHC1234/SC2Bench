@@ -173,33 +173,37 @@ def test_threshold_includes_current_observation_and_tools_and_fires_at_equality(
     assert agent.messages == baseline.messages
 
 
-def test_retains_ten_whole_decisions_and_current_observation_and_full_saved_archive(tmp_path):
+@pytest.mark.parametrize("keep_recent", [0, 4, 10])
+def test_retains_requested_whole_decisions_and_current_observation_and_full_saved_archive(
+    tmp_path, keep_recent,
+):
+    decisions = keep_recent + 2
     steps = [_advance(f"RAW_DECISION_{index:02d} " + "details " * 100)
-             for index in range(1, 13)]
+             for index in range(1, decisions + 1)]
     model, seen = _model(*steps)
     summaries = SummaryModel(_summary("SUMMARY_FIRST_DECISION"))
     agent = CompactingReActAgent(
-        model, trigger_tokens=1, keep_recent_decisions=10, token_counter=_tokens,
+        model, trigger_tokens=1, keep_recent_decisions=keep_recent, token_counter=_tokens,
         summarize_llm=summaries, audit_dir=tmp_path / "audit", verbose=False,
         skill_name="none",
     )
-    result = _play(agent, 12, record_dir=tmp_path / "records")
+    result = _play(agent, decisions, record_dir=tmp_path / "records")
     assert result.info["end_reason"] == "time_limit"
     assert len(summaries.seen) == 1
     assert len(_observations(summaries.seen[0]["messages"])) == 1
-    assert _observations(seen[-1]["messages"]) == _observations(agent.messages)[-11:]
+    assert _observations(seen[-1]["messages"]) == _observations(agent.messages)[-(keep_recent + 1):]
     assert seen[-1]["messages"][0] == agent.messages[0]
     final_prompt = json.dumps(seen[-1]["messages"])
     assert "SUMMARY_FIRST_DECISION" in final_prompt
     assert "RAW_DECISION_01 " not in final_prompt
-    for index in range(2, 12):
+    for index in range(2, decisions):
         assert f"RAW_DECISION_{index:02d} " in final_prompt
     for request in seen:
         _assert_valid_tool_pairs(request["messages"])
     _assert_valid_tool_pairs(agent.messages)
     saved = json.loads((result.directory / "session.json").read_text(encoding="utf-8"))
     assert saved["messages"] == agent.messages
-    assert len(_observations(saved["messages"])) == 12
+    assert len(_observations(saved["messages"])) == decisions
     assert "SUMMARY_FIRST_DECISION" not in json.dumps(saved["messages"])
     assert result.contexts[-1]["messages"] == agent.messages
 

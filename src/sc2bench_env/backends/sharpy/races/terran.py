@@ -14,7 +14,7 @@ from sc2.ids.ability_id import AbilityId
 from sharpy.plans import BuildOrder
 from sharpy.plans.acts import ActUnit, BuildGas, Expand, GridBuilding, MineOpenBlockedBase, Tech
 from sharpy.plans.acts.terran import BuildAddon
-from sharpy.plans.tactics import DistributeWorkers, PlanCancelBuilding, SpeedMining
+from sharpy.plans.tactics import PlanCancelBuilding, SpeedMining
 from sharpy.plans.tactics.terran import ContinueBuilding, LowerDepots, Repair
 from sharpy.plans.build_step import Step
 
@@ -30,6 +30,7 @@ from sc2bench_env.backends.sharpy.defense import PlanZoneDefenseSafe
 from sc2bench_env.backends.sharpy.defense_placement import DEFENSE_KINDS, DefensiveGridBuilding
 from sc2bench_env.backends.sharpy.bunker import PlanBunkerDefense
 from sc2bench_env.backends.sharpy.gather import PlanHomeGather
+from sc2bench_env.backends.sharpy.worker_distribution import DynamicDistributeWorkers
 from sc2bench_env.backends.sharpy.races.base import RaceAdapter
 from sc2bench_env.catalog.registry import TargetSpec, get_target, targets_for_action
 from sc2bench_env.runtime.task import Demand, DemandState
@@ -471,7 +472,7 @@ class TerranAdapter(RaceAdapter):
                 PlanCancelBuilding(),
                 LowerDepots(),
                 PlanZoneDefenseSafe(),
-                DistributeWorkers(aggressive_gas_fill=True),
+                DynamicDistributeWorkers(),
                 Step(None, SpeedMining(), lambda ai: ai.client.game_step > 5),
                 Repair(),
                 ContinueBuilding(),

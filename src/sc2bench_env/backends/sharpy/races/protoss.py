@@ -17,12 +17,13 @@ from sharpy.plans import BuildOrder
 from sharpy.plans.acts import ActUnit, BuildGas, Expand, GridBuilding, MineOpenBlockedBase, Tech
 from sharpy.plans.acts.protoss import ProtossUnit
 from sharpy.plans.build_step import Step
-from sharpy.plans.tactics import DistributeWorkers, PlanCancelBuilding, SpeedMining
+from sharpy.plans.tactics import PlanCancelBuilding, SpeedMining
 
 from sc2bench_env.backends.sharpy.acts import ActChrono, ActCombatMission, ActScoutRoute
 from sc2bench_env.backends.sharpy.defense import PlanZoneDefenseSafe
 from sc2bench_env.backends.sharpy.defense_placement import DEFENSE_KINDS, DefensiveGridBuilding
 from sc2bench_env.backends.sharpy.gather import PlanHomeGather
+from sc2bench_env.backends.sharpy.worker_distribution import DynamicDistributeWorkers
 from sc2bench_env.backends.sharpy.races.protoss_warp import (
     ActArchonMerge, ActGatewayTrain, ActWarpGateConversion, PlanWarpGateStatus,
 )
@@ -467,7 +468,7 @@ class ProtossAdapter(RaceAdapter):
                 MineOpenBlockedBase(),
                 PlanCancelBuilding(),
                 PlanZoneDefenseSafe(),
-                DistributeWorkers(aggressive_gas_fill=True),
+                DynamicDistributeWorkers(),
                 Step(None, SpeedMining(), lambda ai: ai.client.game_step > 5),
                 PlanHomeGather(self),
                 PlanWarpGateStatus(),
