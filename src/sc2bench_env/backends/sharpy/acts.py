@@ -834,6 +834,7 @@ class ActCombatMission(ActBase):
         self.creep_generating = 0
         self._creep_locked = set()
         self._external_pending_counts: Dict[str, int] = {}
+        self._outgoing_pending_counts: Dict[str, int] = {}
 
     def update_order(self, style: str, zone_id: str, withdrawing: bool, revision: int,
                      retreat_method: str = "move", recall_status: Optional[str] = None) -> None:
@@ -1163,11 +1164,19 @@ class ActCombatMission(ActBase):
                 self.transport_activity = "unload"
                 for carrier in loaded:
                     point = self._unload_point(carrier.position)
-                    if point is not None:
-                        if carrier.distance_to(point) > 1:
-                            carrier.move(point)
-                        else:
-                            carrier(_CARRIER_UNLOAD[carrier.type_id], point)
+                    if point is None:
+                        # Arrival allows a wider radius than the local unload
+                        # search. A carrier can be "home" while still above a
+                        # cliff; move toward legal home ground instead of
+                        # waiting forever without issuing any command.
+                        point = self._unload_point(home)
+                    if point is None:
+                        carrier.move(home)
+                        continue
+                    if carrier.distance_to(point) > 1:
+                        carrier.move(point)
+                    else:
+                        carrier(_CARRIER_UNLOAD[carrier.type_id], point)
                 return False
             return self._release(self._return_reason)
         # Pick up troops that are still with the carrier. Do not fly back for
@@ -1323,11 +1332,17 @@ class ActCombatMission(ActBase):
     def sync_membership(
         self, desired: Mapping[str, int], revision: int,
         external_pending: Optional[Mapping[str, int]] = None,
+        outgoing_pending: Optional[Mapping[str, int]] = None,
     ) -> None:
         """Bind only newly requested group_0 units; never replace casualties."""
         self._external_pending_counts = {
             str(name): max(0, int(count))
             for name, count in dict(external_pending or {}).items()
+            if int(count) > 0
+        }
+        self._outgoing_pending_counts = {
+            str(name): max(0, int(count))
+            for name, count in dict(outgoing_pending or {}).items()
             if int(count) > 0
         }
         if revision == self._membership_revision:
@@ -1337,13 +1352,13 @@ class ActCombatMission(ActBase):
             self.units = desired_counts
             self._membership_revision = revision
             return
+        local_binding = self._local_binding_counts(desired_counts)
         additions = {
             name: max(
                 0,
                 count - int(self.units.get(name, 0))
-                - int(self._external_pending_counts.get(name, 0)),
             )
-            for name, count in desired_counts.items()
+            for name, count in local_binding.items()
             if count > int(self.units.get(name, 0))
         }
         additions = {name: count for name, count in additions.items() if count > 0}
@@ -1358,6 +1373,23 @@ class ActCombatMission(ActBase):
         self.alive_counts.update({name: self.alive_counts.get(name, 0) for name in desired_counts})
         self.membership_error = None
         self._membership_revision = revision
+
+    def _local_binding_counts(self, desired: Optional[Mapping[str, int]] = None) -> Dict[str, int]:
+        """Stock this mission must acquire before pending tag transfers finish.
+
+        The public task already reflects the final split. A newly staged source
+        must first bind its outgoing stock as well; pending incoming stock still
+        belongs to another mission and must never be taken from group_0.
+        """
+        desired = self.units if desired is None else desired
+        names = set(desired) | set(self._outgoing_pending_counts) | set(self._external_pending_counts)
+        counts = {
+            name: max(0, int(desired.get(name, 0))
+                      + int(self._outgoing_pending_counts.get(name, 0))
+                      - int(self._external_pending_counts.get(name, 0)))
+            for name in names
+        }
+        return {name: count for name, count in counts.items() if count > 0}
 
     def absorb_units(
         self, source: "ActCombatMission", requested: Mapping[str, int], *,
@@ -1389,9 +1421,12 @@ class ActCombatMission(ActBase):
         self._reserved_tags().update(selected)
         self._bound = True
         for name, count in requested.items():
-            self._external_pending_counts[name] = max(
-                0, int(self._external_pending_counts.get(name, 0)) - int(count)
-            )
+            for pending in (self._external_pending_counts, source._outgoing_pending_counts):
+                remaining = int(pending.get(name, 0)) - int(count)
+                if remaining > 0:
+                    pending[name] = remaining
+                else:
+                    pending.pop(name, None)
         if not source._tags:
             source._bound = False
             source.end_reason = f"transferred_into:{destination_group}"
@@ -1420,14 +1455,12 @@ class ActCombatMission(ActBase):
         source.end_reason = f"merged_into:{destination_group}"
 
     def _bind_units(self) -> bool:
-        if self._external_pending_counts and all(
-            int(self._external_pending_counts.get(name, 0)) >= int(count)
-            for name, count in self.units.items()
-        ):
+        requested = self._local_binding_counts()
+        if self._external_pending_counts and not requested:
             # The ownership transfer at the end of this macro frame will bind
             # the mission. Do not accidentally select equivalent group_0 units.
             return False
-        selected, error = self._select_group0_units(self.units)
+        selected, error = self._select_group0_units(requested)
         if error:
             self.failure_reason = error
             return False

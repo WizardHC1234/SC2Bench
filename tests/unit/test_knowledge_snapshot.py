@@ -5,6 +5,8 @@ from pathlib import Path
 
 import pytest
 
+pytestmark = pytest.mark.usefixtures("windows_5016_snapshot")
+
 from sc2bench_env.catalog.knowledge import record_fields, require_snapshot_match
 from sc2bench_env.catalog.registry import get_catalog, get_target
 from sc2bench_env.adapters.llm.tool_results import render_tool_result

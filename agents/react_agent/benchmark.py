@@ -33,6 +33,7 @@ from sc2bench_env.benchmark.runner import _pid_is_alive, _platform_fingerprint
 from sc2bench_env.recording.trajectory import collect_versions
 from agents.react_agent.benchmark_runtime import (
     agent_factory as create_recorded_agent, backend_factory as create_backend, CLEAR_NOTE,
+    reasoning_options,
 )
 from agents.react_agent.token_counting import ReferenceTokenCounter, DEFAULT_TOKENIZER_DIR
 from agents.llm_agent.config import parse_temperature
@@ -288,7 +289,8 @@ def main(argv=None):
     parser.add_argument("--api-attempts", type=int, default=5)
     parser.add_argument("--backend", choices=["sharpy", "fake"], default="sharpy")
     parser.add_argument("--direct-http", action="store_true", help="Bypass proxy settings")
-    parser.add_argument("--debug-logs", action="store_true", help="Record verbose console transcripts")
+    parser.add_argument("--debug-logs", action="store_true", default=True,
+                        help="Keep readable log.txt transcripts (enabled by default)")
     parser.add_argument("--debug-requests", action="store_true", help="Save per-request context hashes")
     parser.add_argument("--dry-run", action="store_true")
     args = parser.parse_args(argv)
@@ -307,8 +309,10 @@ def main(argv=None):
     temperature = model.get("temperature", .2)
     if type(temperature) not in (int, float) or not math.isfinite(temperature) or temperature < 0:
         parser.error("temperature must be a finite nonnegative number")
-    if model.get("is_reasoning", False):
-        parser.error("This compacting reference runtime currently supports non-thinking mode only")
+    try:
+        reasoning = reasoning_options(model)
+    except ValueError as error:
+        parser.error(str(error))
     if (args.trigger_tokens < 0 or args.keep_recent_decisions < 0
             or args.summary_max_tokens < 1 or args.max_tool_rounds < 1
             or args.api_attempts < 1 or not 0 < args.api_timeout < float("inf")):
@@ -329,12 +333,14 @@ def main(argv=None):
                    api_timeout=args.api_timeout, api_attempts=args.api_attempts,
                    debug_logs=args.debug_logs, debug_requests=args.debug_requests,
                    backend=args.backend, direct_http=args.direct_http, temp_dir=str(ROOT / "temp"))
+    options.update(reasoning)
     if args.dry_run:
         print(json.dumps({"suite_id": suite.to_dict()["suite_id"], "expected_valid_games": len(tasks),
                           "case_count": len(suite.to_dict()["cases"]), "max_parallel": args.max_parallel,
                           "schedule": "repetition_major; native rolling queue; failed task appended unchanged",
                           "max_attempts_per_task": args.max_attempts_per_task,
-                          "model": model["model_name"], "temperature": model.get("temperature", .2), "thinking": False,
+                          "model": model["model_name"], "temperature": model.get("temperature", .2),
+                          "thinking": reasoning["thinking_requested"], "reasoning_effort": reasoning["reasoning_effort"],
                           "trigger_tokens": TRIGGER_TOKENS, "keep_recent_decisions": KEEP_RECENT_DECISIONS,
                           "summary_max_tokens": SUMMARY_MAX_TOKENS, "max_tool_rounds": MAX_TOOL_ROUNDS,
                           "first_tasks": [{key: task[key] for key in ("task_id", "repetition", "seed")}
@@ -352,12 +358,14 @@ def main(argv=None):
     metadata = {"name": "react_agent", "version": "1", "kind": "llm", "model": model["model_name"],
                 "implementation": "agents.react_agent.compacting_agent.CompactingReActAgent",
                 "model_requested": model["model_name"], "settings": {
-                    "temperature": model.get("temperature", .2), "thinking": False, "skill": "none",
+                    "temperature": model.get("temperature", .2), "thinking": reasoning["thinking_requested"],
+                    "reasoning_effort": reasoning["reasoning_effort"], "direct_http": args.direct_http, "skill": "none",
                     "conversation_mode": "full_session", "api_timeout": args.api_timeout, "max_api_attempts": args.api_attempts,
                     "api_retry_delay_seconds": 1, "max_consecutive_rejections": 3,
                     "compaction_trigger_tokens": TRIGGER_TOKENS, "compaction_enabled": bool(TRIGGER_TOKENS),
                     "keep_recent_completed_decisions": KEEP_RECENT_DECISIONS,
                     "summary_target_tokens": [1000, 1400], "summary_max_output_tokens": SUMMARY_MAX_TOKENS, "max_tool_rounds": MAX_TOOL_ROUNDS,
+                    "summary_token_budget_scope": "Completion tokens, including provider reasoning when applicable",
                     "max_decisions": suite.max_decisions, "clear_mode_usage_note": CLEAR_NOTE,
                     "reference_counter": "DeepSeek V4 reference encoding plus two framing tokens",
                     "summary_model": "same configured model", "summary_prompt": "brief faithful summary; exact action status, quantity scope, units, evidence priority and no added advice"}}
@@ -380,7 +388,8 @@ def main(argv=None):
         atomic_json(existing_suite, suite.to_dict())
         atomic_json(HERE / "protocol.json", {
             "model": model["model_name"], "temperature": model.get("temperature", .2),
-            "thinking": False, "trigger_tokens": TRIGGER_TOKENS,
+            "thinking": reasoning["thinking_requested"], "reasoning_effort": reasoning["reasoning_effort"],
+            "direct_http": args.direct_http, "trigger_tokens": TRIGGER_TOKENS,
             "keep_recent_completed_decisions": KEEP_RECENT_DECISIONS,
             "summary_max_output_tokens": SUMMARY_MAX_TOKENS, "max_parallel": args.max_parallel,
             "tokenizer_assets": counter.asset_hashes, "tokenizer_directory": str(tokenizer_dir),

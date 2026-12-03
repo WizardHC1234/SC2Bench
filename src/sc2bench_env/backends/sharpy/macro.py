@@ -236,6 +236,20 @@ class ActOngoingMacroTasks(ActBase):
 
         fulfilled = self._refresh_production_targets(ordered)
 
+        # TaskManager has already subtracted pending transfers from sources.
+        # Before initial binding, retain the original stock physically owned by
+        # each source, including chains created before a single advance.
+        outgoing_pending: Dict[str, Dict[str, int]] = {}
+        for destination in self.active_tasks:
+            applied = destination.get("_applied_transfer_ids") or set()
+            for transfer in destination.get("transfer_requests") or []:
+                if str(transfer.get("transfer_id")) in applied:
+                    continue
+                source_id = str(transfer.get("source_demand_id") or "")
+                counts = outgoing_pending.setdefault(source_id, {})
+                for name, count in dict(transfer.get("units") or {}).items():
+                    counts[str(name)] = counts.get(str(name), 0) + int(count)
+
         budget_m = float(getattr(self.ai, "minerals", 0) or 0)
         budget_v = float(getattr(self.ai, "vespene", 0) or 0)
         budget_supply = max(
@@ -333,6 +347,7 @@ class ActOngoingMacroTasks(ActBase):
                         dict(task.get("units") or {}),
                         int(task.get("membership_revision", 0)),
                         pending_external,
+                        outgoing_pending.get(str(task.get("task_id")), {}),
                     )
                 act.update_order(str(task["style"]), str(task["target"]),
                                  bool(task.get("withdrawing")), int(task.get("command_revision", 0)),

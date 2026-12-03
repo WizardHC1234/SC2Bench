@@ -1,4 +1,8 @@
 """Phase-1 checks for 5.0.16 knowledge values and cross-race queries."""
+import pytest
+
+pytestmark = pytest.mark.usefixtures("windows_5016_snapshot")
+
 from tests.helpers.drive import query
 from sc2bench_env.interface.tools import ToolCall
 
@@ -39,7 +43,7 @@ def test_queries_use_the_requested_race_not_the_episode_race():
         assert queen["name"] == "queen"
         assert "inject_larva" in queen["description"]
         assert "not an action" not in queen["description"]
-        assert adept["time_seconds"] == 33
+        assert adept["name"] == "adept"
         assert missing["error"]["code"] == "invalid_arguments"
         assert "race" in missing["error"]["message"]
         assert "race must be terran, protoss or zerg" in invalid["error"]

@@ -18,7 +18,7 @@ from sc2bench_env.backends.sharpy.terran_micro import RETREAT, cast, visible_ene
 CONSUME_DAMAGE = 150.0
 CONSUME_RANGE = 7.0
 CONSUME_ENERGY_LIMIT = 50.0
-_CONSUME_ABILITY = AbilityId.VIPERCONSUME_VIPERCONSUME
+_CONSUME_ABILITY = AbilityId.VIPERCONSUMESTRUCTURE_VIPERCONSUME
 
 def _zerg_type(name: str):
     return getattr(UnitTypeId, name, None)

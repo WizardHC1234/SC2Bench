@@ -1,5 +1,6 @@
 """Zerg spell and burrow handlers registered on combat micro."""
 from types import SimpleNamespace
+import pytest
 
 from sc2.ids.ability_id import AbilityId
 from sc2.ids.unit_typeid import UnitTypeId
@@ -132,21 +133,38 @@ def test_viper_consumes_a_legal_building_and_rejects_a_unit():
     roach = UnitStub(2, UnitTypeId.ROACH, position=(1, 0), health=80, is_flying=False)
     spine = UnitStub(3, UnitTypeId.SPINECRAWLER, position=(2, 0), health=300, is_structure=True, is_ready=True)
     dying = UnitStub(4, UnitTypeId.SPORECRAWLER, position=(1, 0), health=100, is_structure=True, is_ready=True)
-    micro = configure(MicroViperSafe(), ready=[AbilityId.VIPERCONSUME_VIPERCONSUME])
+    micro = configure(MicroViperSafe(), ready=[AbilityId.VIPERCONSUMESTRUCTURE_VIPERCONSUME])
     micro.ai.structures = [roach, spine, dying]
     micro.ai.units = [roach]
     viper = UnitStub(1, UnitTypeId.VIPER, position=(0, 0), energy=20)
     result = micro.unit_solve_combat(viper, Action(Point2((8, 0)), False))
-    assert result.ability == AbilityId.VIPERCONSUME_VIPERCONSUME
+    assert result.ability == AbilityId.VIPERCONSUMESTRUCTURE_VIPERCONSUME
     assert result.target is spine
 
-    micro = configure(MicroViperSafe(), ready=[AbilityId.VIPERCONSUME_VIPERCONSUME])
+    micro = configure(MicroViperSafe(), ready=[AbilityId.VIPERCONSUMESTRUCTURE_VIPERCONSUME])
     micro.ai.structures = [spine]
     rested = UnitStub(1, UnitTypeId.VIPER, position=(0, 0), energy=80, orders=[
-        SimpleNamespace(ability=SimpleNamespace(id="VIPERCONSUME_VIPERCONSUME")),
+        SimpleNamespace(ability=SimpleNamespace(id=AbilityId.VIPERCONSUMESTRUCTURE_VIPERCONSUME)),
     ])
     held = micro.unit_solve_combat(rested, Action(Point2((8, 0)), False))
     assert getattr(held, "ability", None) is None
+
+
+@pytest.mark.parametrize("offered", [
+    AbilityId.VIPERCONSUME_VIPERCONSUME,
+    AbilityId.VIPERCONSUMEMINERALS_VIPERCONSUME,
+])
+def test_viper_consume_requires_the_structure_targeted_offer(offered, monkeypatch):
+    from sharpy.combat.zerg import MicroVipers
+
+    fallback = Action(Point2((8, 0)), False)
+    monkeypatch.setattr(MicroVipers, "unit_solve_combat", lambda *_: fallback)
+    micro = configure(MicroViperSafe(), ready=[offered])
+    micro.ai.structures = [UnitStub(2, UnitTypeId.SPINECRAWLER, position=(2, 0),
+                                    health=300, is_structure=True, is_ready=True)]
+    viper = UnitStub(1, UnitTypeId.VIPER, energy=20)
+    assert micro._consume_ability(viper) is None
+    assert micro.unit_solve_combat(viper, fallback) is fallback
 
 
 def test_hurt_zergling_burrows_and_surfaces_before_retreat():

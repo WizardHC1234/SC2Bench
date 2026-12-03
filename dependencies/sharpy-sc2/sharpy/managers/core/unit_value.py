@@ -661,6 +661,9 @@ class UnitValue(ManagerBase, IUnitValues):
         """Returns real range for a unit and against another unit, taking both units radius into account."""
         if other.is_flying or other.has_buff(BuffId.GRAVITONBEAM):
             corrected_range = self.air_range(unit)
+        elif other.type_id == UnitTypeId.COLOSSUS:
+            # A ground Colossus can be targeted by both ground and air weapons.
+            corrected_range = max(self.ground_range(unit), self.air_range(unit))
         else:
             corrected_range = self.ground_range(unit)
 

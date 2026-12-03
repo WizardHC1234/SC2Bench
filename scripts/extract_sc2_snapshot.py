@@ -207,6 +207,11 @@ def _aliases() -> Dict[str, Any]:
     kept = {}
     if previous.is_file():
         kept = json.loads(previous.read_text(encoding="utf-8"))
+    # Runtime adapters do not normalize every observable-only form. Keep those
+    # curated aliases when refreshing a client snapshot.
+    for group, generated in (("units", units), ("upgrades", upgrades)):
+        for race, mapping in (kept.get(group) or {}).items():
+            generated[race] = {**mapping, **generated.get(race, {})}
     return {
         "schema_version": 1,
         "reason": "Observation names mapped onto canonical knowledge names. Not client costs.",

@@ -28,7 +28,8 @@ def test_console_capture_can_be_disabled_without_losing_records(tmp_path, parall
         assert {"episode.txt", "session.json", "metrics.json"} <= {p.name for p in directory.iterdir()}
 
 
-def test_shared_tokenizer_compaction_usage_and_resume_end_to_end(tmp_path):
+@pytest.mark.parametrize("reasoning_effort", [None, "medium"])
+def test_shared_tokenizer_compaction_usage_and_resume_end_to_end(tmp_path, reasoning_effort):
     tokenizers = pytest.importorskip("tokenizers")
     pytest.importorskip("cloudpickle")
     assets = tmp_path / "shared-tokenizer"
@@ -69,10 +70,13 @@ def test_shared_tokenizer_compaction_usage_and_resume_end_to_end(tmp_path):
     thread.start()
     record = tmp_path / "run"
     config = tmp_path / "model.json"
-    config.write_text(json.dumps({"default_model_key": "mock", "llm_agents_pool": {"mock": {
+    model = {
         "api_key": "test-private-key", "api_url": f"http://127.0.0.1:{server.server_port}/v1",
         "model_name": "mock-model", "temperature": .2,
-    }}}))
+    }
+    if reasoning_effort is not None:
+        model.update(is_reasoning=True, reasoning_effort=reasoning_effort)
+    config.write_text(json.dumps({"default_model_key": "mock", "llm_agents_pool": {"mock": model}}))
     suite = tmp_path / "suite.json"
     suite.write_text(json.dumps({"schema_version": "1", "suite_id": "layout", "suite_version": "1",
         "purpose": "evaluation", "repetitions": 2, "game_seeds": [1, 2], "max_decisions": 20,
@@ -97,10 +101,26 @@ def test_shared_tokenizer_compaction_usage_and_resume_end_to_end(tmp_path):
         assert report["all_attempt_usage"]["total"]["tokens"]["input"]["total_if_all_reported"] == 128 * len(received)
         assert report["all_attempt_usage"]["total"]["matched_cache_sample"]["hit_rate"] == .5
         assert report["valid_game_compactions"]["accepted"] > 0
-        summary_calls = [r for r in received if "max_tokens" in r]
-        assert summary_calls and all(r["max_tokens"] == 1600 for r in summary_calls)
+        limit_key = "max_completion_tokens" if reasoning_effort else "max_tokens"
+        summary_calls = [r for r in received if limit_key in r]
+        assert summary_calls and all(r[limit_key] == 1600 for r in summary_calls)
+        assert report["run_settings"]["thinking"] is bool(reasoning_effort)
+        assert report["run_settings"]["reasoning_effort"] == reasoning_effort
+        if reasoning_effort:
+            assert all(r["reasoning_effort"] == reasoning_effort for r in received)
+            assert all("thinking" not in r and "chat_template_kwargs" not in r for r in received)
+        else:
+            assert all(r["thinking"] == {"type": "disabled"} for r in received)
         files = [p for p in record.rglob("*") if p.is_file()]
-        assert not any(p.suffix == ".py" or p.name in {"tokenizer.json", "log.txt", "analysis.json", "runstate.json"} for p in files)
+        assert not any(p.suffix == ".py" or p.name in {"tokenizer.json", "analysis.json", "runstate.json"} for p in files)
+        logs = list(record.glob("matches/batch_*/episodes/*/log.txt"))
+        assert len(logs) == 2
+        for log in logs:
+            text = log.read_text(encoding="utf-8")
+            assert "[Agent input]" in text
+            assert "[Model note]" in text
+            assert "advance" in text and "[Tool result]" in text
+        assert json.loads((record / "protocol.json").read_text(encoding="utf-8"))["debug_logs"] is True
         assert not (record / "worker_audit").exists()
         assert not (record / "concurrency.jsonl").exists()
         assert len(list((record / "audits").glob("*.jsonl"))) == 2

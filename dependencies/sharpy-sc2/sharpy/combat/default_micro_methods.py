@@ -209,7 +209,9 @@ class DefaultMicroMethods:
             distance_to_target = unit.distance_to(current_command.target)
 
             def valid_push_target(enemy):
-                if enemy.is_flying:
+                if enemy.type_id == UnitTypeId.COLOSSUS:
+                    r = max(step.unit_values.ground_range(unit), step.unit_values.air_range(unit))
+                elif enemy.is_flying:
                     r = step.unit_values.air_range(unit)
                 else:
                     r = step.unit_values.ground_range(unit)
@@ -248,11 +250,14 @@ class DefaultMicroMethods:
             air_target = enemy.is_flying or enemy.type_id == UnitTypeId.VIKINGFIGHTER
             ai = getattr(step, 'ai', None)
             ground_rejected = getattr(ai, '_bench_ground_attack_rejections', {}).get(enemy.tag, 0) > float(getattr(ai, 'time', 0))
-            if not shoot_air and (air_target or ground_rejected):
-                continue
-
-            if not shoot_ground and not air_target:
-                continue
+            if enemy.type_id == UnitTypeId.COLOSSUS:
+                if not (shoot_air or (shoot_ground and not ground_rejected)):
+                    continue
+            else:
+                if not shoot_air and (air_target or ground_rejected):
+                    continue
+                if not shoot_ground and not air_target:
+                    continue
 
             pos: Point2 = enemy.position
             score = value_func(enemy) + (1 - pos.distance_to(unit) / lookup)

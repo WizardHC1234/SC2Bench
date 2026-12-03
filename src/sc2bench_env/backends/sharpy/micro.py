@@ -495,7 +495,10 @@ def _form_change_pending(unit):
         UnitTypeId.HELLION: {AbilityId.MORPH_HELLBAT, AbilityId.MORPH_HELLION},
         UnitTypeId.THOR: {AbilityId.MORPH_THORHIGHIMPACTMODE, AbilityId.MORPH_THOREXPLOSIVEMODE},
         UnitTypeId.LIBERATOR: {AbilityId.MORPH_LIBERATORAGMODE, AbilityId.LIBERATORMORPHTOAG_LIBERATORAGMODE},
-        UnitTypeId.WIDOWMINE: {AbilityId.BURROWDOWN_WIDOWMINE, AbilityId.BURROWUP_WIDOWMINE},
+        UnitTypeId.WIDOWMINE: {
+            AbilityId.BURROWDOWN_WIDOWMINE, AbilityId.BURROWUP_WIDOWMINE,
+            AbilityId.BURROWDOWN, AbilityId.BURROWUP,
+        },
         UnitTypeId.LURKERMP: {AbilityId.BURROWDOWN_LURKER, AbilityId.BURROWUP_LURKER,
                              AbilityId.BURROWDOWN, AbilityId.BURROWUP},
     }
@@ -507,8 +510,13 @@ def _form_change_pending(unit):
     changes[UnitTypeId.WIDOWMINEBURROWED] = changes[UnitTypeId.WIDOWMINE]
     changes[UnitTypeId.LURKERMPBURROWED] = changes[UnitTypeId.LURKERMP]
     abilities = changes.get(unit.type_id, ())
-    return any(getattr(getattr(order, 'ability', None), 'id', None) in abilities
-               for order in getattr(unit, 'orders', ()) or ())
+    # AbilityData.id may be the generic remap (e.g. Widow Mine burrow),
+    # while exact_id retains the native command that started the transition.
+    return any(
+        getattr(getattr(order, 'ability', None), 'id', None) in abilities
+        or getattr(getattr(order, 'ability', None), 'exact_id', None) in abilities
+        for order in getattr(unit, 'orders', ()) or ()
+    )
 
 
 def build_combat_micro_rules() -> MicroRules:

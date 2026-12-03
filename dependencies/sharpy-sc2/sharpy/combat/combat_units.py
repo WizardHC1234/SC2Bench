@@ -1,6 +1,7 @@
 from typing import Optional, List
 
 from sc2.position import Point2
+from sc2.ids.unit_typeid import UnitTypeId
 from sharpy import sc2math
 from sharpy.general.extended_power import ExtendedPower
 
@@ -85,7 +86,9 @@ class CombatUnits:
         for combat_group in combat_groups:
             if not combat_group.ground_units and not shoots_air:
                 continue  # We can't shoot the targets here
-            if combat_group.power.air_presence == 0 and combat_group.power.ground_presence > 0 and not shoots_ground:
+            has_colossus = any(unit.type_id == UnitTypeId.COLOSSUS for unit in combat_group.units)
+            if (combat_group.power.air_presence == 0 and combat_group.power.ground_presence > 0
+                    and not shoots_ground and not (shoots_air and has_colossus)):
                 continue  # We can't shoot the targets here
 
             if combat_group.power.air_presence > 0 and combat_group.power.ground_presence == 0 and not shoots_air:

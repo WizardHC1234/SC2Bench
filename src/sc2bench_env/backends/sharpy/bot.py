@@ -249,7 +249,14 @@ class BenchBot(KnowledgeBot):
             target = getattr(action, 'target', None)
             if hasattr(target, 'is_flying'):
                 capability = 'can_attack_air' if target.is_flying else 'can_attack_ground'
-                if getattr(unit, capability, None) is False:
+                cannot_attack = getattr(unit, capability, None) is False
+                if getattr(target, 'type_id', None) == UnitTypeId.COLOSSUS:
+                    # Colossi can be targeted by both ground and air weapons.
+                    cannot_attack = (getattr(unit, 'can_attack_ground', None) is False
+                                     and getattr(unit, 'can_attack_air', None) is False)
+                # Carriers attack through Interceptors; the carrier's own
+                # weapon list is empty in UnitData even for legal targets.
+                if cannot_attack and unit.type_id != UnitTypeId.CARRIER:
                     return False
         if unit is not None and getattr(action, 'ability', None) in attack_orders:
             cooldowns = getattr(getattr(self, 'knowledge', None), 'cooldown_manager', None)
@@ -257,8 +264,18 @@ class BenchBot(KnowledgeBot):
             tag = getattr(unit, 'tag', None)
             # Native unit states can disable attacks without exposing a buff.
             # A missing query is unknown, not a command lock.
-            if tag in available and not attack_orders.intersection(available[tag]):
-                return False
+            if tag in available:
+                # Queries can offer a unit-specific command, e.g. Battlecruiser
+                # attack 3771, while Unit.attack sends generic attack 3674.
+                # Normalize through this client's remaps before treating the
+                # absence of a generic ID as a temporary command lock.
+                abilities = getattr(getattr(self, '_game_data', None), 'abilities', {})
+                if not any(
+                    offered in attack_orders
+                    or getattr(abilities.get(getattr(offered, 'value', offered)), 'id', None) in attack_orders
+                    for offered in available[tag]
+                ):
+                    return False
         action_count = len(self.actions)
         accepted = super().do(action, subtract_cost=subtract_cost,
                               subtract_supply=subtract_supply, can_afford_check=can_afford_check,

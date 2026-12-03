@@ -13,7 +13,9 @@ from sc2bench_env.catalog.races.terran import TERRAN_TARGETS
 def test_existing_exports_refer_to_the_single_race_data_source():
     assert catalog.TargetSpec is TargetSpec
     assert catalog.TERRAN_TARGETS is TERRAN_TARGETS is get_catalog().targets
-    assert catalog.catalog_as_dicts() == [spec.to_dict() for spec in TERRAN_TARGETS]
+    assert catalog.catalog_as_dicts() == [
+        catalog.get_target(spec.name).to_dict() for spec in TERRAN_TARGETS
+    ]
     assert catalog.get_target(" MARINE ") is next(
         spec for spec in TERRAN_TARGETS if spec.name == "marine"
     )

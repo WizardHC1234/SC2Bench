@@ -79,6 +79,12 @@ python scripts/analyze_react_benchmark.py --record-dir records/my_run
 
 默认非 Thinking，压缩阈值 32768，保留最近 4 个完整决策，摘要上限 1600 token，每个决策最多 200 次模型回复。温度沿用选中模型配置，可显式覆盖。公共 Suite 示例仅一局，实际组数、风格、种子、游戏时限和重复次数由 `--suite` 决定。
 
+使用接受 OpenAI 风格 `reasoning_effort` 的模型时，在私有模型配置中设置
+`"reasoning_effort": "medium"`（支持 low、medium、high、xhigh、max）。入口会记录
+Thinking 和强度，并使用该参数代替 DeepSeek 的思考开关；普通非 Thinking 配置保持原有请求格式。
+此模式的摘要上限通过 `max_completion_tokens` 传递，包含供应商计入输出的思考 token。
+压缩阈值仍使用统一的 DeepSeek V4 参考计数，实际计费以接口返回的 usage 为准。
+
 ```text
 agents/react_agent/                 公共代码
 cache/tokenizers/deepseek-v4/        共享 tokenizer，不提交 Git
@@ -93,7 +99,7 @@ records/my_run/
   matches/batch_*/episodes/*/       对局事实、会话、指标及原生回放
 ```
 
-默认不生成完整控制台交互、逐局 `log.txt`、工人跟踪、完整进程树或每次请求的上下文哈希；必要的 API/压缩失败与用量仍保存在审计中，完整原始会话仍在 `session.json`。需要排查时显式启用 `--debug-logs` 或 `--debug-requests`。详细 `analysis.json` 与 CSV 可通过离线分析的 `--debug-report`、`--csv` 按需导出。
+每局默认保留可读的 `log.txt`，包含观测、模型返回的文本／思考、工具调用和回执；完整结构化会话保存在 `session.json`。`--debug-logs` 保留为兼容参数，无需显式传入。工人跟踪、完整进程树及每次请求的上下文哈希默认关闭；请求哈希可通过 `--debug-requests` 启用。详细 `analysis.json` 与 CSV 可通过离线分析的 `--debug-report`、`--csv` 按需导出。
 
 默认原生单局/Suite 入口的日志行为保持兼容；`Environment` 和 `BenchmarkRunner` 也可显式设置 `record_console=False`，关闭 `log.txt` 而保留结构化记录。新入口没有修改游戏观测、原生 ReAct 循环或模型决策提示词，沿用已有评测运行时的清图工具说明补充。
 

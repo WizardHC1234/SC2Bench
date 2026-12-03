@@ -47,6 +47,20 @@ python -m sc2bench_env doctor --suite benchmarks/terran_pilot.json
 
 客户端不在默认位置时，设置 `SC2PATH` 为安装目录；地图放在其 `Maps/` 下或第一层子目录。游戏资源不随 Python 包分发。
 
+客户端更新后，知识数据也必须与实际版本匹配。当前 Windows 默认配置使用
+5.0.17.98745，数据保存在 `data/sc2/snapshots/`，不依赖实验记录目录。
+以后升级客户端时，在项目根目录依次运行以下命令，从本机客户端提取数据并更新配置；
+这些命令会启动独立的本地数据提取进程，不调用模型 API。
+
+```powershell
+python scripts/extract_sc2_snapshot.py
+python scripts/extract_sc2_runtime_stats.py
+python scripts/extract_sc2_runtime_stats.py --fill-missing
+python scripts/audit_sc2_knowledge.py
+```
+
+保留其他客户端版本的数据；实机对局按客户端版本严格匹配，不使用其他版本的数值代替。
+
 ## Linux 构建与安装
 
 已提供构建方式，尚未做 Linux 编译和实机验证。准备 64 位 CPython 3.9、对应开发头文件、Git、C/C++ 编译工具和 Rust/Cargo。从项目根执行：

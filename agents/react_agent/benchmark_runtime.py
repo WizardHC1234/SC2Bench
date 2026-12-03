@@ -32,6 +32,16 @@ _NATIVE_CALL = client_module.make_llm_call
 _NATIVE_OPEN = client_module.urlopen
 
 
+def reasoning_options(model):
+    effort = model.get("reasoning_effort")
+    if effort is not None and effort not in {"low", "medium", "high", "xhigh", "max"}:
+        raise ValueError("reasoning_effort must be low, medium, high, xhigh or max")
+    thinking = bool(model.get("is_reasoning", False)) or effort is not None
+    if thinking and effort is None:
+        raise ValueError("Thinking models require an explicit reasoning_effort in the model config")
+    return {"thinking_requested": thinking, "reasoning_effort": effort}
+
+
 def described_tools(specs):
     tools = native_tool_schemas(specs)
     for item in tools:
@@ -49,9 +59,15 @@ def install_worker_hooks(options):
 
     def payload(**kwargs):
         result = _NATIVE_PAYLOAD(**{**kwargs, "thinking": False})
-        result["thinking"] = {"type": "disabled"}
+        effort = options.get("reasoning_effort")
+        if effort is not None:
+            result.pop("chat_template_kwargs", None)
+            result["reasoning_effort"] = effort
+        else:
+            result["thinking"] = {"type": "disabled"}
         if API_ROLE.get() == "compaction":
-            result["max_tokens"] = options["summary_max_tokens"]
+            limit_key = "max_completion_tokens" if effort is not None else "max_tokens"
+            result[limit_key] = options["summary_max_tokens"]
         return result
 
     def direct_open(request, timeout, context=None):
@@ -136,10 +152,10 @@ class RecordedCompactingAgent(CompactingReActAgent):
             keep_recent_decisions=options["keep_recent_decisions"],
             summary_max_tokens=options["summary_max_tokens"],
             episode_instance=audit.instance, audit_dir=Path(options["record_dir"]) / "audits",
-            thinking_requested=False, max_api_attempts=options["api_attempts"],
+            thinking_requested=options.get("thinking_requested", False), max_api_attempts=options["api_attempts"],
             api_retry_delay_seconds=1, max_consecutive_rejections=3,
             max_tool_rounds=options["max_tool_rounds"],
-            verbose=options.get("debug_logs", False), skill_name="none",
+            verbose=options.get("debug_logs", True), skill_name="none",
             conversation_mode="full_session",
         )
 
@@ -150,11 +166,12 @@ class RecordedCompactingAgent(CompactingReActAgent):
 
 
 def agent_factory(model, options):
+    options = {**options, **reasoning_options(model)}
     install_worker_hooks(options)
     audit = EpisodeAudit(options["record_dir"], uuid4().hex)
     native = _NATIVE_CALL(api_key=model["api_key"], base_url=model["api_url"],
                           model=model["model_name"], timeout=options["api_timeout"],
-                          temperature=model.get("temperature", .2), thinking=False)
+                          temperature=model.get("temperature", .2), thinking=options["thinking_requested"])
     counts = {"main": 0, "compaction": 0}
 
     def invoke(role, messages, tools=None):
@@ -180,6 +197,8 @@ def agent_factory(model, options):
                 "finished_at": datetime.now(timezone.utc).isoformat(),
                 "input_game_time_seconds": 60 * int(match[1]) + int(match[2]) if match else None,
                 "usage": response.get("usage") or {}, "model_reported": response.get("model"),
+                "thinking_requested": options["thinking_requested"],
+                "reasoning_effort_requested": options.get("reasoning_effort"),
                 "error": error or response.get("error"), "http_status": response.get("http_status"),
                 "wall_time_seconds": round(time.perf_counter() - tick, 6),
             })

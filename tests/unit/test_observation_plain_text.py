@@ -253,6 +253,6 @@ def test_json_records_capture_the_actual_plain_messages(tmp_path):
     from sc2bench_env.recording.reader import read_episode
     transcript = read_episode(path)
     assert transcript["messages"] == messages
-    assert "Supply: 12/13" in transcript["messages"][1]["content"]
+    assert f"Supply: 12/{obs.economy.supply_cap}" in transcript["messages"][1]["content"]
     assert '"supply_used"' not in transcript["messages"][1]["content"]
     assert env.trajectory()["steps"][0]["observation"]["economy"] == obs.to_dict()["economy"]

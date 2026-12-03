@@ -2,6 +2,8 @@
 
 import pytest
 
+pytestmark = pytest.mark.usefixtures("windows_5016_snapshot")
+
 from sc2bench_env.backends.sharpy.combat_styles import unit_available_for_background
 from sc2bench_env.backends.sharpy.races.protoss import ProtossAdapter
 from sc2bench_env.backends.sharpy.races.terran import TerranAdapter

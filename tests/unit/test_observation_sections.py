@@ -7,6 +7,7 @@ import pytest
 
 from sc2bench_env import Environment
 from sc2bench_env.backends.fake import FAKE_ZONE_COUNT, FakeBackend
+from sc2bench_env.catalog.knowledge import food_provided
 from sc2bench_env.interface.config import EpisodeConfig
 from sc2bench_env.interface.observations import observation_lines, OBSERVATION_SECTIONS, render_observation_text
 
@@ -32,7 +33,7 @@ def test_reset_exposes_core_observation_sections() -> None:
     assert obs.economy.workers_on_vespene == 0
     assert obs.economy.vespene_worker_saturation == 0
     assert obs.economy.workers_other == 0
-    assert obs.economy.supply_left == 1
+    assert obs.economy.supply_left == food_provided("terran", "command_center") - 12
     assert obs.economy.mineral_income_per_minute > 0
     assert obs.map_control.own_base_count == 1
     assert obs.map_control.known_enemy_base_count == 1

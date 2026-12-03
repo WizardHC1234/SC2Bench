@@ -31,7 +31,7 @@ ROSTER = {
 }
 
 
-def test_train_roster_matches_catalog_and_not_terran():
+def test_train_roster_matches_catalog_and_not_terran(windows_5016_snapshot):
     validate_catalog(ZERG_TARGETS)
     assert set(UNITS) == ROSTER
     assert {spec.name for spec in targets_for_action("train", race="zerg")} == ROSTER | {"transport_overlord"}

@@ -449,13 +449,11 @@ def _runtime_row(unit_id: int) -> Optional[Dict[str, Any]]:
     return (stats.get("units") or {}).get(str(int(unit_id)))
 
 
-@lru_cache(maxsize=1)
 def _runtime_stats() -> Optional[Dict[str, Any]]:
     snapshot = bound_snapshot()
-    path = _data_root() / "snapshots" / snapshot["folder"] / "runtime_stats.json"
-    if not path.is_file():
+    payload = _runtime_stats_for_folder(str(snapshot["folder"]))
+    if payload is None:
         return None
-    payload = _read(path)
     manifest = snapshot["manifest"]
     if (
         str(payload.get("game_version")) != str(manifest.get("game_version"))
@@ -467,6 +465,14 @@ def _runtime_stats() -> Optional[Dict[str, Any]]:
             "Refusing to mix health, shields or energy from another version."
         )
     return payload
+
+
+@lru_cache(maxsize=None)
+def _runtime_stats_for_folder(folder: str) -> Optional[Dict[str, Any]]:
+    path = _data_root() / "snapshots" / folder / "runtime_stats.json"
+    if not path.is_file():
+        return None
+    return _read(path)
 
 
 def _weapon_text(weapon: Mapping[str, Any]) -> str:

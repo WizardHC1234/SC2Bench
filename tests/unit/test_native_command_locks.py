@@ -61,6 +61,48 @@ def test_missing_native_ability_query_is_unknown_rather_than_a_disabled_attack(m
     parent.assert_called_once()
 
 
+@pytest.mark.parametrize('ability',[A.ATTACK,A.ATTACK_ATTACK])
+def test_battlecruiser_specific_attack_offer_allows_generic_attack(monkeypatch,ability):
+    parent=MagicMock(return_value=True);monkeypatch.setattr(KnowledgeBot,'do',parent)
+    bot=object.__new__(BenchBot);bot.actions=[]
+    bot._game_data=NS(abilities={A.ATTACK_BATTLECRUISER.value:NS(id=A.ATTACK)})
+    bot.knowledge=NS(cooldown_manager=NS(available_dict={1:[A.ATTACK_BATTLECRUISER,A.MOVE_MOVE]}))
+    unit=NS(type_id=U.BATTLECRUISER,tag=1,buffs=[],orders=[])
+    assert bot.do(NS(unit=unit,ability=ability)) is True
+    parent.assert_called_once()
+    parent.reset_mock()
+    bot.knowledge.cooldown_manager.available_dict[1]=[A.MOVE_MOVE]
+    assert bot.do(NS(unit=unit,ability=ability)) is False
+    parent.assert_not_called()
+
+
+@pytest.mark.parametrize('flying',[False,True])
+def test_carrier_can_target_enemies_despite_missing_library_weapon_flags(monkeypatch,flying):
+    parent=MagicMock(return_value=True);monkeypatch.setattr(KnowledgeBot,'do',parent)
+    bot=object.__new__(BenchBot);bot.actions=[]
+    bot.knowledge=NS(cooldown_manager=NS(available_dict={1:[A.ATTACK_ATTACK]}))
+    unit=NS(type_id=U.CARRIER,tag=1,buffs=[],orders=[],can_attack_ground=False,can_attack_air=False)
+    target=NS(type_id=U.VIKINGFIGHTER if flying else U.MARINE,is_flying=flying)
+    command=NS(unit=unit,ability=A.ATTACK,target=target)
+    assert bot.do(command) is True
+    parent.assert_called_once()
+    # A genuinely disabled attack must still be held back.
+    parent.reset_mock()
+    bot.knowledge.cooldown_manager.available_dict[1]=[A.MOVE_MOVE]
+    assert bot.do(command) is False
+    parent.assert_not_called()
+
+
+@pytest.mark.parametrize('ground,air,allowed',[(False,True,True),(True,False,True),(False,False,False)])
+def test_colossus_accepts_either_weapon_layer(monkeypatch,ground,air,allowed):
+    parent=MagicMock(return_value=True);monkeypatch.setattr(KnowledgeBot,'do',parent)
+    bot=object.__new__(BenchBot);bot.actions=[]
+    unit=NS(type_id=U.VIKINGFIGHTER,tag=1,buffs=[],orders=[],can_attack_ground=ground,can_attack_air=air)
+    target=NS(type_id=U.COLOSSUS,is_flying=False)
+    assert bot.do(NS(unit=unit,ability=A.ATTACK,target=target)) is allowed
+    assert parent.called is allowed
+
+
 @pytest.mark.parametrize('role,ability,queued,interrupted',[(6,A.ATTACK,True,True),(0,A.ATTACK,True,False),
     (6,A.EFFECT_INJECTLARVA,True,False),(6,A.ATTACK,False,False)])
 def test_actual_defense_command_marks_a_pending_spell_interruption(monkeypatch,role,ability,queued,interrupted):

@@ -1,0 +1,22 @@
+{
+  "base_build": 98745,
+  "building_count": 383,
+  "data_build": 98745,
+  "data_version": "7360F2797C4A59583C27507DFCCC48C6",
+  "frames_per_second": 22.4,
+  "game_version": "5.0.17.98745",
+  "missing_proto_fields": [
+    "life",
+    "shields",
+    "energy",
+    "weapon_name",
+    "minimum_range",
+    "target_restrictions",
+    "movement_layer"
+  ],
+  "ruleset": "native",
+  "schema_version": 1,
+  "snapshot_hash": "fa2054bd162a8235cbd2c00459bc50398b64dc703505b5acba7077c3be90d0c7",
+  "unit_count": 1627,
+  "upgrade_count": 306
+}
