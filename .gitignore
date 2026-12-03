@@ -34,3 +34,8 @@ benchmarks/xvt_hard_tvt_30.json
 benchmarks/_tvt_hard_rerun.json
 benchmarks/tvt_hard_styles_20.json
 benchmarks/react_tvt_hard_harder_styles_20.json
+/temp/
+/SC2_*/
+
+# Shared local model/tokenizer assets
+/cache/

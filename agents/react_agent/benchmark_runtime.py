@@ -1,0 +1,191 @@
+"""Reusable benchmark runtime; records contain data, never code or tokenizer assets."""
+from __future__ import annotations
+
+from contextlib import contextmanager
+from contextvars import ContextVar
+from datetime import datetime, timezone
+import json
+import os
+from pathlib import Path
+import re
+import tempfile
+import time
+from urllib.request import ProxyHandler, build_opener
+from uuid import uuid4
+
+from agents.llm_agent import client as client_module
+from agents.llm_agent.tools import tool_schemas as native_tool_schemas
+from agents.react_agent import agent as react_module
+from agents.react_agent.compacting_agent import CompactingReActAgent
+from .token_counting import ReferenceTokenCounter
+
+PROJECT = Path(__file__).resolve().parents[2]
+CLEAR_NOTE = (
+    "Clear mode is intended for finishing the game by searching for surviving "
+    "enemy structures after major known enemy positions have been cleared. "
+    "Use a target zone for an assault on a known enemy position. Judge the "
+    "game stage from your observations."
+)
+API_ROLE = ContextVar("sc2bench_benchmark_api_role", default="main")
+_NATIVE_PAYLOAD = client_module.build_chat_payload
+_NATIVE_CALL = client_module.make_llm_call
+_NATIVE_OPEN = client_module.urlopen
+
+
+def described_tools(specs):
+    tools = native_tool_schemas(specs)
+    for item in tools:
+        if item["function"]["name"] in {"dispatch_group", "attack_group"}:
+            item["function"]["description"] += " " + CLEAR_NOTE
+    return tools
+
+
+def install_worker_hooks(options):
+    directory = Path(options["temp_dir"])
+    directory.mkdir(parents=True, exist_ok=True)
+    os.environ["TMPDIR"] = str(directory)
+    tempfile.tempdir = str(directory)
+    react_module.tool_schemas = described_tools
+
+    def payload(**kwargs):
+        result = _NATIVE_PAYLOAD(**{**kwargs, "thinking": False})
+        result["thinking"] = {"type": "disabled"}
+        if API_ROLE.get() == "compaction":
+            result["max_tokens"] = options["summary_max_tokens"]
+        return result
+
+    def direct_open(request, timeout, context=None):
+        from urllib.request import HTTPSHandler
+        handlers = [ProxyHandler({})]
+        if context is not None:
+            handlers.append(HTTPSHandler(context=context))
+        return build_opener(*handlers).open(request, timeout=timeout)
+
+    client_module.build_chat_payload = payload
+    client_module.urlopen = direct_open if options.get("direct_http") else _NATIVE_OPEN
+
+
+@contextmanager
+def startup_lock(directory):
+    """Serialize SC2 initialization only; all ready games run concurrently."""
+    path = Path(directory) / "sc2_startup.lock"
+    with path.open("a+b") as stream:
+        if os.name == "nt":
+            import msvcrt
+            if path.stat().st_size == 0:
+                stream.write(b"0")
+                stream.flush()
+            while True:
+                stream.seek(0)
+                try:
+                    msvcrt.locking(stream.fileno(), msvcrt.LK_NBLCK, 1)
+                    break
+                except OSError:
+                    time.sleep(.1)
+            try:
+                yield
+            finally:
+                stream.seek(0)
+                msvcrt.locking(stream.fileno(), msvcrt.LK_UNLCK, 1)
+        else:
+            import fcntl
+            fcntl.flock(stream.fileno(), fcntl.LOCK_EX)
+            try:
+                yield
+            finally:
+                fcntl.flock(stream.fileno(), fcntl.LOCK_UN)
+
+
+def backend_factory(options):
+    install_worker_hooks(options)
+    if options.get("backend") == "fake":
+        return "fake"
+    from sc2bench_env.backends.sharpy.backend import SharpyBackend
+
+    class SerializedBackend(SharpyBackend):
+        def start_episode(self, config):
+            with startup_lock(options["temp_dir"]):
+                return super().start_episode(config)
+
+    return SerializedBackend()
+
+
+class EpisodeAudit:
+    """One append-only file per isolated agent; no duplicated conversation text."""
+    def __init__(self, root, instance):
+        self.instance = instance
+        self.path = Path(root) / "audits" / f"{instance}.jsonl"
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+
+    def write(self, kind, values):
+        row = {"recorded_at": datetime.now(timezone.utc).isoformat(),
+               "episode_instance": self.instance, "pid": os.getpid(),
+               "record_type": kind, **values}
+        with self.path.open("a", encoding="utf-8") as stream:
+            stream.write(json.dumps(row, ensure_ascii=False) + "\n")
+
+
+class RecordedCompactingAgent(CompactingReActAgent):
+    def __init__(self, call, options, audit):
+        self._audit_log = audit
+        self._debug_requests = options.get("debug_requests", False)
+        super().__init__(
+            call, trigger_tokens=options["trigger_tokens"],
+            token_counter=ReferenceTokenCounter(options["tokenizer_dir"]),
+            summarize_llm=call.summarize,
+            keep_recent_decisions=options["keep_recent_decisions"],
+            summary_max_tokens=options["summary_max_tokens"],
+            episode_instance=audit.instance, audit_dir=Path(options["record_dir"]) / "audits",
+            thinking_requested=False, max_api_attempts=options["api_attempts"],
+            api_retry_delay_seconds=1, max_consecutive_rejections=3,
+            max_tool_rounds=options["max_tool_rounds"],
+            verbose=options.get("debug_logs", False), skill_name="none",
+            conversation_mode="full_session",
+        )
+
+    def _write_audit(self, filename, values):
+        if filename == "requests.jsonl" and not self._debug_requests:
+            return
+        self._audit_log.write("request" if filename == "requests.jsonl" else "event", values)
+
+
+def agent_factory(model, options):
+    install_worker_hooks(options)
+    audit = EpisodeAudit(options["record_dir"], uuid4().hex)
+    native = _NATIVE_CALL(api_key=model["api_key"], base_url=model["api_url"],
+                          model=model["model_name"], timeout=options["api_timeout"],
+                          temperature=model.get("temperature", .2), thinking=False)
+    counts = {"main": 0, "compaction": 0}
+
+    def invoke(role, messages, tools=None):
+        counts[role] += 1
+        started = datetime.now(timezone.utc).isoformat()
+        tick = time.perf_counter()
+        response = {}
+        error = None
+        token = API_ROLE.set(role)
+        try:
+            response = native(messages, tools=tools)
+            return response
+        except Exception as failure:
+            error = type(failure).__name__
+            raise
+        finally:
+            API_ROLE.reset(token)
+            observation = next((m.get("content", "") for m in reversed(messages)
+                                if m.get("role") == "user" and str(m.get("content", "")).startswith("[Current Observation]")), "")
+            match = re.search(r"^Time (\d+):(\d+)/", observation, re.MULTILINE)
+            audit.write("api_call", {
+                "role": role, "call_index": counts[role], "started_at": started,
+                "finished_at": datetime.now(timezone.utc).isoformat(),
+                "input_game_time_seconds": 60 * int(match[1]) + int(match[2]) if match else None,
+                "usage": response.get("usage") or {}, "model_reported": response.get("model"),
+                "error": error or response.get("error"), "http_status": response.get("http_status"),
+                "wall_time_seconds": round(time.perf_counter() - tick, 6),
+            })
+
+    def call(messages, tools=None):
+        return invoke("main", messages, tools)
+
+    call.summarize = lambda messages, tools=None: invoke("compaction", messages, tools)
+    return RecordedCompactingAgent(call, options, audit)

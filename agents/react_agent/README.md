@@ -54,10 +54,48 @@ Suite 入口默认选择 `deepseek-v4-flash` 配置条目；温度读取该条�
 | `cli.py`、`__main__.py` | 单局命令行入口 |
 | `compacting_agent.py` | 显式接入的会话压缩子类；默认 Agent 不启用 |
 | `phased_agent.py` | 显式接入的分阶段子类；同一回复分组查询或动作，查看回执后单独 `advance` |
+| `benchmark.py` | 压缩实验的配置、全局并发队列、有效局配额和重试 |
+| `benchmark_runtime.py` | 模型接入、跨平台启动锁、每局用量与压缩审计 |
+| `token_counting.py` | 从项目共享缓存加载离线参考 tokenizer |
+| `benchmark_report.py` | 离线汇总结果、token、缓存命中与压缩次数 |
 
 `CompactingReActAgent` 保留完整原始会话用于记录，只压缩实际发送给模型的历史。调用方应显式提供 `token_counter(messages, tools)`、摘要模型回调和 `audit_dir`，并配置触发阈值与最近决策保留数量。摘要按需要通常控制在 1000–1400 token，`summary_max_tokens` 默认 1600；摘要回调也需在 API 请求中执行这个输出上限。调用方负责模型服务和计数器的接入。两个可选子类均保留原生工具定义，目前单局和 Suite CLI 没有启用它们的开关。
 
 跨局的对局、分析和策略更新原型位于 [`agents/evolution_agent`](../evolution_agent/README.md)，文本回放导出位于 `sc2bench_env.recording.text_replay`。它们通过独立入口运行。
+
+## 压缩评测入口与记录布局
+
+`scripts/run_react_benchmark.py` 是薄入口，运行代码均在本目录。它复用平台的 `run_parallel`，按全局队列补充空闲槽位；中断局按相同配置和种子重试，不计入有效局配额。
+
+安装 `pip install -e ".[compaction]"`，并将经确认的 DeepSeek V4 参考文件 `tokenizer.json`、`encoding_dsv4.py` 一次性放在 `cache/tokenizers/deepseek-v4/`，或使用 `--tokenizer-dir` 指定项目外的共享位置。入口不自动下载或复制这些资源；每次实验只记录资源哈希。它使用该参考编码计数，服务端实际 token 以返回的 usage 为准。
+
+```bash
+python scripts/run_react_benchmark.py --model-key local-deepseek-server \
+  --suite benchmarks/react_example.json --record-dir records/my_run \
+  --temperature 0.2 --max-parallel 10 --direct-http
+
+python scripts/analyze_react_benchmark.py --record-dir records/my_run
+```
+
+默认非 Thinking，压缩阈值 32768，保留最近 4 个完整决策，摘要上限 1600 token，每个决策最多 200 次模型回复。温度沿用选中模型配置，可显式覆盖。公共 Suite 示例仅一局，实际组数、风格、种子、游戏时限和重复次数由 `--suite` 决定。
+
+```text
+agents/react_agent/                 公共代码
+cache/tokenizers/deepseek-v4/        共享 tokenizer，不提交 Git
+temp/                              SC2 运行临时文件，不提交 Git
+records/my_run/
+  suite.json                       本次配置快照
+  protocol.json                    参数、版本指纹及 tokenizer 哈希，无密钥
+  progress.json                    唯一实时进度
+  process.json                     本次协调进程信息
+  report.json                      唯一默认统计汇总
+  audits/<instance>.jsonl           每局 API 用量及压缩事件，合并保存
+  matches/batch_*/episodes/*/       对局事实、会话、指标及原生回放
+```
+
+默认不生成完整控制台交互、逐局 `log.txt`、工人跟踪、完整进程树或每次请求的上下文哈希；必要的 API/压缩失败与用量仍保存在审计中，完整原始会话仍在 `session.json`。需要排查时显式启用 `--debug-logs` 或 `--debug-requests`。详细 `analysis.json` 与 CSV 可通过离线分析的 `--debug-report`、`--csv` 按需导出。
+
+默认原生单局/Suite 入口的日志行为保持兼容；`Environment` 和 `BenchmarkRunner` 也可显式设置 `record_console=False`，关闭 `log.txt` 而保留结构化记录。新入口没有修改游戏观测、原生 ReAct 循环或模型决策提示词，沿用已有评测运行时的清图工具说明补充。
 
 ## 接入评测
 

@@ -252,7 +252,9 @@ class BenchmarkRunner:
     def __init__(
         self, *, backend_factory: Callable[[], Any] = lambda: "sharpy",
         record_dir: Optional[str | Path] = None,
+        record_console: bool = True,
     ) -> None:
+        self.record_console = record_console
         self.backend_factory = backend_factory
         self.record_dir = resolve_record_dir(record_dir)
         self.batch_directory: Optional[Path] = None
@@ -361,7 +363,7 @@ class BenchmarkRunner:
             else:
                 from sc2bench_env.benchmark.parallel import run_parallel
                 run_parallel(configs, payload, episode_dir, max_decisions,
-                             max_parallel, save_result)
+                             max_parallel, save_result, record_console=self.record_console)
         except BaseException as error:
             batch["status"] = _batch_status(error)
             batch["ended_at"] = datetime.now(timezone.utc).isoformat()
@@ -388,6 +390,7 @@ class BenchmarkRunner:
                 self.backend_factory(),
                 record_dir=self._episode_record_dir or self.record_dir,
                 on_record_started=record_callback,
+                record_console=self.record_console,
             )
             observation = env.reset(config)
             record_directory = env.record_path

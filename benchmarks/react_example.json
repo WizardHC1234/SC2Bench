@@ -20,5 +20,8 @@
         "enemy_style": "macro"
       }
     }
+  ],
+  "game_seeds": [
+    1
   ]
 }

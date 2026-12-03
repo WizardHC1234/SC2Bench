@@ -51,7 +51,7 @@ def _failure(config: EpisodeConfig, error_type: str) -> dict[str, Any]:
 
 
 def _worker_main(payload: bytes, config: EpisodeConfig, record_dir: str,
-                 max_decisions: int, connection: Any, cancel: Any) -> None:
+                 max_decisions: int, connection: Any, cancel: Any, record_console: bool = True) -> None:
     # Ctrl+C belongs to the coordinator. Workers receive cooperative cancellation;
     # unresponsive calls are stopped with their own child process tree.
     signal.signal(signal.SIGINT, signal.SIG_IGN)
@@ -61,7 +61,8 @@ def _worker_main(payload: bytes, config: EpisodeConfig, record_dir: str,
         from sc2bench_env.benchmark.runner import BenchmarkRunner
 
         backend_factory, agent_factory = cloudpickle.loads(payload)
-        runner = BenchmarkRunner(backend_factory=backend_factory, record_dir=record_dir)
+        runner = BenchmarkRunner(backend_factory=backend_factory, record_dir=record_dir,
+                                 record_console=record_console)
         row = runner._run_one(
             config, agent_factory, max_decisions, cancel_event=cancel,
             record_callback=lambda path: connection.send(("record", str(path))),
@@ -181,7 +182,8 @@ def _worker_result(worker: _Worker, error_type: str = "WorkerExited") -> dict[st
 
 def run_parallel(configs: Sequence[EpisodeConfig], payload: bytes, record_dir: Path,
                  max_decisions: int, max_parallel: int,
-                 on_result: Callable[[int, dict[str, Any]], None]) -> None:
+                 on_result: Callable[[int, dict[str, Any]], None], *,
+                 record_console: bool = True) -> None:
     """Refill freed slots immediately; the coordinator collects results in memory."""
     context = mp.get_context("spawn")  # consistent on Windows and Linux
     active: dict[int, _Worker] = {}
@@ -196,7 +198,7 @@ def run_parallel(configs: Sequence[EpisodeConfig], payload: bytes, record_dir: P
                 cancel = context.Event()
                 process = context.Process(
                     target=_worker_main,
-                    args=(payload, config, str(record_dir), max_decisions, send, cancel),
+                    args=(payload, config, str(record_dir), max_decisions, send, cancel, record_console),
                     name=f"sc2bench-episode-{index}",
                 )
                 try:

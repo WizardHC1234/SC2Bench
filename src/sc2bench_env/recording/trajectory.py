@@ -223,6 +223,7 @@ class TrajectoryRecorder:
     episode_id: str = "episode"
     config: Dict[str, Any] = field(default_factory=dict)
     evaluation_interval_seconds: float = 1.0
+    record_console: bool = True
     steps: List[Dict[str, Any]] = field(default_factory=list)
     result: Optional[str] = None
     directory: Optional[Path] = None
@@ -309,8 +310,9 @@ class TrajectoryRecorder:
         self._write_episode_header()
         self._write_session()
         self._write_metrics()
-        self._console_log = _ConsoleLog(self.directory / "log.txt")
-        self._console_log.start()
+        if self.record_console:
+            self._console_log = _ConsoleLog(self.directory / "log.txt")
+            self._console_log.start()
         return self.directory
 
     def bind_knowledge(self) -> None:

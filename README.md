@@ -120,6 +120,8 @@ python scripts/run_react_suite.py --quiet
 
 ReAct 目录还提供 `CompactingReActAgent` 和 `PhasedReActAgent` 两个可选 Python 接口，默认 CLI 不启用。压缩接口需调用方提供计数器、摘要回调和审计目录；摘要按需要通常控制在 1000–1400 token，默认输出上限为 1600 token。接口边界与接入要求见 [ReAct 文档](agents/react_agent/README.md)。
 
+压缩对照实验使用 `scripts/run_react_benchmark.py --record-dir records/<run> --suite <suite.json>`。运行逻辑位于 `agents/react_agent/`；参考 tokenizer 只在共享的 `cache/tokenizers/deepseek-v4/` 保存一次，SC2 临时文件写入项目 `temp/`。记录目录只保存配置、结果、对局数据及每局合并审计，默认关闭重复文本日志、工人跟踪与进程树快照。该入口复用原有并发队列并自动补打中断局，说明见 [压缩评测入口与记录布局](agents/react_agent/README.md#压缩评测入口与记录布局)。
+
 ## 其他 LLM Agent 示例
 
 [`agents/llm_agent`](agents/llm_agent/README.md) 是一个可运行的外部 Agent 示例，用于演示模型、Harness、Skill 与平台接口如何组合。它不是平台内部的固定 Agent。

@@ -62,6 +62,7 @@ class Environment:
         backend: Optional[Backend | str] = None,
         *,
         record_trajectory: bool = True,
+        record_console: bool = True,
         record_dir: Optional[str | Path] = None,
         on_record_started: Optional[Any] = None,
         evaluation_interval_seconds: float = 1.0,
@@ -73,6 +74,7 @@ class Environment:
         self.scheduler = Scheduler()
         self.config: Optional[EpisodeConfig] = None
         self.recorder: Optional[TrajectoryRecorder] = None
+        self._record_console = record_console
         self._record_trajectory = record_trajectory
         self._record_dir = resolve_record_dir(record_dir)
         self._closed = True
@@ -132,6 +134,7 @@ class Environment:
                 episode_id=uuid4().hex,
                 config=self.config.to_dict(),
                 evaluation_interval_seconds=self._evaluation_interval_seconds,
+                record_console=self._record_console,
             )
             self._episode_id = self.recorder.episode_id
         else:
@@ -187,7 +190,8 @@ class Environment:
         recorded["player_name"] = folder_name
         if self._record_trajectory:
             self.recorder = TrajectoryRecorder(episode_id=uuid4().hex, config=recorded,
-                                               evaluation_interval_seconds=self._evaluation_interval_seconds)
+                                               evaluation_interval_seconds=self._evaluation_interval_seconds,
+                                               record_console=self._record_console)
             self._episode_id = self.recorder.episode_id
             self.recorder.start(
                 self._record_dir, prompt=self._platform_contract(),
