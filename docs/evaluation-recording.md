@@ -131,8 +131,9 @@ trunk plus a partial-view branch log does not provide full enemy branch truth.
 
 Full multi-cause blocking analysis and unique high-level-task/payment/order
 attribution remain separate work. The compact mode intentionally does not claim
-to provide arbitrary entity queues or every unmet condition. Full native-game and replay-decoding checks are recorded in
-[the platform audit](../analysis/platform_audit/review.md). These complement
+to provide arbitrary entity queues or every unmet condition. Native-game record
+and closed-loop checks are maintained in the [recording tests](../tests/e2e/test_recording_e2e.py)
+and [closed-loop tests](../tests/e2e/test_closed_loop_e2e.py). These complement
 synthetic/native-message regressions; they do not measure model performance.
 
 Immediate unit-command rejections returned by `ResponseAction.result` are also

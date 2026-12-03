@@ -8,7 +8,7 @@ from sc2bench_env.interface.config import EpisodeConfig
 
 def test_rule_agent_adapter_runs_as_fresh_external_agent_per_episode(tmp_path):
     configs = pilot_configs(2)
-    assert [config.opponent for config in configs] == ["hard", "hard"]
+    assert [config.opponent for config in configs] == ["mediumhard", "mediumhard"]
     assert all(config.blocking_decisions and config.game_time_limit_seconds == 1800
                for config in configs)
     assert all(config.seed is None for config in configs)

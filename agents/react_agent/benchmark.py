@@ -285,6 +285,8 @@ def main(argv=None):
     parser.add_argument("--keep-recent-decisions", type=int, default=4)
     parser.add_argument("--summary-max-tokens", type=int, default=1600)
     parser.add_argument("--max-tool-rounds", type=int, default=200)
+    parser.add_argument("--pregame-strategy", action="store_true",
+                        help="Generate a separate initial strategy with the same model before each game")
     parser.add_argument("--api-timeout", type=float, default=600)
     parser.add_argument("--api-attempts", type=int, default=5)
     parser.add_argument("--backend", choices=["sharpy", "fake"], default="sharpy")
@@ -327,13 +329,18 @@ def main(argv=None):
         parser.error(str(error))
     TRIGGER_TOKENS, KEEP_RECENT_DECISIONS = args.trigger_tokens, args.keep_recent_decisions
     SUMMARY_MAX_TOKENS, MAX_TOOL_ROUNDS = args.summary_max_tokens, args.max_tool_rounds
+    public_maps = {task["config"].map_name for task in tasks}
+    public_map_name = next(iter(public_maps)) if len(public_maps) == 1 else None
     options = dict(record_dir=str(HERE), tokenizer_dir=str(tokenizer_dir),
                    trigger_tokens=TRIGGER_TOKENS, keep_recent_decisions=KEEP_RECENT_DECISIONS,
                    summary_max_tokens=SUMMARY_MAX_TOKENS, max_tool_rounds=MAX_TOOL_ROUNDS,
                    api_timeout=args.api_timeout, api_attempts=args.api_attempts,
                    debug_logs=args.debug_logs, debug_requests=args.debug_requests,
-                   backend=args.backend, direct_http=args.direct_http, temp_dir=str(ROOT / "temp"))
+                   backend=args.backend, direct_http=args.direct_http, temp_dir=str(ROOT / "temp"),
+                   pregame_strategy=args.pregame_strategy, public_map_name=public_map_name)
     options.update(reasoning)
+    from agents.react_agent.initialization import metadata as initialization_metadata
+    initialization = initialization_metadata() if args.pregame_strategy else None
     if args.dry_run:
         print(json.dumps({"suite_id": suite.to_dict()["suite_id"], "expected_valid_games": len(tasks),
                           "case_count": len(suite.to_dict()["cases"]), "max_parallel": args.max_parallel,
@@ -343,6 +350,8 @@ def main(argv=None):
                           "thinking": reasoning["thinking_requested"], "reasoning_effort": reasoning["reasoning_effort"],
                           "trigger_tokens": TRIGGER_TOKENS, "keep_recent_decisions": KEEP_RECENT_DECISIONS,
                           "summary_max_tokens": SUMMARY_MAX_TOKENS, "max_tool_rounds": MAX_TOOL_ROUNDS,
+                          "pregame_strategy": args.pregame_strategy, "initialization": initialization,
+                          "initialization_public_map_name": public_map_name,
                           "first_tasks": [{key: task[key] for key in ("task_id", "repetition", "seed")}
                                           for task in tasks[:6]]}, indent=2))
         return 0
@@ -368,6 +377,8 @@ def main(argv=None):
                     "summary_token_budget_scope": "Completion tokens, including provider reasoning when applicable",
                     "max_decisions": suite.max_decisions, "clear_mode_usage_note": CLEAR_NOTE,
                     "reference_counter": "DeepSeek V4 reference encoding plus two framing tokens",
+                    "pregame_strategy": args.pregame_strategy, "initialization": initialization,
+                    "initialization_public_map_name": public_map_name,
                     "summary_model": "same configured model", "summary_prompt": "brief faithful summary; exact action status, quantity scope, units, evidence priority and no added advice"}}
     metadata["agent_source_sha256"] = agent_fingerprint(metadata["implementation"])
 
@@ -396,6 +407,8 @@ def main(argv=None):
             "source_fingerprints": __import__("sc2bench_env.recording.trajectory", fromlist=["source_fingerprints"]).source_fingerprints(),
             "summary_instruction": SUMMARY_INSTRUCTION.format(max_tokens=SUMMARY_MAX_TOKENS),
             "debug_logs": args.debug_logs, "debug_requests": args.debug_requests,
+            "pregame_strategy": args.pregame_strategy, "initialization": initialization,
+            "initialization_public_map_name": public_map_name,
         })
         attempted, valid = previous_attempts(matches, tasks)
         started = datetime.now(timezone.utc)

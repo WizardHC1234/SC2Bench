@@ -36,13 +36,19 @@ def test_invalid_canonical_style_rejected_by_config_and_suite(value):
     with pytest.raises(ValueError):
         EpisodeConfig(enemy_style=value)
     data = BenchmarkSuite.load(DEFAULT_SUITE).to_dict()
+    for case in data["cases"]:
+        case["episode"].pop("enemy_style", None)
     data["episode_defaults"]["enemy_style"] = value
     with pytest.raises(ValueError):
         BenchmarkSuite.from_dict(data)
 
 
 def test_legacy_suite_keeps_source_fingerprint_and_random_default():
-    suite = BenchmarkSuite.load(DEFAULT_SUITE)
+    data = BenchmarkSuite.load(DEFAULT_SUITE).to_dict()
+    # Legacy suites omit the optional style in both defaults and cases.
+    for case in data["cases"]:
+        case["episode"].pop("enemy_style", None)
+    suite = BenchmarkSuite.from_dict(data)
     assert "enemy_style" not in suite.to_dict()["episode_defaults"]
     assert all(row["config"].enemy_style == "random" for row in suite.episode_plan())
     assert suite.with_overrides().sha256 == suite.sha256

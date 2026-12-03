@@ -126,7 +126,8 @@ def by_role(rows):
     return {role: usage_summary(selected) for role, selected in (
         ("main", [row for row in rows if row.get("role") == "main"]),
         ("compaction", [row for row in rows if row.get("role") == "compaction"]),
-        ("other", [row for row in rows if row.get("role") not in ("main", "compaction")]),
+        ("initialization", [row for row in rows if row.get("role") == "initialization"]),
+        ("other", [row for row in rows if row.get("role") not in ("main", "compaction", "initialization")]),
         ("total", rows),
     )}
 
@@ -281,7 +282,7 @@ def episode_report(attempt, instances):
         "status": "unknown" if item is None else "pending" if not closed else "matched" if main_ok == metrics_ok == attempt["assistant_messages"] else "mismatch",
         "raw_successful_main_calls": main_ok, "metrics_successful_main_calls": metrics_ok,
         "archive_assistant_messages": attempt["assistant_messages"],
-        "note": "Running snapshots may lag; summarizer responses belong to separate audit records.",
+        "note": "Running snapshots may lag; compaction and initialization responses are separate from the gameplay session.",
     }
     result["source_files"] = item["files"] if item else []
     return result
@@ -340,6 +341,11 @@ def group_report(attempts, instances, expected, *, all_rows=None):
     all_valid_mapped = len(mapped) == len(valid)
     complete_values = {key: totals[key]["total_if_all_reported"] if all_valid_mapped else None
                        for key in ("input", "output")}
+    initialization_tokens = usage["initialization"]["tokens"]
+    initialization_complete = {
+        key: initialization_tokens[key]["total_if_all_reported"] if all_valid_mapped else None
+        for key in ("input", "output")
+    }
     seconds = sum(attempt.get("game_seconds") or 0 for attempt in valid)
     mapped_seconds = sum(attempt.get("game_seconds") or 0 for attempt in mapped)
     n = len(valid)
@@ -350,12 +356,17 @@ def group_report(attempts, instances, expected, *, all_rows=None):
         "api_requests_per_valid_game": usage["total"]["calls"] / n if n and all_valid_mapped else None,
         "main_requests_per_valid_game": usage["main"]["calls"] / n if n and all_valid_mapped else None,
         "summary_attempts_per_valid_game": usage["compaction"]["calls"] / n if n and all_valid_mapped else None,
+        "initialization_requests_per_valid_game": usage["initialization"]["calls"] / n if n and all_valid_mapped else None,
+        "initialization_input_tokens_per_valid_game": initialization_complete["input"] / n if n and initialization_complete["input"] is not None else None,
+        "initialization_output_tokens_per_valid_game": initialization_complete["output"] / n if n and initialization_complete["output"] is not None else None,
         "accepted_compactions_per_valid_game": summary["accepted"] / n if n and all_valid_mapped else None,
         "rejected_compactions_per_valid_game": summary["rejected"] / n if n and all_valid_mapped else None,
         "input_tokens_per_game_minute": complete_values["input"] / (seconds / 60) if seconds and complete_values["input"] is not None else None,
         "output_tokens_per_game_minute": complete_values["output"] / (seconds / 60) if seconds and complete_values["output"] is not None else None,
         "known_input_per_mapped_valid_game": totals["input"]["known_sum"] / len(mapped) if mapped else None,
         "known_output_per_mapped_valid_game": totals["output"]["known_sum"] / len(mapped) if mapped else None,
+        "known_initialization_input_per_mapped_valid_game": initialization_tokens["input"]["known_sum"] / len(mapped) if mapped else None,
+        "known_initialization_output_per_mapped_valid_game": initialization_tokens["output"]["known_sum"] / len(mapped) if mapped else None,
         "known_input_per_mapped_game_minute": totals["input"]["known_sum"] / (mapped_seconds / 60) if mapped_seconds else None,
         "known_output_per_mapped_game_minute": totals["output"]["known_sum"] / (mapped_seconds / 60) if mapped_seconds else None,
         "known_values_note": "Known-token ratios exclude missing usage and are lower bounds if any callback lacks usage; their denominator is mapped valid games only.",
@@ -374,10 +385,11 @@ def group_report(attempts, instances, expected, *, all_rows=None):
         "additive_request_partition": {
             "successful_main": successful_requests["main"]["calls"],
             "successful_summary": successful_requests["compaction"]["calls"],
+            "successful_initialization": successful_requests["initialization"]["calls"],
             "successful_other": successful_requests["other"]["calls"],
             "failed_provider_attempts": failed_requests["total"]["calls"],
             "total": len(raw),
-            "note": "These four components add to total. Failed requests are already included in all_attempt_usage main/compaction roles; do not add that subset twice.",
+            "note": "These five components add to total. Failed requests are already included in all_attempt_usage per-role counts; do not add that subset twice.",
         },
         "failed_game_attempt_usage": by_role(selected_rows(failed_attempts, instances)),
         "valid_game_usage": {"mapped_valid_games": len(mapped), "valid_games_with_unknown_usage": n - len(mapped),
@@ -392,6 +404,7 @@ def csv_row(case_id, fields, group):
     all_usage = group["all_attempt_usage"]
     avg = group["averages"]
     tokens = usage["total"]["tokens"]
+    initialization_tokens = usage["initialization"]["tokens"]
     outcomes = group["outcome_counts"]
     compactions = group["valid_game_compactions"]
     return {
@@ -404,7 +417,14 @@ def csv_row(case_id, fields, group):
         "mapped_valid_games": group["valid_game_usage"]["mapped_valid_games"],
         "valid_games_unknown_usage": group["valid_game_usage"]["valid_games_with_unknown_usage"],
         "valid_main_calls": usage["main"]["calls"], "valid_summary_calls": usage["compaction"]["calls"],
+        "valid_initialization_calls": usage["initialization"]["calls"],
         "valid_total_calls": usage["total"]["calls"], "valid_failed_api_calls": usage["total"]["failed_calls"],
+        "initialization_input_tokens_known": initialization_tokens["input"]["known_sum"],
+        "initialization_input_tokens_complete": initialization_tokens["input"]["total_if_all_reported"],
+        "initialization_input_missing_usage_calls": initialization_tokens["input"]["missing_calls"],
+        "initialization_output_tokens_known": initialization_tokens["output"]["known_sum"],
+        "initialization_output_tokens_complete": initialization_tokens["output"]["total_if_all_reported"],
+        "initialization_output_missing_usage_calls": initialization_tokens["output"]["missing_calls"],
         "input_tokens_known": tokens["input"]["known_sum"], "input_tokens_complete": tokens["input"]["total_if_all_reported"],
         "input_missing_usage_calls": tokens["input"]["missing_calls"],
         "output_tokens_known": tokens["output"]["known_sum"], "output_tokens_complete": tokens["output"]["total_if_all_reported"],
@@ -414,12 +434,16 @@ def csv_row(case_id, fields, group):
         "mean_input_per_valid_game": avg["input_tokens_per_valid_game"],
         "mean_output_per_valid_game": avg["output_tokens_per_valid_game"],
         "mean_api_requests_per_valid_game": avg["api_requests_per_valid_game"],
+        "mean_initialization_requests_per_valid_game": avg["initialization_requests_per_valid_game"],
+        "mean_initialization_input_per_valid_game": avg["initialization_input_tokens_per_valid_game"],
+        "mean_initialization_output_per_valid_game": avg["initialization_output_tokens_per_valid_game"],
         "mean_input_per_game_minute": avg["input_tokens_per_game_minute"],
         "mean_output_per_game_minute": avg["output_tokens_per_game_minute"],
         "known_input_per_mapped_valid_game": avg["known_input_per_mapped_valid_game"],
         "known_output_per_mapped_valid_game": avg["known_output_per_mapped_valid_game"],
         "summary_accepted": compactions["accepted"], "summary_rejected": compactions["rejected"],
         "all_attempt_calls": all_usage["total"]["calls"],
+        "all_attempt_initialization_calls": all_usage["initialization"]["calls"],
         "all_attempt_input_known": all_usage["total"]["tokens"]["input"]["known_sum"],
         "all_attempt_output_known": all_usage["total"]["tokens"]["output"]["known_sum"],
         "all_attempt_failed_api_calls": all_usage["total"]["failed_calls"],
@@ -457,13 +481,13 @@ def main(argv=None):
         "schema_version": "1", "generated_at": datetime.now(timezone(timedelta(hours=8))).isoformat(),
         "status": "running", "warnings": warnings,
         "costing": {"currency_pricing_applied": False, "self_hosted_gpu_cost": "not measured/priced"},
-        "scope": "Cumulative actual returned API usage, including repeated input, all summary attempts and logged failed requests; not final transcript length counted once. In-flight callbacks are not yet recorded.",
+        "scope": "Cumulative actual returned API usage, including repeated input, initialization, all summary attempts and logged failed requests; not final transcript length counted once. In-flight callbacks are not yet recorded.",
         "quota_method": "Natural completed game_ended/time_limit via existing Evaluator/quota predicate, matching the suite config and unique (case_id, seed).",
         "mapping_method": "Positive worker PID and unique UUID whose instance_started is within the episode lifetime. Parallel coordinator PID is never a fallback; not-yet-indexed live workers stay unknown. Explicit serial mode retains the existing coordinator/lifetime path.",
         "cache_method": "Missing cache fields stay unknown, including CSV blank complete totals. Hit rate uses only the same prompt/cache-known sample; no price is applied.",
         "averages_method": "Valid-game token averages require all valid games mapped and all callback usage reported; otherwise complete means are null and separately labelled known mapped ratios are provided. Valid-game consumption includes failed API retries within those games.",
         "cell_usage_scope": "Case/difficulty/style all-attempt usage contains mapped attempts attributable to those cases. Unmapped live or orphan UUIDs are included in global all-attempt usage only until attributable.",
-        "context_validation": "Successful main response counts are aligned to metrics/session. No repeated prefix encoding or semantic summary grading is performed by this usage aggregation.",
+        "context_validation": "Successful main response counts are aligned to gameplay metrics/session; initialization and summary responses are excluded from that alignment. No repeated prefix encoding or semantic summary grading is performed by this usage aggregation.",
     }
     try:
         runstate = json_file(ROOT / "progress.json", warnings)
@@ -472,7 +496,7 @@ def main(argv=None):
         report["run_settings"] = {key: protocol.get(key) for key in (
             "model", "temperature", "thinking", "reasoning_effort", "direct_http", "trigger_tokens",
             "keep_recent_completed_decisions", "summary_max_output_tokens",
-            "max_parallel", "game_time_limit_seconds", "source_commit",
+            "max_parallel", "game_time_limit_seconds", "source_commit", "pregame_strategy", "initialization",
         )}
         instances = read_instances(warnings)
         attempts = read_attempts(warnings)
@@ -561,6 +585,7 @@ def main(argv=None):
         "duplicate_identities": len(report.get("duplicate_valid_identities", [])),
         "main_calls_all_attempts": report.get("all_attempt_usage", {}).get("main", {}).get("calls", 0),
         "summary_calls_all_attempts": report.get("all_attempt_usage", {}).get("compaction", {}).get("calls", 0),
+        "initialization_calls_all_attempts": report.get("all_attempt_usage", {}).get("initialization", {}).get("calls", 0),
         "failed_api_calls_all_attempts": report.get("all_attempt_usage", {}).get("total", {}).get("failed_calls", 0),
         "unmapped_instances": len(report.get("unmapped_instances", [])), "warnings": len(warnings), "error": report.get("error")}))
     return 1 if report["status"] == "error" else 0

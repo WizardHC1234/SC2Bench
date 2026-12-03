@@ -12,10 +12,16 @@ def _advance_one_second(request):
     return scripted_advance(request, seconds=1)
 
 
+def _seed_free_suite():
+    data = BenchmarkSuite.load(DEFAULT_SUITE).to_dict()
+    data.pop("game_seeds", None)
+    return BenchmarkSuite.from_dict(data)
+
+
 @pytest.mark.parametrize('cap', [4, 1])
 @pytest.mark.parametrize('parallel', [1, 2])
 def test_positive_decision_limit_runs_to_game_end_or_explicit_cap(tmp_path, cap, parallel):
-    data = BenchmarkSuite.load(DEFAULT_SUITE).to_dict()
+    data = _seed_free_suite().to_dict()
     data['max_decisions'] = cap
     data['episode_defaults']['game_time_limit_seconds'] = 3
     suite = BenchmarkSuite.from_dict(data)
@@ -28,10 +34,10 @@ def test_positive_decision_limit_runs_to_game_end_or_explicit_cap(tmp_path, cap,
 
 
 def test_suite_loads_deterministic_plan_without_seed_or_agent_policy():
-    suite = BenchmarkSuite.load(DEFAULT_SUITE)
+    suite = _seed_free_suite()
     plan = suite.episode_plan()
     assert [(item["case_id"], item["repetition"]) for item in plan] == [
-        ("kairos_tvt_hard", 1),
+        ("kairos_tvt_mediumhard_macro", 1),
     ]
     assert all(item["config"].seed is None for item in plan)
     assert suite.max_decisions == 500
@@ -53,7 +59,7 @@ def test_suite_loads_deterministic_plan_without_seed_or_agent_policy():
     lambda d: d.update(cases=[]),
 ])
 def test_invalid_suite_rejects_before_launch(mutation):
-    data = BenchmarkSuite.load(DEFAULT_SUITE).to_dict()
+    data = _seed_free_suite().to_dict()
     mutation(data)
     with pytest.raises(ValueError):
         BenchmarkSuite.from_dict(data)
@@ -68,9 +74,9 @@ def test_loader_rejects_duplicate_json_keys(tmp_path):
 
 
 def test_overrides_change_actual_suite_fingerprint_and_do_not_mutate_original():
-    suite = BenchmarkSuite.load(DEFAULT_SUITE)
+    suite = _seed_free_suite()
     changed = suite.with_overrides(repetitions=1, max_decisions=20,
-                                   opponents=("hard",))
+                                   opponents=("mediumhard",))
     assert len(changed.episode_plan()) == 1 and changed.max_decisions == 20
     assert changed.sha256 != suite.sha256 and len(suite.episode_plan()) == 1
     with pytest.raises(ValueError):
@@ -78,7 +84,7 @@ def test_overrides_change_actual_suite_fingerprint_and_do_not_mutate_original():
 
 
 def test_suite_runner_records_plan_versions_case_and_termination_categories(tmp_path):
-    data = BenchmarkSuite.load(DEFAULT_SUITE).to_dict()
+    data = _seed_free_suite().to_dict()
     data["episode_defaults"]["game_time_limit_seconds"] = 1
     data["max_decisions"] = 5
     suite = BenchmarkSuite.from_dict(data)
@@ -103,8 +109,8 @@ def test_suite_runner_records_plan_versions_case_and_termination_categories(tmp_
     assert batch["platform_versions"]["python"]
     assert len(batch["platform_source_sha256"]) == 64
     assert batch["termination_counts"] == {"completed/time_limit": 1}
-    assert batch["case_results"]["kairos_tvt_hard"]["aggregate"]["tie"] == 1
-    assert batch["case_results"]["kairos_tvt_hard"]["termination_counts"] == {
+    assert batch["case_results"]["kairos_tvt_mediumhard_macro"]["aggregate"]["tie"] == 1
+    assert batch["case_results"]["kairos_tvt_mediumhard_macro"]["termination_counts"] == {
         "completed/time_limit": 1}
     for row in batch["episodes"]:
         assert row["versions"]["python"] and len(row["platform_prompt_sha256"]) == 64

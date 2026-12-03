@@ -145,6 +145,12 @@ class RecordedCompactingAgent(CompactingReActAgent):
     def __init__(self, call, options, audit):
         self._audit_log = audit
         self._debug_requests = options.get("debug_requests", False)
+        self._pregame_enabled = bool(options.get("pregame_strategy", False))
+        self._initialization_dir = Path(options["record_dir"]) / "initialization" / audit.instance
+        self._initialization_call = getattr(call, "initialize", None)
+        self._initialization_attempted = False
+        self._public_map_name = options.get("public_map_name")
+        self._policy = None
         super().__init__(
             call, trigger_tokens=options["trigger_tokens"],
             token_counter=ReferenceTokenCounter(options["tokenizer_dir"]),
@@ -159,6 +165,53 @@ class RecordedCompactingAgent(CompactingReActAgent):
             conversation_mode="full_session",
         )
 
+    def __call__(self, request):
+        if self._pregame_enabled and not self._initialization_attempted:
+            from .initialization import run_initialization
+            from sc2bench_env.interface.agent import AgentStopped
+
+            self._initialization_attempted = True
+            try:
+                if not callable(self._initialization_call):
+                    raise ValueError("The initial-strategy model callback is unavailable")
+                self._policy = run_initialization(
+                    request, self._initialization_call, self._initialization_dir,
+                    episode_instance=self.episode_instance, api_attempts=self.max_api_attempts,
+                    retry_delay=self.api_retry_delay_seconds, verbose=self.verbose,
+                    map_name=self._public_map_name,
+                )
+            except Exception as error:
+                self._audit_log.write("event", {"event": "initialization_failed",
+                    "reason": str(error), "error_type": type(error).__name__})
+                raise AgentStopped("agent_stopped", agent_context={
+                    "episode_instance": self.episode_instance, "stage": "initialization",
+                    "initialization_failed": True, "initialization_error": str(error),
+                }) from error
+            self._audit_log.write("event", {"event": "initialization_completed",
+                "policy_sha256": self._policy["sha256"], "directory": self._policy["directory"]})
+        if self._pregame_enabled and self._policy is None:
+            from sc2bench_env.interface.agent import AgentStopped
+            raise AgentStopped("agent_stopped", agent_context={
+                "episode_instance": self.episode_instance, "initialization_failed": True})
+        return super().__call__(request)
+
+    def _turn_context(self, response, request, attempt, failures):
+        context = super()._turn_context(response, request, attempt, failures)
+        context["episode_instance"] = self.episode_instance
+        if self._policy is not None:
+            context["policy_sha256"] = self._policy["sha256"]
+        return context
+
+    def _append_turn_input(self, request):
+        fresh = not self.messages
+        super()._append_turn_input(request)
+        if fresh and self._policy is not None:
+            from .initialization.stage import POLICY_GUIDANCE
+            self.messages[0]["content"] += (
+                "\n\n[Pre-game strategy]\n" + POLICY_GUIDANCE + "\n\n"
+                + self._policy["policy"] + "\n[End pre-game strategy]\n"
+            )
+
     def _write_audit(self, filename, values):
         if filename == "requests.jsonl" and not self._debug_requests:
             return
@@ -172,7 +225,7 @@ def agent_factory(model, options):
     native = _NATIVE_CALL(api_key=model["api_key"], base_url=model["api_url"],
                           model=model["model_name"], timeout=options["api_timeout"],
                           temperature=model.get("temperature", .2), thinking=options["thinking_requested"])
-    counts = {"main": 0, "compaction": 0}
+    counts = {"main": 0, "compaction": 0, "initialization": 0}
 
     def invoke(role, messages, tools=None):
         counts[role] += 1
@@ -207,4 +260,5 @@ def agent_factory(model, options):
         return invoke("main", messages, tools)
 
     call.summarize = lambda messages, tools=None: invoke("compaction", messages, tools)
+    call.initialize = lambda messages, tools=None: invoke("initialization", messages, tools)
     return RecordedCompactingAgent(call, options, audit)

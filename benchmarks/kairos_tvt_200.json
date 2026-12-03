@@ -1,0 +1,38 @@
+{
+  "schema_version": "1",
+  "suite_id": "kairos_tvt_200",
+  "suite_version": "1",
+  "purpose": "evaluation",
+  "repetitions": 10,
+  "max_decisions": 500,
+  "episode_defaults": {
+    "race": "terran",
+    "enemy_race": "terran",
+    "map_name": "KairosJunctionLE",
+    "blocking_decisions": true,
+    "game_time_limit_seconds": 1800.0
+  },
+  "cases": [
+    {"case_id": "kairos_tvt_mediumhard_rush", "episode": {"opponent": "mediumhard", "enemy_style": "rush"}},
+    {"case_id": "kairos_tvt_mediumhard_timing", "episode": {"opponent": "mediumhard", "enemy_style": "timing"}},
+    {"case_id": "kairos_tvt_mediumhard_power", "episode": {"opponent": "mediumhard", "enemy_style": "power"}},
+    {"case_id": "kairos_tvt_mediumhard_macro", "episode": {"opponent": "mediumhard", "enemy_style": "macro"}},
+    {"case_id": "kairos_tvt_mediumhard_air", "episode": {"opponent": "mediumhard", "enemy_style": "air"}},
+    {"case_id": "kairos_tvt_hard_rush", "episode": {"opponent": "hard", "enemy_style": "rush"}},
+    {"case_id": "kairos_tvt_hard_timing", "episode": {"opponent": "hard", "enemy_style": "timing"}},
+    {"case_id": "kairos_tvt_hard_power", "episode": {"opponent": "hard", "enemy_style": "power"}},
+    {"case_id": "kairos_tvt_hard_macro", "episode": {"opponent": "hard", "enemy_style": "macro"}},
+    {"case_id": "kairos_tvt_hard_air", "episode": {"opponent": "hard", "enemy_style": "air"}},
+    {"case_id": "kairos_tvt_harder_rush", "episode": {"opponent": "harder", "enemy_style": "rush"}},
+    {"case_id": "kairos_tvt_harder_timing", "episode": {"opponent": "harder", "enemy_style": "timing"}},
+    {"case_id": "kairos_tvt_harder_power", "episode": {"opponent": "harder", "enemy_style": "power"}},
+    {"case_id": "kairos_tvt_harder_macro", "episode": {"opponent": "harder", "enemy_style": "macro"}},
+    {"case_id": "kairos_tvt_harder_air", "episode": {"opponent": "harder", "enemy_style": "air"}},
+    {"case_id": "kairos_tvt_veryhard_rush", "episode": {"opponent": "veryhard", "enemy_style": "rush"}},
+    {"case_id": "kairos_tvt_veryhard_timing", "episode": {"opponent": "veryhard", "enemy_style": "timing"}},
+    {"case_id": "kairos_tvt_veryhard_power", "episode": {"opponent": "veryhard", "enemy_style": "power"}},
+    {"case_id": "kairos_tvt_veryhard_macro", "episode": {"opponent": "veryhard", "enemy_style": "macro"}},
+    {"case_id": "kairos_tvt_veryhard_air", "episode": {"opponent": "veryhard", "enemy_style": "air"}}
+  ],
+  "game_seeds": [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
+}

@@ -101,6 +101,20 @@ records/my_run/
 
 每局默认保留可读的 `log.txt`，包含观测、模型返回的文本／思考、工具调用和回执；完整结构化会话保存在 `session.json`。`--debug-logs` 保留为兼容参数，无需显式传入。工人跟踪、完整进程树及每次请求的上下文哈希默认关闭；请求哈希可通过 `--debug-requests` 启用。详细 `analysis.json` 与 CSV 可通过离线分析的 `--debug-report`、`--csv` 按需导出。
 
+### 可选赛前策略生成
+
+压缩评测入口增加 `--pregame-strategy`。启用后，每局在游戏时间零、首次游戏决策之前，使用同一模型另开一个初始化会话，按已确定的五节 Markdown 模板生成并提交 `policy.md`。策略随后加入全新的对局系统消息；初始化对话及工具回执留在独立记录中。对局继续使用原有 ReAct、32k 阈值、最近四个完整决策及 1600 token 摘要上限。
+
+```bash
+python scripts/run_react_benchmark.py --model-key local-deepseek-server \
+  --suite benchmarks/react_example.json --record-dir records/pregame_run \
+  --temperature 0.2 --max-parallel 10 --direct-http --pregame-strategy
+```
+
+初始化复用 SC2Bench-Agentic 的提示词、模板、文件工具、知识查询和提交机制，开放五个知识工具、`read_file`、`write_file`、`edit_file`、`submit_strategy`。每个独立会话最多 200 轮模型回复、200 次工具执行；每次请求仍使用 `--api-attempts`（默认五次）重试。初始化无法执行游戏动作或推进时间。公开开局资产及知识版本取自当前环境；难度、对手风格和实验种子不会进入初始化输入。仅当整个 Suite 使用同一地图时，提供该地图名称；混合地图不会冒用单一地图名称。
+
+策略文件、完整初始化会话、各次 API 返回、工具回执与用量保存在 `initialization/<instance>/`，与 `audits/<instance>.jsonl` 使用相同标识。API 用量使用单独的 `initialization` 角色，包含重试；提示词和模板哈希写入实验参数。初始化未成功提交时，本次尝试终止，交由现有有效局配额机制重试。默认不加此开关，保持无赛前策略的基线流程。
+
 默认原生单局/Suite 入口的日志行为保持兼容；`Environment` 和 `BenchmarkRunner` 也可显式设置 `record_console=False`，关闭 `log.txt` 而保留结构化记录。新入口没有修改游戏观测、原生 ReAct 循环或模型决策提示词，沿用已有评测运行时的清图工具说明补充。
 
 ## 接入评测

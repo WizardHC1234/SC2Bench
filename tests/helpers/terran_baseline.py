@@ -67,14 +67,18 @@ class TerranBaselineAgent:
         return actions
 
 
-# Test-only pilot selection and fresh rule-agent factory.
+# Test-only selection from the checked-in example and fresh rule-agent factory.
 from pathlib import Path
 from sc2bench_env.benchmark import BenchmarkSuite
 
-DEFAULT_SUITE = Path(__file__).resolve().parents[2] / "benchmarks" / "terran_pilot.json"
+DEFAULT_SUITE = Path(__file__).resolve().parents[2] / "benchmarks" / "react_example.json"
 
-def pilot_configs(repetitions=1, *, opponents=("hard",)):
-    suite = BenchmarkSuite.load(DEFAULT_SUITE).with_overrides(
+def pilot_configs(repetitions=1, *, opponents=("mediumhard",)):
+    data = BenchmarkSuite.load(DEFAULT_SUITE).to_dict()
+    # This rule-agent fixture exercises seed-free repetition, independently of
+    # the example's explicit simulator seed.
+    data.pop("game_seeds", None)
+    suite = BenchmarkSuite.from_dict(data).with_overrides(
         repetitions=repetitions, opponents=opponents)
     return [item["config"] for item in suite.episode_plan()]
 
