@@ -22,8 +22,9 @@ if str(ROOT) not in sys.path:
 from agents.react_agent.benchmark import atomic_json, coordinator_lock
 from agents.react_agent.benchmark_runtime import reasoning_options
 from agents.react_agent.token_counting import DEFAULT_TOKENIZER_DIR
-from agents.run_suite import load_model
+from agents.run_suite import agent_fingerprint, load_model
 from sc2bench_env.benchmark import BenchmarkSuite
+from sc2bench_env.recording.trajectory import source_fingerprints
 
 
 def now():
@@ -81,6 +82,35 @@ def source_commit():
     return subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip()
 
 
+def code_fingerprints():
+    """Capture relevant file contents, including edits not reflected in HEAD."""
+    from agents.react_agent.initialization import metadata
+    files = [Path(__file__), ROOT / "agents/run_suite.py", ROOT / "agents/llm_agent/config.py"]
+    return {"platform_and_executor": source_fingerprints(),
+            "agent": agent_fingerprint("agents.react_agent.compacting_agent.CompactingReActAgent"),
+            "initialization": metadata(),
+            "entrypoints": {path.name: hashlib.sha256(path.read_bytes()).hexdigest() for path in files}}
+
+
+def model_identity(model):
+    """Compare provider settings without recording credentials or endpoint text."""
+    return {"model_name": model["model_name"],
+            "api_url_sha256": hashlib.sha256(model["api_url"].encode()).hexdigest(),
+            "is_reasoning": bool(model.get("is_reasoning", False)),
+            "reasoning_effort": model.get("reasoning_effort")}
+
+
+def validate_stage_inputs(args, state):
+    if source_commit() != state["source_commit"]:
+        raise RuntimeError("Source commit changed after the comparison was prepared")
+    if code_fingerprints() != state["code_fingerprints"]:
+        raise RuntimeError("Source files changed after the comparison was prepared")
+    if model_identity(load_model(args.config, args.model_key)) != state["settings"]["model_configuration"]:
+        raise RuntimeError("Selected model configuration changed after the comparison was prepared")
+    if BenchmarkSuite.load(args.suite).sha256 != state["settings"]["suite_sha256"]:
+        raise RuntimeError("Benchmark suite changed after the comparison was prepared")
+
+
 def completed_progress(directory, expected):
     path = Path(directory) / "progress.json"
     if not path.exists():
@@ -121,6 +151,7 @@ def run(args, suite, model):
         "suite": str(args.suite.resolve()), "suite_sha256": suite.sha256,
         "expected_valid_games_per_group": expected, "total_expected_valid_games": 2 * expected,
         "config": str(args.config.resolve()), "model_key": args.model_key, "model": model["model_name"],
+        "model_configuration": model_identity(model),
         "service_url_sha256": hashlib.sha256(model["api_url"].encode()).hexdigest(),
         "temperature": args.temperature, "thinking": False,
         "max_parallel": args.max_parallel, "groups_run_sequentially": True,
@@ -136,6 +167,7 @@ def run(args, suite, model):
                "command": child_command(args, root / name, pregame=pregame)}
               for name, pregame in [("baseline", False), ("pregame_strategy", True)]]
     state = {"schema_version": "1", "created_at": now(), "source_commit": source_commit(),
+             "code_fingerprints": code_fingerprints(),
              "settings": settings, "console_log_directory": str(log_dir), "stages": stages}
     if args.dry_run:
         print(json.dumps(state, indent=2))
@@ -159,7 +191,8 @@ def run(args, suite, model):
     with coordinator_lock(root / "comparison.lock"):
         if manifest.exists():
             previous = json.loads(manifest.read_text(encoding="utf-8"))
-            if previous.get("settings") != settings or previous.get("source_commit") != state["source_commit"]:
+            if (previous.get("settings") != settings or previous.get("source_commit") != state["source_commit"]
+                    or previous.get("code_fingerprints") != state["code_fingerprints"]):
                 raise ValueError("Existing comparison uses different settings or source commit; use a new record directory")
             if [{key: stage.get(key) for key in ("name", "record_dir", "command", "pregame_strategy")}
                     for stage in previous.get("stages", [])] != [
@@ -185,6 +218,7 @@ def run(args, suite, model):
             child = None
             interrupted = False
             try:
+                validate_stage_inputs(args, state)
                 environment = dict(os.environ, TEMP=str(ROOT / "temp"), TMP=str(ROOT / "temp"), PYTHONUNBUFFERED="1")
                 with Path(attempt["console_log"]).open("a", encoding="utf-8") as stream:
                     child = subprocess.Popen(

@@ -16,6 +16,7 @@ def setup_run(tmp_path, monkeypatch):
     project.mkdir()
     monkeypatch.setattr(comparison, "ROOT", project)
     monkeypatch.setattr(comparison, "source_commit", lambda: "test-source-commit")
+    monkeypatch.setattr(comparison, "code_fingerprints", lambda: {"source": "test-content-hash"})
     config = tmp_path / "model.json"
     config.write_text(json.dumps({"llm_agents_pool": {"local-deepseek-server": {
         "api_url": "http://localhost:12325/v1", "api_key": "NEVER-SERIALIZE-THIS-SECRET",
@@ -170,3 +171,39 @@ def test_resume_rejects_different_source_or_settings(tmp_path, monkeypatch):
     with pytest.raises(SystemExit):
         comparison.main(argv)
     assert len(commands) == 2
+
+
+@pytest.mark.parametrize("change", ["commit", "uncommitted_code", "model_name", "api_url", "is_reasoning", "reasoning_effort"])
+def test_inputs_changed_between_groups_prevent_strategy_launch(tmp_path, monkeypatch, change):
+    argv, root = setup_run(tmp_path, monkeypatch)
+    commands, _ = fake_children(monkeypatch)
+    original_completed = comparison.completed_progress
+    changed = False
+
+    def completed(directory, expected):
+        nonlocal changed
+        result = original_completed(directory, expected)
+        if result and Path(directory).name == "baseline" and not changed:
+            changed = True
+            if change == "commit":
+                monkeypatch.setattr(comparison, "source_commit", lambda: "different-commit")
+            elif change == "uncommitted_code":
+                monkeypatch.setattr(comparison, "code_fingerprints", lambda: {"source": "changed-file-content"})
+            else:
+                config = Path(argv[argv.index("--config") + 1])
+                data = json.loads(config.read_text())
+                values = {"model_name": "changed-model", "api_url": "http://changed.invalid/v1",
+                          "is_reasoning": True, "reasoning_effort": "medium"}
+                data["llm_agents_pool"]["local-deepseek-server"][change] = values[change]
+                config.write_text(json.dumps(data))
+        return result
+
+    monkeypatch.setattr(comparison, "completed_progress", completed)
+    assert comparison.main(argv) == 1
+    assert len(commands) == 1
+    state = json.loads((root / "comparison.json").read_text())
+    assert state["status"] == "failed" and state["stopped_after"] == "pregame_strategy"
+    assert state["stages"][0]["status"] == "completed"
+    assert state["stages"][1]["child_pid"] is None
+    assert not (root / "pregame_strategy").exists()
+    assert "NEVER-SERIALIZE-THIS-SECRET" not in json.dumps(state)
