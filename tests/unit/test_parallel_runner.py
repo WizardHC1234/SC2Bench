@@ -203,9 +203,11 @@ def test_agent_backend_and_abrupt_worker_failures_do_not_stop_other_games(tmp_pa
 
 def test_parallel_suite_keeps_case_repetition_identity(tmp_path):
     pytest.importorskip("cloudpickle")
-    data = BenchmarkSuite.load(Path(__file__).resolve().parents[2] / "benchmarks/terran_pilot.json").to_dict()
+    data = BenchmarkSuite.load(Path(__file__).resolve().parents[2] / "benchmarks/react_example.json").to_dict()
     data["episode_defaults"]["game_time_limit_seconds"] = 1
     data["repetitions"] = 2
+    data["game_seeds"] = [1, 2]
+    data["cases"].append({"case_id": "air", "episode": {"opponent": "mediumhard", "enemy_style": "air"}})
     suite = BenchmarkSuite.from_dict(data)
     batch = _runner(tmp_path).run(suite, lambda: lambda request: scripted_advance(request, seconds=60), max_parallel=9)
     plan = suite.episode_plan()

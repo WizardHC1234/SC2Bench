@@ -25,7 +25,7 @@ from agents.llm_agent.prompts import MAX_TOOL_ROUNDS
 from sc2bench_env.benchmark import BenchmarkRunner, BenchmarkSuite, Evaluator
 from sc2bench_env.paths import resolve_record_dir
 
-DEFAULT_SUITE = Path(__file__).resolve().parents[1] / "benchmarks" / "terran_pilot.json"
+DEFAULT_SUITE = Path(__file__).resolve().parents[1] / "benchmarks" / "react_example.json"
 DEFAULT_API_BASE_URL = llm.DEFAULT_API_BASE_URL
 DEFAULT_MODEL = llm.DEFAULT_MODEL
 DEFAULT_TEMPERATURE = llm.DEFAULT_TEMPERATURE
