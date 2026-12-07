@@ -84,6 +84,36 @@ def _mineral_rally_order(unit, ai):
     )
 
 
+def _producer_rally_ready(building, ai):
+    """Defer optional rallies when native state or another command owns this frame."""
+    if building.tag in getattr(ai, "unit_tags_received_action", set()):
+        return False
+    raw_orders = getattr(getattr(building, "_proto", None), "orders", None)
+    if raw_orders is not None:
+        # Native free conversion4115 exists in98745 but has no installed enum.
+        if any(order.ability_id in {AbilityId.MORPH_WARPGATE.value,
+                                    AbilityId.MORPH_GATEWAY.value, 4115} for order in raw_orders):
+            return False
+    else:
+        for order in getattr(building, "orders", ()) or ():
+            ability = getattr(order, "ability", None)
+            if any(getattr(ability, field, None) in {AbilityId.MORPH_WARPGATE, AbilityId.MORPH_GATEWAY}
+                   for field in ("id", "exact_id")):
+                return False
+    cooldowns = getattr(getattr(ai, "knowledge", None), "cooldown_manager", None)
+    available = getattr(cooldowns, "available_dict", {})
+    if building.tag not in available:
+        return True  # Missing/failed query is unknown, preserving the old fallback.
+    abilities = getattr(getattr(ai, "_game_data", None), "abilities", {})
+    rally_ids = {AbilityId.RALLY_BUILDING.value, AbilityId.RALLY_UNITS.value}
+    return any(
+        getattr(offered, "value", offered) in rally_ids
+        or getattr(getattr(abilities.get(getattr(offered, "value", offered)), "_proto", None),
+                   "remaps_to_ability_id", 0) in rally_ids
+        for offered in available[building.tag]
+    )
+
+
 class PlanHomeGather(ActBase):
     def __init__(self, adapter):
         super().__init__()
@@ -191,9 +221,9 @@ class PlanHomeGather(ActBase):
                      if b.type_id in production_types and b.is_ready and not b.is_flying]
         self._rallied_tags.intersection_update(b.tag for b in producers)
         for building in producers:
-            if building.tag not in self._rallied_tags:
-                building(AbilityId.RALLY_BUILDING, point)
-                self._rallied_tags.add(building.tag)
+            if building.tag not in self._rallied_tags and _producer_rally_ready(building, self.ai):
+                if building(AbilityId.RALLY_BUILDING, point) is not False:
+                    self._rallied_tags.add(building.tag)
         used = set(getattr(self.ai, "unit_tags_received_action", ()) or ())
         for unit in self.ai.units:
             if unit.tag in tags or unit.tag in used or _kept_order(unit):
