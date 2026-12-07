@@ -126,7 +126,11 @@ def test_unassigned_deployed_forms_become_mobile_before_gathering(type_id, abili
 
 
 def test_every_home_gather_mobile_form_has_a_race_case():
-    assert {(type_id, ability) for type_id, ability, _adapter in _DEPLOYED_FORMS} == set(
+    # ActCombatMission also shares this release table for direct marches.
+    # Overseers remain excluded from normal home gathering; their real-unit
+    # exclusion and direct mission march are covered in test_overseer_execution.
+    act_only = {(UnitTypeId.OVERSEERSIEGEMODE, AbilityId.MORPH_OVERSEERMODE)}
+    assert {(type_id, ability) for type_id, ability, _adapter in _DEPLOYED_FORMS} | act_only == set(
         MOBILE_FORM_ABILITIES.items()
     )
 

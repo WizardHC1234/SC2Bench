@@ -20,6 +20,7 @@ MOBILE_FORM_ABILITIES = {
     UnitTypeId.WIDOWMINEBURROWED: AbilityId.BURROWUP_WIDOWMINE,
     UnitTypeId.LIBERATORAG: AbilityId.MORPH_LIBERATORAAMODE,
     UnitTypeId.OBSERVERSIEGEMODE: AbilityId.MORPH_OBSERVERMODE,
+    UnitTypeId.OVERSEERSIEGEMODE: AbilityId.MORPH_OVERSEERMODE,
     UnitTypeId.WARPPRISMPHASING: AbilityId.MORPH_WARPPRISMTRANSPORTMODE,
     UnitTypeId.HYDRALISKBURROWED: AbilityId.BURROWUP_HYDRALISK,
     UnitTypeId.LURKERMPBURROWED: AbilityId.BURROWUP_LURKER,
@@ -107,7 +108,9 @@ class PlanHomeGather(ActBase):
         tags = getattr(self.ai, "bench_group0_tags", set())
         reserved = getattr(self.ai, "bench_combat_tags", set())
         bunker = self._bunker_tags()
+        emergency = getattr(self.ai, "bench_emergency_defense_tags", set())
         return [u for u in self.ai.units if u.tag in tags and u.tag not in reserved and u.tag not in bunker
+                and u.tag not in emergency
                 and u.is_ready and not u.is_structure and not getattr(u, "is_hallucination", False)
                 and not _kept_order(u)]
 
@@ -156,6 +159,7 @@ class PlanHomeGather(ActBase):
             and name not in self.adapter.home_gather_excluded()
             and available_for_mission(unit, self.roles, getattr(self.ai, "bench_combat_tags", set()))
             and unit.tag not in self._bunker_tags()
+            and unit.tag not in getattr(self.ai, "bench_emergency_defense_tags", set())
             and not getattr(unit, "cargo_used", 0)
             and (bool(getattr(unit, "is_idle", False))
                  or _mineral_rally_order(unit, self.ai)
@@ -173,6 +177,7 @@ class PlanHomeGather(ActBase):
         tags.intersection_update(u.tag for u in self.ai.units if u.is_ready)
         tags.difference_update(getattr(self.ai, "bench_combat_tags", set()))
         tags.difference_update(self._bunker_tags())
+        tags.difference_update(getattr(self.ai, "bench_emergency_defense_tags", set()))
         for unit in self.ai.units:
             arriving = unit.distance_to(point) <= HOME_GATHER_RADIUS
             contact = self._micro_started and visible_combat_enemies(self.ai, unit)

@@ -1,0 +1,215 @@
+"""New siege deployment must preserve the mobile gun in close weapon contact."""
+from types import SimpleNamespace as NS
+
+import pytest
+
+from sc2bench_env.backends.sharpy.backend import _ensure_runtime_paths
+
+_ensure_runtime_paths()
+
+from sc2.ids.ability_id import AbilityId as A
+from sc2.ids.unit_typeid import UnitTypeId as U
+from sc2.position import Point2
+from sc2.units import Units
+from sharpy.combat import Action, MoveType, NoAction
+from sharpy.combat.terran.micro_tanks import MicroTanks
+from sharpy.managers.core.unit_value import UnitValue
+from sc2bench_env.backends.sharpy.micro import MicroDefendTanks, MissionMicroRules
+from tests.unit.test_combat_execution import UnitStub
+
+
+PATHS = ("normal", "station", "approaching_station")
+
+
+def soldier(tag, kind=U.MARINE, position=(16, 10), **changes):
+    # Current retail weapon ranges; radius is included by the real UnitValue.
+    tank = kind in {U.SIEGETANK, U.SIEGETANKSIEGED}
+    defaults = dict(
+        radius=.875 if tank else .375,
+        ground_range=13 if kind == U.SIEGETANKSIEGED else 7 if tank else 5,
+        air_range=0 if tank else 5,
+        movement_speed=0 if kind == U.SIEGETANKSIEGED else 2.25,
+        health=175 if tank else 45, health_max=175 if tank else 45,
+        shield=0, shield_max=0, shield_health_percentage=1,
+        can_be_attacked=True, is_mine=tag == 1, weapon_cooldown=0, orders=[],
+        has_buff=lambda _: False,
+        calculate_damage_vs_target=lambda _: (15, 1, 1),
+    )
+    defaults.update(changes)
+    return UnitStub(tag, kind, position=position, **defaults)
+
+
+def scene(path="normal", *, cooldown=0, enemies=None):
+    tank = soldier(1, U.SIEGETANK, (10, 10), weapon_cooldown=cooldown)
+    enemies = [soldier(2)] if enemies is None else enemies
+    micro = MicroTanks() if path == "normal" else MicroDefendTanks()
+    micro.ai = NS(time=10., realtime=False, all_enemy_units=enemies,
+                  _distance_units_to_pos=lambda units, point:
+                  [item.distance_to(point) for item in units])
+    micro.client = NS(game_step=10)
+    micro.unit_values = UnitValue()
+    micro.unit_values.ai = micro.ai
+    micro.move_type = MoveType.Assault
+    micro.zone_manager = NS(expansion_zones=[NS(ramp=NS(bottom_center=Point2((100, 100))))])
+    micro.rules = MissionMicroRules()
+    micro.rules.load_default_methods()
+    micro.rules.hold_position = path != "normal"
+    micro.rules.return_point = Point2((10, 10)) if path == "station" else Point2((50, 50))
+    micro.rules.station_before_deploy = path == "approaching_station"
+    micro.enemies_near_by = Units(enemies, micro.ai)
+    micro.cache = NS(enemy_in_range=lambda position, radius:
+                     micro.enemies_near_by.closer_than(radius, position))
+    local = micro._local_ground_enemies(tank)
+    closest = local.closest_to(tank) if local else None
+    micro.closest_units = {tank.tag: closest}
+    micro.closest_group = NS(center=closest.position) if closest else None
+    micro.cyclone_dodge = False
+    micro.pather = NS(find_low_inside_ground=lambda start, enemy, reach:
+                      start.towards(enemy, -reach))
+    command = Action(Point2((50, 50)), True)
+    return micro, tank, command
+
+
+def after_stagger(micro, tank, command):
+    first = micro.unit_solve_combat(tank, command)
+    if first.ability == A.SIEGEMODE_SIEGEMODE:
+        return first
+    micro.ai.time += micro.get_siege_status(tank).delay * .25 + .01
+    return micro.unit_solve_combat(tank, command)
+
+
+@pytest.mark.parametrize("path", PATHS)
+@pytest.mark.parametrize("cooldown", [0, 6, 12, 30])
+def test_mutual_mobile_weapon_contact_keeps_firing_or_cooldown_micro(path, cooldown):
+    micro, tank, command = scene(path, cooldown=cooldown)
+    enemy = micro.enemies_near_by[0]
+    result = after_stagger(micro, tank, command)
+    assert result.ability is None
+    # The actual Sharpy readiness function allows 11.5 loops at game_step=10.
+    # This guard therefore does not mistake that predicate for a CD0 shot.
+    if cooldown <= 11.5:
+        assert result.is_attack and result.target is enemy
+    else:
+        assert not result.is_attack and result.position.x < tank.position.x
+    assert micro.get_siege_status(tank).requested_status is None
+
+
+@pytest.mark.parametrize("path", PATHS)
+def test_ready_mobile_tank_shoots_reachable_threat_instead_of_chasing_distant_tank(path):
+    near = soldier(2)
+    distant = soldier(3, U.SIEGETANKSIEGED, (19.7, 10), health=1,
+                       shield_health_percentage=.01)
+    micro, tank, command = scene(path, enemies=[near, distant])
+    tank.orders = [NS(ability=NS(id=A.ATTACK), target=distant.tag)]
+    result = after_stagger(micro, tank, command)
+    assert result.is_attack and result.target is near and result.ability is None
+
+
+@pytest.mark.parametrize("path", PATHS)
+@pytest.mark.parametrize("distance", [10, 11, 12.9])
+@pytest.mark.parametrize("cooldown", [0, 30])
+def test_distant_deployed_tank_still_allows_counterbattery_siege(path, distance, cooldown):
+    enemy = soldier(2, U.SIEGETANKSIEGED, (10 + distance, 10))
+    micro, tank, command = scene(path, cooldown=cooldown, enemies=[enemy])
+    assert tank.distance_to(enemy) <= micro.unit_values.real_range(enemy, tank)
+    assert tank.distance_to(enemy) > micro.unit_values.real_range(tank, enemy)
+    assert after_stagger(micro, tank, command).ability == A.SIEGEMODE_SIEGEMODE
+
+
+@pytest.mark.parametrize("path", PATHS)
+@pytest.mark.parametrize("distance, deploy", [(6.25, False), (6.26, True), (8.25, True)])
+def test_enemy_current_weapon_range_includes_both_radii(path, distance, deploy):
+    enemy = soldier(2, position=(10 + distance, 10))
+    micro, tank, command = scene(path, enemies=[enemy])
+    assert micro.unit_values.real_range(enemy, tank) == 6.25
+    result = after_stagger(micro, tank, command)
+    assert (result.ability == A.SIEGEMODE_SIEGEMODE) is deploy
+
+
+@pytest.mark.parametrize("path", PATHS)
+@pytest.mark.parametrize("distance, deploy", [(8.75, False), (8.76, True)])
+def test_mobile_tank_threat_uses_current_mobile_range_with_both_radii(path, distance, deploy):
+    enemy = soldier(2, U.SIEGETANK, (10 + distance, 10))
+    micro, tank, command = scene(path, enemies=[enemy])
+    assert micro.unit_values.real_range(tank, enemy) == 8.75
+    result = after_stagger(micro, tank, command)
+    assert (result.ability == A.SIEGEMODE_SIEGEMODE) is deploy
+
+
+@pytest.mark.parametrize("path", PATHS)
+def test_mobile_enemy_fire_beyond_our_current_gun_does_not_block_needed_siege(path):
+    # A Thermal Lance Colossus reaches us while the mobile tank cannot reply.
+    enemy = soldier(2, U.COLOSSUS, (19.5, 10), ground_range=9, air_range=0, radius=1)
+    micro, tank, command = scene(path, enemies=[enemy])
+    micro.ai.time = 400  # Sharpy's enemy Thermal Lance range assumption.
+    assert tank.distance_to(enemy) <= micro.unit_values.real_range(enemy, tank)
+    assert tank.distance_to(enemy) > micro.unit_values.real_range(tank, enemy)
+    assert after_stagger(micro, tank, command).ability == A.SIEGEMODE_SIEGEMODE
+
+
+@pytest.mark.parametrize("path", PATHS)
+@pytest.mark.parametrize("flags", [
+    {"is_visible": False}, {"is_memory": True}, {"is_snapshot": True},
+    {"is_hallucination": True}, {"can_be_attacked": False}, {"flying": True},
+])
+def test_unseen_invalid_or_air_threat_does_not_block_another_siege_target(path, flags):
+    ignored = soldier(2, **flags)
+    distant = soldier(3, U.SIEGETANKSIEGED, (21, 10))
+    micro, tank, command = scene(path, enemies=[ignored, distant])
+    assert after_stagger(micro, tank, command).ability == A.SIEGEMODE_SIEGEMODE
+
+
+@pytest.mark.parametrize("path", PATHS)
+@pytest.mark.parametrize("kind, flags", [
+    (U.DISRUPTOR, {"ground_range": 0, "air_range": 0, "can_attack": False}),
+    (U.MARINE, {"ground_range": 0, "air_range": 5, "can_attack": True}),
+    (U.SIEGETANKSIEGED, {}),
+])
+def test_spell_only_air_only_and_stationary_targets_do_not_veto_deployment(path, kind, flags):
+    enemy = soldier(2, kind, **flags)
+    micro, tank, command = scene(path, enemies=[enemy])
+    if kind == U.DISRUPTOR:
+        assert micro.unit_values.can_shoot_ground(enemy)  # Sharpy's spell reach.
+        assert not enemy.can_attack
+    assert after_stagger(micro, tank, command).ability == A.SIEGEMODE_SIEGEMODE
+
+
+@pytest.mark.parametrize("path", PATHS)
+def test_close_threat_clears_unissued_siege_and_deployment_resumes_after_contact(path):
+    micro, tank, command = scene(path, cooldown=30)
+    status = micro.get_siege_status(tank)
+    status.requested_status = A.SIEGEMODE_SIEGEMODE
+    status.requested_time = 1
+    assert micro.unit_solve_combat(tank, command).ability is None
+    assert status.requested_status is None
+    micro.enemies_near_by[0].position = Point2((20, 10))
+    assert after_stagger(micro, tank, command).ability == A.SIEGEMODE_SIEGEMODE
+
+
+@pytest.mark.parametrize("path", PATHS)
+@pytest.mark.parametrize("ability", [A.SIEGEMODE_SIEGEMODE, A.UNSIEGE_UNSIEGE])
+def test_native_pending_transform_is_never_cancelled_by_close_contact(path, ability):
+    micro, tank, command = scene(path)
+    tank.orders = [NS(ability=NS(id=ability))]
+    micro.cache.enemy_in_range = lambda *_: (_ for _ in ()).throw(AssertionError("pending transform queried"))
+    assert isinstance(micro.unit_solve_combat(tank, command), NoAction)
+
+
+@pytest.mark.parametrize("path", PATHS)
+def test_already_sieged_tank_stays_deployed_during_close_mobile_contact(path):
+    micro, tank, command = scene(path)
+    tank.type_id = U.SIEGETANKSIEGED
+    tank.ground_range = 13
+    assert isinstance(micro.unit_solve_combat(tank, command), NoAction)
+
+
+@pytest.mark.parametrize("path", PATHS)
+@pytest.mark.parametrize("retreat", [MoveType.DefensiveRetreat, MoveType.PanicRetreat])
+def test_retreat_still_unsieges_despite_mutual_mobile_weapon_contact(path, retreat):
+    micro, tank, command = scene(path)
+    micro.move_type = retreat
+    tank.type_id = U.SIEGETANKSIEGED
+    first = micro.unit_solve_combat(tank, command)
+    assert isinstance(first, NoAction)
+    micro.ai.time += micro.get_siege_status(tank).delay + .01
+    assert micro.unit_solve_combat(tank, command).ability == A.UNSIEGE_UNSIEGE

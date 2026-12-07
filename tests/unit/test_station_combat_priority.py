@@ -68,7 +68,8 @@ def test_tank_can_deploy_in_local_fight_before_arriving_at_station():
     micro=MicroDefendTanks();_configure_defend_micro(micro,Point2((30,30)))
     micro.rules.station_before_deploy=True
     micro.enemies_near_by=Units([enemy],micro.ai)
-    micro._local_ground_enemies=lambda unit:NS(exists=True,closest_distance_to=lambda _:unit.distance_to(enemy))
+    micro.ai._distance_units_to_pos=lambda units,point:[item.distance_to(point) for item in units]
+    micro._local_ground_enemies=lambda unit:Units([enemy],micro.ai)
     assert micro.unit_solve_combat(tank,Action(Point2((30,30)),False)).ability==A.SIEGEMODE_SIEGEMODE
     tank.type_id=U.SIEGETANKSIEGED
     assert isinstance(micro.unit_solve_combat(tank,Action(Point2((30,30)),False)),NoAction)
@@ -149,6 +150,38 @@ def test_sieged_tank_keeps_firing_with_shared_vision_beyond_its_own_sight():
     r.ai.all_enemy_units=[UnitStub(2,position=(26,10))]
     command=NoAction()
     assert r.guard_action(tank,command) is command
+
+
+@pytest.mark.parametrize("compact", [False, True])
+def test_long_range_enemy_fire_preserves_evasion_at_the_station(compact):
+    r = rules()
+    r.compact_station = compact
+    unit = UnitStub(1, U.MARINE, position=(11, 10), sight_range=9)
+    enemy = UnitStub(2, U.SIEGETANKSIEGED, position=(24, 10))
+    r.ai.all_enemy_units = [enemy]
+    r.unit_values = NS(real_range=lambda attacker, target: 14.25 if attacker is enemy else 5.75)
+    kite = Action(Point2((11, 13)), False)
+    assert r._weapon_contact(unit, [enemy])
+    assert r.guard_action(unit, kite) is kite
+
+
+@pytest.mark.parametrize("options", [
+    {"position": (27, 10)},
+    {"is_snapshot": True},
+    {"is_memory": True},
+    {"is_visible": False},
+    {"can_attack": False},
+])
+def test_long_range_contact_excludes_distant_unseen_or_spell_only_enemies(options):
+    r = rules()
+    unit = UnitStub(1, U.MARINE, position=(11, 10), sight_range=9)
+    enemy_options = {"position": (24, 10)}
+    enemy_options.update(options)
+    enemy = UnitStub(2, U.SIEGETANKSIEGED, **enemy_options)
+    r.ai.all_enemy_units = [enemy]
+    r.unit_values = NS(real_range=lambda attacker, target: 14.25 if attacker is enemy else 5.75)
+    kite = Action(Point2((11, 13)), False)
+    assert r.guard_action(unit, kite).ability == A.HOLDPOSITION_HOLD
 
 
 def test_close_ground_combat_overrides_mobile_tank_station_deployment(monkeypatch):

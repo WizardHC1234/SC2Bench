@@ -35,13 +35,20 @@ def visible_combat_enemies(ai, unit, group_units=(), *, unit_values=None):
 
     Distant scouting vision must not pull a stationed army across the map.
     """
+    from sc2bench_env.backends.sharpy.weapon_facts import has_active_weapon
+
     anchors = [unit] + [ally for ally in group_units
                         if ally.tag != unit.tag and unit.distance_to(ally) <= 7]
     def reach(ally, enemy):
         sight = float(getattr(ally, "sight_range", MARCH_CONTACT_RADIUS))
         # A spotter can reveal a target beyond the attacker's own sight.
         # Already shootable enemies must not cause a stationary tank to leave.
-        return max(sight, float(unit_values.real_range(ally, enemy))) if unit_values is not None else sight
+        if unit_values is None:
+            return sight
+        # Long-range enemy fire is local contact even outside our sight and
+        # weapon range. Spell-range overrides alone must not release a station.
+        enemy_reach = float(unit_values.real_range(enemy, ally)) if has_active_weapon(enemy) else 0.0
+        return max(sight, float(unit_values.real_range(ally, enemy)), enemy_reach)
     return [enemy for enemy in getattr(ai, "all_enemy_units", ()) or ()
             if getattr(enemy, "is_visible", False)
             and not getattr(enemy, "is_snapshot", False)

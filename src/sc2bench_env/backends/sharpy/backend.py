@@ -56,6 +56,7 @@ class _Bridge:
     stopped: threading.Event = field(default_factory=threading.Event)
     blocking_decisions: bool = True
     realtime: bool = False
+    terran_formation: str = "legacy"
     advance_allowed: threading.Event = field(default_factory=threading.Event)
     leave_requested: bool = False
     target_time: Optional[float] = None
@@ -440,6 +441,7 @@ class SharpyBackend(Backend):
         self._bridge = _Bridge()
         self._bridge.blocking_decisions = config.blocking_decisions
         self._bridge.realtime = config.realtime
+        self._bridge.terran_formation = config.terran_formation
         if not config.blocking_decisions:
             self._bridge.advance_allowed.set()
         self._bridge.max_game_time = config.game_time_limit_seconds
@@ -569,6 +571,7 @@ class SharpyBackend(Backend):
         self._bridge = _Bridge()
         self._bridge.blocking_decisions = True
         self._bridge.realtime = config.realtime
+        self._bridge.terran_formation = config.terran_formation
         self._bridge.max_game_time = config.game_time_limit_seconds
         self._bridge.replay_path = self._replay_path
         self._bridge.evaluation_sink = self._evaluation_sink

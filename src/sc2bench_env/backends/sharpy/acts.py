@@ -849,6 +849,9 @@ class ActCombatMission(ActBase):
             return
         self._command_revision = revision
         self.retreat_method = retreat_method
+        rules = getattr(self, "_micro_rules", None)
+        if rules is not None:
+            rules.support_ground_expected = False
         if self.recall_status in {"pending", "failed"}:
             self.recall_status = None
             self.recall_failure = None
@@ -881,7 +884,8 @@ class ActCombatMission(ActBase):
         await super().start(knowledge)
         from sc2bench_env.backends.sharpy.micro import build_combat_micro_rules
 
-        self._micro_rules = build_combat_micro_rules()
+        formation = getattr(getattr(self.ai, "bridge", None), "terran_formation", "legacy")
+        self._micro_rules = build_combat_micro_rules(terran_formation=formation)
         await self._micro_rules.start(knowledge)
         self._micro_started = True
 
@@ -1054,9 +1058,11 @@ class ActCombatMission(ActBase):
         from sharpy.managers.core.roles import UnitTask
 
         tags = {int(unit.tag) for unit in units}
-        if units:
-            self.roles.set_tasks(UnitTask.Idle, Units(list(units), self.ai))
-            getattr(self.ai, "bench_group0_tags", set()).update(tags)
+        emergency = getattr(self.ai, "bench_emergency_defense_tags", set())
+        released = [unit for unit in units if unit.tag not in emergency]
+        if released:
+            self.roles.set_tasks(UnitTask.Idle, Units(released, self.ai))
+            getattr(self.ai, "bench_group0_tags", set()).update(unit.tag for unit in released)
         reserved = self._reserved_tags()
         for tag in tags:
             reserved.discard(tag)
@@ -1178,6 +1184,9 @@ class ActCombatMission(ActBase):
                     else:
                         carrier(_CARRIER_UNLOAD[carrier.type_id], point)
                 return False
+            emergency = getattr(self.ai, "bench_emergency_defense_tags", set())
+            if any(unit.tag in emergency and unit.tag in self._tags for unit in self.ai.units):
+                return False  # Finish withdrawal after temporarily recalled members return.
             return self._release(self._return_reason)
         # Pick up troops that are still with the carrier. Do not fly back for
         # units already outside the local group.
@@ -1478,6 +1487,11 @@ class ActCombatMission(ActBase):
                 tags.add(int(passenger.tag))
         return tags
 
+    def _mission_control_units(self, units):
+        """Keep ownership while emergency defense temporarily controls a member."""
+        emergency = getattr(self.ai, "bench_emergency_defense_tags", set())
+        return units.filter(lambda unit: unit.tag not in emergency)
+
     def _collect_mission_units(self):
         """Living free units plus cargo still owned by this mission."""
         from sc2.units import Units
@@ -1615,6 +1629,7 @@ class ActCombatMission(ActBase):
 
         reserved = self._reserved_tags()
         free, _cargo = self._collect_mission_units()
+        free = self._mission_control_units(free)
         if free.exists:
             self.roles.set_tasks(UnitTask.Idle, free)
         for tag in list(self._tags):
@@ -1751,16 +1766,19 @@ class ActCombatMission(ActBase):
             if not self._bind_units():
                 return True
 
-        free, cargo_tags = self._collect_mission_units()
-        self._refresh_alive_counts(free, cargo_tags)
-        if not free.exists and not cargo_tags:
+        owned_free, cargo_tags = self._collect_mission_units()
+        self._refresh_alive_counts(owned_free, cargo_tags)
+        if not owned_free.exists and not cargo_tags:
             return self._release("force_destroyed")
+        free = self._mission_control_units(owned_free)
+        if not free.exists:
+            return False
 
         from sharpy.interfaces.combat_manager import MoveType
         from sharpy.managers.core.roles import UnitTask
 
         if free.exists:
-            # Reserved so PlanZoneDefense / get_defenders cannot yank mission units.
+            # Normal task ownership; emergency defense separately borrows members.
             self.roles.set_tasks(UnitTask.Reserved, free)
 
         if self._recalled_tags and self._recall_home is not None:
@@ -1775,6 +1793,9 @@ class ActCombatMission(ActBase):
                 self._recalled_tags.clear()
                 self.phase = "withdrawing"
             free, cargo_tags = self._collect_mission_units()
+            free = self._mission_control_units(free)
+            if not free.exists:
+                return False
 
         hold_creep = self.style == "defend" and self.phase not in {"load", "transit", "unload", "withdrawing"}
         self._sync_overlord_creep(free, target, hold_creep)
@@ -1830,7 +1851,18 @@ class ActCombatMission(ActBase):
                         for unit in members:
                             self._move_mobile(unit, unit.position)
                     elif members:
-                        await self._drive_combat(Units(members, self.ai), objective, MoveType.Assault)
+                        # Virtual search parties have separate support scopes.
+                        # A ground party must not make a later air scout wait
+                        # for ground peers that belong to another party.
+                        rules = self._micro_rules if self._micro_started else None
+                        previous_expected = getattr(rules, "support_ground_expected", False)
+                        if rules is not None:
+                            rules.support_ground_expected = any(not unit.is_flying for unit in members)
+                        try:
+                            await self._drive_combat(Units(members, self.ai), objective, MoveType.Assault)
+                        finally:
+                            if rules is not None:
+                                rules.support_ground_expected = previous_expected
                 return False
 
         _, zone = self._resolve_zone()
@@ -1906,15 +1938,17 @@ class ActCombatMission(ActBase):
                     continue
                 if distance <= max(MARCH_CONTACT_RADIUS, float(getattr(unit,"sight_range",0))):
                     return True
-                if not (self._can_hit(unit, enemy) or self._can_hit(enemy, unit)):
-                    continue
-                attacker, target = (unit, enemy) if self._can_hit(unit, enemy) else (enemy, unit)
-                try:
-                    reach = float(self.unit_values.real_range(attacker, target))
-                except (AttributeError, TypeError, ValueError):
-                    reach = 0.0
-                if reach > 0 and distance <= reach + 0.5:
-                    return True
+                # Either side may already be firing. A shorter friendly
+                # weapon must not hide the enemy's longer engagement range.
+                for attacker, target in ((unit, enemy), (enemy, unit)):
+                    if not self._can_hit(attacker, target):
+                        continue
+                    try:
+                        reach = float(self.unit_values.real_range(attacker, target))
+                    except (AttributeError, TypeError, ValueError):
+                        reach = 0.0
+                    if reach > 0 and distance <= reach + 0.5:
+                        return True
         return False
 
     def _units_to_keep_with_army(self, units, target):
@@ -1945,6 +1979,9 @@ class ActCombatMission(ActBase):
             unit.move(point)
 
     async def _drive_combat(self, units, target, move_type):
+        units = self._mission_control_units(units)
+        if not units.exists:
+            return
         ahead, hold = [], None
         if self.style != "clear" and getattr(move_type, "name", "") == "Assault":
             ahead, hold = self._units_to_keep_with_army(units, target)
@@ -1955,6 +1992,10 @@ class ActCombatMission(ActBase):
                 continue
             self.combat.add_unit(unit)
         rules = self._micro_rules if self._micro_started else None
+        if rules is not None and any(not unit.is_flying for unit in units):
+            # If this army loses its ground body, surviving healers must not
+            # turn the old assault into a solo flight to the enemy base.
+            rules.support_ground_expected = True
         if self.style == "clear":
             # Search parties must converge on the contact itself, not on a
             # nearer friendly cluster. Preserve unit micro and pathfinding;
@@ -1969,7 +2010,35 @@ class ActCombatMission(ActBase):
         if raven_micro is not None and hasattr(raven_micro, "prepare"):
             await raven_micro.prepare(units, self.ai)
         if any(unit.tag not in held and unit.tag not in locked for unit in units):
-            self.combat.execute(target, move_type, rules)
+            # A fast support aircraft may already be a separate Sharpy group.
+            # Keep its escort anchor within this mission, including held ground
+            # members, rather than falling back to the distant attack target.
+            support_rules = rules if rules is not None else getattr(self.combat, "default_rules", None)
+            previous_mission_units = getattr(support_rules, "mission_units", ())
+            if support_rules is not None:
+                support_rules.mission_units = tuple(unit for unit in units if unit.tag not in locked)
+            # The final-command wrappers belong to this mission's original
+            # rules even when clear temporarily copies its group settings.
+            formation_rules = self._micro_rules if self._micro_started else None
+            previous_context = getattr(formation_rules, "formation_context", None)
+            if formation_rules is not None:
+                formation_rules.formation_context = None
+                if (getattr(formation_rules, "terran_formation", "legacy") == "roles"
+                        and self.style == "attack" and self.phase == "fight"
+                        and getattr(move_type, "name", "") == "Assault"):
+                    goal = getattr(target, "position", target)
+                    formation_rules.formation_context = {
+                        "tags": {unit.tag for unit in units
+                                 if unit.tag not in held and unit.tag not in locked},
+                        "goal": tuple(goal),
+                    }
+            try:
+                self.combat.execute(target, move_type, rules)
+            finally:
+                if support_rules is not None:
+                    support_rules.mission_units = previous_mission_units
+                if formation_rules is not None:
+                    formation_rules.formation_context = previous_context
         if hold is not None:
             for unit in ahead:
                 if unit.tag not in locked:

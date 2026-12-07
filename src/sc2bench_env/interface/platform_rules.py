@@ -34,7 +34,8 @@ EXECUTION_RULES = """Execution model:
 ARMY_RULES = """Army groups:
 - Local combat micro executes existing orders; it does not decide strategic attacks, retreats or reinforcements. Training units creates no new army order.
 - group_0 is the permanent home pool. Eligible new army units gather at a completed natural base when available, otherwise at the main. Use its available counts for dispatch or reinforcement; units performing another platform-managed role, scouting, transporting or assigned to an outbound group are unavailable. A returned group joins it only after arriving home.
-- group_0 automatically handles local contacts and home defense. Its displayed rally target is a destination, not proof that its units are there; members can still be travelling or fighting elsewhere. It does not launch strategic attacks or cover every base at once; dispatch a defend group to choose another defense position.
+- group_0 automatically handles local contacts and home defense. Its displayed rally target is a destination, not proof that its units are there; members can still be travelling or fighting elsewhere. Use a defend order to choose a persistent defense position.
+- Automatic base defense can temporarily recall suitable troops from group_0 and outbound groups when an owned base faces a visible combat threat. Auto-defending lists recalled members within their original group; their membership and living counts remain unchanged, and they resume the group's current order when released.
 - New units do not automatically reinforce outbound groups.
 - Army orders persist until changed. Reassess existing groups as objectives, positions and threats change, and issue new orders when appropriate.
 - A fixed-target attack group holds at its target after arrival when the target is visible and no visible enemies remain nearby. A new attack_group or defend_group order redirects it.

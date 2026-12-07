@@ -20,7 +20,7 @@ from sc2bench_env.interface.opponents import normalize_opponent, require_enemy_s
 
 _REQUIRED_CONFIG_FIELDS = {"race", "enemy_race", "map_name", "opponent",
                   "blocking_decisions", "game_time_limit_seconds"}
-_CONFIG_FIELDS = _REQUIRED_CONFIG_FIELDS | {"enemy_style", "realtime"}
+_CONFIG_FIELDS = _REQUIRED_CONFIG_FIELDS | {"enemy_style", "realtime", "terran_formation"}
 _SUITE_FIELDS = {"schema_version", "suite_id", "suite_version", "purpose",
                  "repetitions", "max_decisions", "episode_defaults", "cases"}
 
@@ -47,6 +47,7 @@ def _validate_config(value: dict[str, Any]) -> None:
     number = value["game_time_limit_seconds"]
     if type(number) not in {int, float} or not math.isfinite(number) or number <= 0:
         raise ValueError("game_time_limit_seconds must be a finite positive number")
+    EpisodeConfig(**value)
 
 
 @dataclass(frozen=True)
@@ -140,12 +141,17 @@ class BenchmarkSuite:
     def with_overrides(self, *, repetitions: Optional[int] = None,
                        max_decisions: Optional[int] = None,
                        opponents: Optional[tuple[str, ...]] = None,
-                       enemy_style: Optional[str] = None) -> "BenchmarkSuite":
+                       enemy_style: Optional[str] = None,
+                       terran_formation: Optional[str] = None) -> "BenchmarkSuite":
         data = self.to_dict()
         if repetitions is not None:
             data["repetitions"] = repetitions
         if max_decisions is not None:
             data["max_decisions"] = max_decisions
+        if terran_formation is not None:
+            data["episode_defaults"]["terran_formation"] = terran_formation
+            for case in data["cases"]:
+                case["episode"].pop("terran_formation", None)
         if enemy_style is not None:
             data["episode_defaults"]["enemy_style"] = require_enemy_style(enemy_style)
             for case in data["cases"]:

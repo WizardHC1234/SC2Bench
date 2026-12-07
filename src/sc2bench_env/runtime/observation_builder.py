@@ -301,6 +301,8 @@ def combat_summary(snapshot, task_manager) -> dict[str, dict]:
             summary[label]["cloaked"] = dict(row["cloaked"])
         if row.get("forms"):
             summary[label]["forms"] = dict(row["forms"])
+        if row.get("auto_defense_units"):
+            summary[label]["auto_defense_units"] = dict(row["auto_defense_units"])
         if row.get("search") and current_style == "clear":
             summary[label]["search"] = dict(row["search"])
         if row.get("skill_evidence"):
@@ -729,7 +731,7 @@ def compact_observation(
         brief_group_fields = {
             "status", "style", "target", "phase", "alive", "nearest_zone",
             "visible_enemy_nearby", "order_transition", "attack_result", "holding_seconds",
-            "order_seconds", "search",
+            "order_seconds", "search", "auto_defense_units",
         }
         combat = {
             name: ({key: value for key, value in row.items() if key in brief_group_fields}

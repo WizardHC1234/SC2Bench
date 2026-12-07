@@ -79,7 +79,7 @@ class DefaultMicroMethods:
 
                 if move_type == MoveType.DefensiveRetreat or move_type == MoveType.PanicRetreat:
                     combat.move_to(group, target, move_type)
-                    break
+                    continue
 
                 if power.power > combat.regroup_threshold * total_power.power:
                     # Most of the army is here
@@ -209,14 +209,9 @@ class DefaultMicroMethods:
             distance_to_target = unit.distance_to(current_command.target)
 
             def valid_push_target(enemy):
-                if enemy.type_id == UnitTypeId.COLOSSUS:
-                    r = max(step.unit_values.ground_range(unit), step.unit_values.air_range(unit))
-                elif enemy.is_flying:
-                    r = step.unit_values.air_range(unit)
-                else:
-                    r = step.unit_values.ground_range(unit)
+                reach = step.unit_values.real_range(unit, enemy)
                 behind = enemy.distance_to(current_command.target) > distance_to_target
-                return not behind or enemy.distance_to(unit) <= r
+                return not behind or (reach > 0 and enemy.distance_to(unit) <= reach)
 
             # If we're in range of the target we can attack behind
             if distance_to_target > lookup - 3:
@@ -240,12 +235,19 @@ class DefaultMicroMethods:
 
         best_target: Optional[Unit] = None
         best_score: float = 0
+        best_in_range = False
         for enemy in enemies:  # type: Unit
             if enemy.type_id in ignored_types:
                 continue
 
             if not step.is_target(enemy):
                 continue
+
+            reach = step.unit_values.real_range(unit, enemy)
+            in_range = reach > 0 and unit.distance_to(enemy) <= reach
+            if (step.move_type == MoveType.ReGroup and not current_command.is_attack
+                    and not in_range):
+                continue  # A local shot may interrupt regrouping; a chase may not.
 
             air_target = enemy.is_flying or enemy.type_id == UnitTypeId.VIKINGFIGHTER
             ai = getattr(step, 'ai', None)
@@ -267,9 +269,12 @@ class DefaultMicroMethods:
             if step.focus_fired.get(enemy.tag, 0) > enemy.health:
                 score *= 0.1
 
-            if score > best_score:
+            # Use an available shot before walking toward a more valuable
+            # target. Preserve the normal scoring within each range band.
+            if score > 0 and (in_range, score) > (best_in_range, best_score):
                 best_target = enemy
                 best_score = score
+                best_in_range = in_range
 
         if best_target:
             step.focus_fired[best_target.tag] = (

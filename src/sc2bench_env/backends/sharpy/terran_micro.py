@@ -12,6 +12,7 @@ from sharpy.combat.action import NoAction
 from sharpy.combat.terran import MicroLiberators, MicroVikings, MicroBattleCruisers
 from sc2bench_env.backends.sharpy.combat_styles import at_defend_station
 from sc2bench_env.backends.sharpy.compat import has_antiarmor_debuff
+from sc2bench_env.backends.sharpy.combat_actions import NativeChannelNoAction, SafetyRetreatAction
 
 RETREAT = {MoveType.DefensiveRetreat, MoveType.PanicRetreat}
 IMMOBILE_RELEASE = {
@@ -39,7 +40,7 @@ class MicroGhost(GenericMicro):
             return Action(command.position if command.position is not None else self.original_target, False)
         if any("SNIPE" in str(getattr(getattr(order, "ability", None), "id", ""))
                for order in getattr(unit, "orders", [])):
-            return NoAction()  # Do not interrupt Steady Targeting with focus-fire.
+            return NativeChannelNoAction()  # Keep observed Steady Targeting through station guards.
         enemies = [e for e in self.enemies_near_by if visible_enemy(e)]
         if unit.energy >= 75 and self.cd_manager.is_ready(unit.tag, AbilityId.EMP_EMP):
             targets = [e for e in enemies if e.distance_to(unit) <= 10
@@ -68,11 +69,13 @@ class MicroCyclone(GenericMicro):
         super().__init__()
         self.locks = {}
         self.pending_locks = {}
+        self.lock_backoff = {}
 
     def unit_solve_combat(self, unit, command):
         if self.move_type in RETREAT:
             self.locks.pop(unit.tag, None)
             self.pending_locks.pop(unit.tag, None)
+            self.lock_backoff.pop(unit.tag, None)
             return Action(command.position if command.position is not None else self.original_target, False)
         enemies = [e for e in self.enemies_near_by if visible_enemy(e)]
         now = self.ai.time
@@ -80,7 +83,22 @@ class MicroCyclone(GenericMicro):
         # and enter sustained kiting only after the target has the Lock On buff.
         acquiring = any("LOCKON" in str(getattr(getattr(order, "ability", None), "id", ""))
                         for order in getattr(unit, "orders", []))
+        if acquiring:
+            return NativeChannelNoAction()
         pending = self.pending_locks.get(unit.tag)
+        failed = pending is not None and any(
+            error.unit_tag == unit.tag
+            and error.ability_id == AbilityId.LOCKON_LOCKON.value
+            and error.result > 1
+            for error in getattr(getattr(self.ai, "state", None), "action_errors", ())
+        )
+        if failed:
+            # The target may carry another Cyclone's buff. Our rejected cast
+            # is not a confirmed lock, and must not suppress normal weapons.
+            self.lock_backoff[unit.tag] = (pending[0], now + 1)
+            self.pending_locks.pop(unit.tag, None)
+            self.locks.pop(unit.tag, None)
+            pending = None
         if pending:
             enemy = next((e for e in enemies if e.tag == pending[0]), None)
             if enemy is not None and enemy.has_buff(BuffId.LOCKON):
@@ -88,8 +106,6 @@ class MicroCyclone(GenericMicro):
                 self.pending_locks.pop(unit.tag, None)
             elif not acquiring and now >= pending[1]:
                 self.pending_locks.pop(unit.tag, None)
-        if acquiring:
-            return NoAction()
         lock = self.locks.get(unit.tag)
         if lock:
             enemy = next((e for e in enemies if e.tag == lock[0]), None)
@@ -100,9 +116,14 @@ class MicroCyclone(GenericMicro):
             self.locks.pop(unit.tag, None)
         if unit.tag in self.pending_locks:
             return NoAction()  # Briefly await the engine, never pretend 14s success.
-        ground = [e for e in enemies if (not e.is_flying) and e.distance_to(unit) <= 7
+        backoff = self.lock_backoff.get(unit.tag)
+        if backoff and now >= backoff[1]:
+            self.lock_backoff.pop(unit.tag, None)
+            backoff = None
+        candidates = [e for e in enemies if not backoff or e.tag != backoff[0]]
+        ground = [e for e in candidates if (not e.is_flying) and e.distance_to(unit) <= 7
                   and not getattr(e, "is_cloaked", False)]
-        air = [e for e in enemies if e.is_flying and e.distance_to(unit) <= 7
+        air = [e for e in candidates if e.is_flying and e.distance_to(unit) <= 7
                and not getattr(e, "is_cloaked", False)]
         # This client has one Lock On ability for ground and air.
         targets = ground or air
@@ -118,14 +139,17 @@ class MicroHellionSafe(GenericMicro):
 
     def unit_solve_combat(self, unit, command):
         hellbat = unit.type_id == UnitTypeId.HELLIONTANK
-        enemies = [enemy for enemy in self.enemies_near_by
-                   if visible_enemy(enemy) and not enemy.is_flying
-                   and not getattr(enemy, "is_structure", False)
-                   and enemy.distance_to(unit) <= 6]
-        if self.move_type in RETREAT or not enemies:
+        contacts = [enemy for enemy in self.enemies_near_by
+                    if visible_enemy(enemy) and not enemy.is_flying
+                    and enemy.distance_to(unit) <= 6]
+        if self.move_type in RETREAT or not contacts:
             if hellbat and self.cd_manager.is_ready(unit.tag, AbilityId.MORPH_HELLION):
                 return cast(self, unit, AbilityId.MORPH_HELLION)
-            return Action(command.position if command.position is not None else self.original_target, False)
+            if self.move_type in RETREAT:
+                return Action(command.position if command.position is not None else self.original_target, False)
+            return super().unit_solve_combat(unit, command)
+        if all(getattr(enemy, "is_structure", False) for enemy in contacts):
+            return super().unit_solve_combat(unit, command)
         if not hellbat and self.cd_manager.is_ready(unit.tag, AbilityId.MORPH_HELLBAT):
             return cast(self, unit, AbilityId.MORPH_HELLBAT)
         return super().unit_solve_combat(unit, command)
@@ -223,7 +247,7 @@ class MicroBattlecruiserSafe(MicroBattleCruisers):
         orders = [str(getattr(getattr(order, "ability", None), "id", ""))
                   for order in getattr(unit, "orders", [])]
         if any("TACTICALJUMP" in order for order in orders):
-            return NoAction()  # Do not overwrite the real teleport wind-up.
+            return NativeChannelNoAction()  # Do not overwrite the real teleport wind-up.
         health = getattr(unit, "health_percentage", 1.0)
         if (health < 0.3
                 and self.cd_manager.is_ready(unit.tag, AbilityId.EFFECT_TACTICALJUMP)):
@@ -231,7 +255,18 @@ class MicroBattlecruiserSafe(MicroBattleCruisers):
         if self.move_type in RETREAT:
             return Action(command.position if command.position is not None else self.original_target, False)
         if any("YAMATO" in order for order in orders):
-            return NoAction()  # Preserve charging; ordinary fire can cancel it.
+            return NativeChannelNoAction()  # Preserve charging; ordinary fire can cancel it.
+        if health < 0.3:
+            if self._wait_for_repairs(unit):
+                return SafetyRetreatAction(unit.position)
+            # The repair grace expiring must not send a critical BC back to
+            # its attack objective. Reuse the upstream emergency-jump anchor
+            # and the existing air influence path while jump is unavailable.
+            zones = getattr(getattr(self, "zone_manager", None), "our_zones_with_minerals", ()) or ()
+            home = getattr(zones[0], "behind_mineral_position_center", None) if zones else None
+            if home is None:
+                home = self.ai.start_location
+            return SafetyRetreatAction(self.pather.find_influence_air_path(unit.position, home))
         return super().unit_solve_combat(unit, command)
 
 

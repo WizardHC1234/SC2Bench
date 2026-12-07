@@ -4,6 +4,7 @@ from sharpy.plans.acts import ActBase
 from sharpy.managers.core.roles import UnitTask
 from sharpy.general.zone import Zone
 from sc2.constants import UnitTypeId
+from sc2.ids.ability_id import AbilityId
 from sc2.unit import Unit
 
 if TYPE_CHECKING:
@@ -53,7 +54,8 @@ class Repair(ActBase):
 
             if repairing_zone_count < pre_repairer:
                 to_repair = zone.our_units.filter(lambda u: u.is_ready and (u.is_structure or u.is_mechanical)
-                                                 and u.health < u.health_max and self.can_fund_repair(u))
+                                                 and u.health < u.health_max and self.can_fund_repair(u)
+                                                 and not self._tactical_jump_pending(u))
                 enemies = zone.known_enemy_units
                 if to_repair and enemies:
                     for worker in zone.our_workers:  # type: Unit
@@ -81,7 +83,7 @@ class Repair(ActBase):
                 and (cost.vespene <= 0 or self.ai.vespene > 0))
 
     def should_repair(self, unit: Unit) -> bool:
-        if not unit.is_ready:
+        if not unit.is_ready or self._tactical_jump_pending(unit):
             return False
         if unit.health_percentage < 0.95:
             if unit.type_id == UnitTypeId.BUNKER:
@@ -97,6 +99,15 @@ class Repair(ActBase):
         if unit.health_percentage < 0.75 and unit.is_mechanical:
             return True
         return False
+
+    @staticmethod
+    def _tactical_jump_pending(unit: Unit) -> bool:
+        # A jumping Battlecruiser rejects repair even while the worker still
+        # offers its repair ability. Resume when the observed jump order ends.
+        jump = {AbilityId.EFFECT_TACTICALJUMP, AbilityId.EFFECT_TACTICALJUMP.value}
+        return any(getattr(getattr(order, "ability", None), field, None) in jump
+                   for order in getattr(unit, "orders", ()) or ()
+                   for field in ("id", "exact_id"))
 
     def solve_scv_count(self, zone: Zone, unit: Unit) -> int:
         power_max = max(1, zone.known_enemy_power.power / 3)

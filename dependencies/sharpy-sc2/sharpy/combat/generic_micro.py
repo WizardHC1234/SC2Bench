@@ -168,8 +168,13 @@ class GenericMicro(MicroStep):
                 lambda enemy: self.unit_values.real_range(unit, enemy) > 0)
             if siege_units:
                 target = siege_units.closest_to(unit)
-                if target.distance_to(unit) < 7:
+                if target.distance_to(unit) < 7 and (
+                    not self.ready_to_shoot(unit)
+                    or unit.distance_to(target) <= self.unit_values.real_range(unit, target)
+                ):
                     return Action(target, True)
+                # A ready short-range unit must still consider enemies it
+                # can shoot now, before chasing a siege unit outside reach.
 
         if self.model == CombatModel.StalkerToStalker:
             if self.ready_to_shoot(unit):
@@ -198,10 +203,10 @@ class GenericMicro(MicroStep):
                 # d = unit.distance_to(closest)
                 range = self.unit_values.real_range(unit, closest)
 
-                if unit.weapon_cooldown > 6:
-                    range += 1
-                elif unit.weapon_cooldown > 12:
+                if unit.weapon_cooldown > 12:
                     range += 2
+                elif unit.weapon_cooldown > 6:
+                    range += 1
 
                 if unit.is_flying:
                     best_position = self.pather.find_low_inside_air(unit.position, closest.position, range)
@@ -227,6 +232,6 @@ class GenericMicro(MicroStep):
                     current_command.is_attack = False
                 return current_command
 
-        if self.ready_to_shoot(unit) and current_command.is_attack:
+        if self.ready_to_shoot(unit) and (current_command.is_attack or self.move_type == MoveType.ReGroup):
             return self.focus_fire(unit, current_command, self.prio_dict)
         return current_command

@@ -71,12 +71,30 @@ class MicroTanks(GenericMicro):
         return status
 
     def _local_ground_enemies(self, unit: Unit):
-        nearby = self.enemies_near_by.not_flying.visible
+        # A target near this tank may lie outside the type-group center query.
+        nearby = self.cache.enemy_in_range(
+            unit.position, self.LOCAL_UNSIEGE + 1.0
+        ).not_flying.visible.filter(self.is_target)
         if not nearby.exists:
             return nearby
         # Per-tank radius so a distant unit near the army center cannot keep
         # every tank sieged (or trigger "Must target unit" attack spam).
         return nearby.closer_than(self.LOCAL_UNSIEGE + 1.0, unit)
+
+    def _has_mobile_weapon_contact(self, unit: Unit, local_enemies) -> bool:
+        """Keep the mobile gun available during a close exchange of fire."""
+        for enemy in local_enemies:
+            if (getattr(enemy, "movement_speed", 0) <= 0
+                    or not getattr(enemy, "can_attack", False)
+                    or not self.unit_values.can_shoot_ground(enemy)):
+                continue
+            distance = unit.distance_to(enemy)
+            if (distance <= self.unit_values.real_range(unit, enemy)
+                    and distance <= self.unit_values.real_range(enemy, unit)):
+                # Only current, mutual weapon reach blocks a new transform.
+                # Long-range siege fire still needs our own siege deployment.
+                return True
+        return False
 
     def unit_solve_combat(self, unit: Unit, current_command: Action) -> Action:
         if any(getattr(getattr(order, "ability", None), "id", None) in {
@@ -107,6 +125,7 @@ class MicroTanks(GenericMicro):
                 unit.type_id == UnitTypeId.SIEGETANK
                 and local_enemies.exists
                 and self.LOCAL_SIEGE_MIN < distance < self.LOCAL_SIEGE_MAX
+                and not self._has_mobile_weapon_contact(unit, local_enemies)
             ):
                 if (
                     len(self.zone_manager.expansion_zones) > 0

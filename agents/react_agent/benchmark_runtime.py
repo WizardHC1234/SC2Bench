@@ -4,6 +4,7 @@ from __future__ import annotations
 from contextlib import contextmanager
 from contextvars import ContextVar
 from datetime import datetime, timezone
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -146,6 +147,9 @@ class RecordedCompactingAgent(CompactingReActAgent):
         self._audit_log = audit
         self._debug_requests = options.get("debug_requests", False)
         self._pregame_enabled = bool(options.get("pregame_strategy", False))
+        skill_name = options.get("skill_name", "none")
+        if self._pregame_enabled and skill_name != "none":
+            raise ValueError("Pre-game strategy generation and a built-in skill cannot be combined")
         self._initialization_dir = Path(options["record_dir"]) / "initialization" / audit.instance
         self._initialization_call = getattr(call, "initialize", None)
         self._initialization_attempted = False
@@ -161,9 +165,13 @@ class RecordedCompactingAgent(CompactingReActAgent):
             thinking_requested=options.get("thinking_requested", False), max_api_attempts=options["api_attempts"],
             api_retry_delay_seconds=1, max_consecutive_rejections=3,
             max_tool_rounds=options["max_tool_rounds"],
-            verbose=options.get("debug_logs", True), skill_name="none",
+            verbose=options.get("debug_logs", True), skill_name=skill_name,
             conversation_mode="full_session",
         )
+        if options.get("skill_sha256"):
+            actual_sha256 = hashlib.sha256((self.skill_text or "").encode("utf-8")).hexdigest()
+            if actual_sha256 != options["skill_sha256"]:
+                raise ValueError("The loaded skill changed after benchmark preflight")
 
     def __call__(self, request):
         if self._pregame_enabled and not self._initialization_attempted:

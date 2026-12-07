@@ -18,6 +18,7 @@ from sharpy.combat.terran import MicroTanks
 from sharpy.combat.zerg import MicroLurkers
 
 from sc2bench_env.backends.sharpy.combat_styles import at_defend_station, DEFEND_DEPLOY_RADIUS, visible_combat_enemies
+from sc2bench_env.backends.sharpy.combat_actions import NativeChannelNoAction, SafetyRetreatAction
 
 
 class MicroBanshee(GenericMicro):
@@ -52,6 +53,7 @@ class MicroMedivacsSupport(MicroStep):
     """Heal concrete bio targets and escort ground; no Point2 'attack' heal spam."""
 
     HEAL_ENERGY_FLOOR = 5
+    HEAL_RANGE = 4.0
     ESCORT_OFFSET = 2.5
 
     def group_solve_combat(self, units: Units, current_command: Action) -> Action:
@@ -68,7 +70,11 @@ class MicroMedivacsSupport(MicroStep):
             if threats and self.cd_manager.is_ready(unit.tag, ability):
                 return Action(None, False, ability)
             return Action(current_command.position if current_command.position is not None else self.original_target, False)
-        healable = self.group.ground_units.filter(self._is_healable)
+        # A heal order follows an out-of-range patient. Restrict both new and
+        # retained heals so that a drifting patient cannot tow support ahead.
+        healable = self._escort_ground(unit).filter(
+            lambda patient: self._is_healable(patient) and self._heal_in_range(unit, patient)
+        )
         if unit.energy >= self.HEAL_ENERGY_FLOOR and healable:
             frame = getattr(getattr(self.ai, "state", None), "game_loop", self.ai.time)
             claims = getattr(self.ai, "_bench_medivac_patients", None)
@@ -97,8 +103,41 @@ class MicroMedivacsSupport(MicroStep):
 
         escort = self._escort_point(unit, current_command)
         if self.enemies_near_by:
-            escort = self.pather.find_weak_influence_air(escort, 8)
+            safe = self.pather.find_weak_influence_air(escort, 8)
+            ground = self._escort_ground(unit)
+            target = current_command.position
+            if (not ground or target is None
+                    or self._behind_ground(safe, ground.center, target)):
+                escort = safe
         return Action(escort, False)
+
+    def _heal_in_range(self, unit: Unit, patient: Unit) -> bool:
+        abilities = getattr(getattr(self.ai, "_game_data", None), "abilities", {})
+        ability = abilities.get(AbilityId.MEDIVACHEAL_HEAL.value)
+        reach = float(getattr(getattr(ability, "_proto", None), "cast_range", 0) or self.HEAL_RANGE)
+        reach += float(getattr(unit, "radius", 0)) + float(getattr(patient, "radius", 0))
+        return unit.distance_to(patient) <= reach
+
+    def _escort_ground(self, unit: Unit) -> Units:
+        ground = self.group.ground_units
+        if ground:
+            return ground
+        # Sharpy may split faster aircraft away from their ground subgroup.
+        # Only peers in this execute call's mission may reconnect the escort;
+        # the global army can contain unrelated defenders and reinforcements.
+        rules = getattr(self, "rules", None)
+        ground = Units([peer for peer in getattr(rules, "mission_units", ())
+                        if not peer.is_flying and not getattr(peer, "is_structure", False)
+                        and getattr(peer, "health", 1) > 0], self.ai)
+        if not ground:
+            return ground
+        nearest = ground.closest_to(unit)
+        radius = float(getattr(rules, "own_group_distance", 7))
+        return ground.filter(lambda peer: peer.distance_to(nearest) <= radius)
+
+    @staticmethod
+    def _behind_ground(point: Point2, anchor: Point2, target: Point2) -> bool:
+        return sum((point[i] - anchor[i]) * (target[i] - anchor[i]) for i in (0, 1)) <= 0
 
     @staticmethod
     def _healing_target(unit):
@@ -124,9 +163,14 @@ class MicroMedivacsSupport(MicroStep):
         )
 
     def _escort_point(self, unit: Unit, current_command: Action) -> Point2:
-        ground = self.group.ground_units
+        ground = self._escort_ground(unit)
         if ground:
-            anchor = self.group.center
+            anchor = ground.center
+        elif (getattr(getattr(self, "rules", None), "support_scope_implicit", False)
+              or getattr(getattr(self, "rules", None), "support_ground_expected", False)):
+            # Automatic defense is not a transport/scouting order. With no
+            # ground peers left, do not send a lone healer to the enemy center.
+            return unit.position
         else:
             # Air and ground can be split into different combat groups. Do not
             # abandon this mission to escort unrelated troops from all_own.
@@ -152,7 +196,8 @@ class MicroDefendTanks(MicroTanks):
             return NoAction()
         local = self._local_ground_enemies(unit)
         if (unit.type_id == UnitTypeId.SIEGETANK and local.exists
-                and local.closest_distance_to(unit) <= self.LOCAL_SIEGE_MIN):
+                and (local.closest_distance_to(unit) <= self.LOCAL_SIEGE_MIN
+                     or self._has_mobile_weapon_contact(unit, local))):
             return super().unit_solve_combat(unit, current_command)
         if at_defend_station(self, unit):
             status = self.get_siege_status(unit)
@@ -211,8 +256,14 @@ class MissionMicroRules(MicroRules):
     Rules are per mission, so the guard never changes global Sharpy defaults.
     """
 
-    def __init__(self):
+    def __init__(self, *, terran_formation: str = "legacy"):
         super().__init__()
+        if terran_formation not in {"legacy", "roles"}:
+            raise ValueError("terran_formation must be legacy or roles")
+        self.terran_formation = terran_formation
+        self.formation_context = None
+        self.mission_units = ()
+        self.support_ground_expected = False
         self.boundary = None
         self.return_point = None
         self.hold_position = False
@@ -277,14 +328,214 @@ class MissionMicroRules(MicroRules):
             solve = micro.unit_solve_combat
 
             def guarded(unit, command, solve=solve, micro=micro):
-                return self.guard_action(unit, solve(unit, command),
-                                         group_units=getattr(getattr(micro, "group", None), "units", ()))
+                return self.solve_unit_action(micro, unit, command, solve)
 
             micro.unit_solve_combat = guarded
+
+    def solve_unit_action(self, micro, unit, command, solve):
+        """Keep specialized micro first and mission boundaries last."""
+        claims = (dict(micro.focus_fired) if self.terran_formation == "roles"
+                  and self.formation_context is not None else None)
+        result = solve(unit, command)
+        adjusted = self.formation_action(micro, unit, command, result)
+        if adjusted is not result and claims is not None:
+            # A discarded focus-fire action must not reserve imaginary damage.
+            micro.focus_fired.clear()
+            micro.focus_fired.update(claims)
+        return self.guard_action(
+            unit, adjusted,
+            group_units=getattr(getattr(micro, "group", None), "units", ()),
+        )
+
+    @staticmethod
+    def _formation_unit(unit):
+        return {
+            "type": unit.type_id.name,
+            "hp": unit.health,
+            "hp_max": unit.health_max,
+            "shield": getattr(unit, "shield", 0),
+            "shield_max": getattr(unit, "shield_max", 0),
+            "is_flying": unit.is_flying,
+            "is_structure": getattr(unit, "is_structure", False),
+        }
+
+    def formation_action(self, micro, unit, command, result):
+        """Optional shallow approach pacing; never replace a specialized cast."""
+        context = self.formation_context
+        if (self.terran_formation != "roles" or not context
+                or unit.tag not in context["tags"]
+                or micro.move_type != MoveType.Assault
+                or not command.is_attack or command.ability is not None
+                or isinstance(result, NoAction) or result.ability is not None
+                or result.is_final or result.position is None
+                or _form_change_pending(unit)):
+            return result
+        from sc2bench_env.backends.sharpy.formation import (
+            PROTOSS_FORMS, ZERG_FORMS,
+            approach_waypoint, cooldown_waypoint, may_adjust_approach,
+            role_depth, role_summary,
+        )
+        from sc2bench_env.backends.sharpy.weapon_facts import has_active_weapon
+
+        plan = role_depth(self._formation_unit(unit))
+        if not plan["slot_eligible"]:
+            return result
+        if (unit.type_id.name in ZERG_FORMS or unit.type_id.name in PROTOSS_FORMS):
+            if not self._formation_movement_orders_only(unit):
+                return result
+        group = [member for member in micro.group.units
+                 if member.tag in context["tags"] and member.health > 0
+                 and not member.is_flying]
+        if not group:
+            return result
+        summary = role_summary([self._formation_unit(member) for member in group])
+        live = [enemy for enemy in list(micro.ai.enemy_units) + list(micro.ai.enemy_structures)
+                if enemy.is_visible and not enemy.is_memory and not enemy.is_snapshot
+                and not enemy.is_hallucination]
+        if (not result.is_attack
+                and not self._formation_plain_follow(unit, command, result, live)):
+            return self._formation_cooldown_move(
+                micro, unit, result, context, group, summary, live, cooldown_waypoint,
+            )
+        if not summary["ground_available"]:
+            return result
+        placed = [member for member in group
+                  if role_depth(self._formation_unit(member))["slot_eligible"]]
+        center = tuple(sum(member.position[i] for member in placed) / len(placed)
+                       for i in (0, 1))
+        proposed = approach_waypoint(tuple(unit.position), center, context["goal"], plan["depth"])
+        if proposed is None:
+            return result
+        axis = proposed["axis"]
+        if sum((result.position[i] - unit.position[i]) * axis[i] for i in (0, 1)) <= 0:
+            return result
+        for enemy in live:
+            distance = unit.distance_to(enemy)
+            own_range = micro.unit_values.real_range(unit, enemy)
+            if micro.is_target(enemy) and own_range > 0 and distance <= own_range:
+                return result  # Keep the existing shot even during its cooldown.
+            enemy_range = micro.unit_values.real_range(enemy, unit)
+            if has_active_weapon(enemy) and enemy_range > 0 and distance <= enemy_range + .5:
+                return result  # Do not slow an exposed unit to maintain a rank.
+        if not may_adjust_approach(
+                plan, move_type=micro.move_type.name, has_firing_opportunity=False,
+                distance_to_slot=proposed["forward_step"]):
+            return result
+        point = Point2(proposed["point"])
+        return (Action(point, result.is_attack)
+                if self._formation_point_is_reachable(micro, unit, point) else result)
+
+    @staticmethod
+    def _formation_plain_follow(unit, command, result, live):
+        """Pace a new race's plain follow command only before enemy contact.
+
+        Some specialized handlers follow an assault destination with MOVE.
+        Keep that command's movement semantics and leave safety movement,
+        observed abilities, and the existing Terran cooldown policy alone.
+        """
+        from sc2bench_env.backends.sharpy.formation import PROTOSS_FORMS, ZERG_FORMS
+
+        kind = unit.type_id.name
+        if (kind not in ZERG_FORMS and kind not in PROTOSS_FORMS
+                or getattr(unit, "is_burrowed", False)
+                or not isinstance(command.target, Point2)
+                or not isinstance(result.target, Point2)
+                or result.position != command.position
+                or any(unit.distance_to(enemy) <= 12 for enemy in live)):
+            return False
+        return True
+
+    @staticmethod
+    def _formation_movement_orders_only(unit):
+        """Never add a role correction during an observed non-movement order."""
+        for order in getattr(unit, "orders", ()) or ():
+            ability = getattr(order, "ability", None)
+            names = [getattr(getattr(ability, field, None), "name", "")
+                     for field in ("id", "exact_id")]
+            if not any(name.startswith(("MOVE", "ATTACK")) for name in names):
+                return False
+        return True
+
+    @staticmethod
+    def _formation_cooldown_move(micro, unit, result, context, group, summary, live, waypoint):
+        """The tested MM-only exception: healthy Marauder cooldown backsteps."""
+        from sharpy.combat.generic_micro import CombatModel
+        from sc2bench_env.backends.sharpy.weapon_facts import has_active_weapon
+
+        if (unit.type_id != UnitTypeId.MARAUDER or not summary["mm_available"]
+                or any(member.type_id not in {UnitTypeId.MARINE, UnitTypeId.MARAUDER}
+                       for member in group)
+                or unit.health_max <= 0 or unit.health < .5 * unit.health_max
+                or micro.model not in {CombatModel.StalkerToRoach, CombatModel.StalkerToStalker}
+                or micro.ready_to_shoot(unit) or micro.is_locked_on(unit)):
+            return result
+        mm = [member for member in group
+              if member.type_id in {UnitTypeId.MARINE, UnitTypeId.MARAUDER}]
+        center = tuple(sum(member.position[i] for member in mm) / len(mm) for i in (0, 1))
+        proposed = waypoint(tuple(unit.position), center, context["goal"],
+                            [tuple(member.position) for member in mm
+                             if member.type_id == UnitTypeId.MARINE])
+        if proposed is None:
+            return result
+        if sum((result.position[i] - unit.position[i]) * proposed["axis"][i]
+               for i in (0, 1)) > 0:
+            return result
+        combat = [enemy for enemy in live if has_active_weapon(enemy)]
+        if not combat or any(enemy.type_id not in {UnitTypeId.MARINE, UnitTypeId.MARAUDER}
+                             for enemy in combat):
+            return result
+        enemy_center = tuple(sum(enemy.position[i] for enemy in combat) / len(combat)
+                             for i in (0, 1))
+        if sum((proposed["point"][i] - unit.position[i]) * (enemy_center[i] - unit.position[i])
+               for i in (0, 1)) <= 0:
+            return result
+        closest = micro.closest_units.get(unit.tag)
+        if closest is None or closest.tag not in {enemy.tag for enemy in combat}:
+            return result
+        if min(unit.distance_to(enemy) for enemy in combat) <= 3:
+            return result
+        point = Point2(proposed["point"])
+        return Action(point, False) if MissionMicroRules._formation_point_is_reachable(micro, unit, point) else result
+
+    @staticmethod
+    def _formation_point_is_reachable(micro, unit, point):
+        """A local role adjustment must not bypass the original ground route."""
+        from math import ceil, floor
+        from sc2pathlib.mappings import MapType
+
+        try:
+            if not micro.ai.in_pathing_grid(point):
+                return False
+            current_map = micro.pather.map
+            height, width = current_map.height_map.shape
+            start, end = tuple(unit.position), tuple(point)
+            if not all(0 <= x < width and 0 <= y < height for x, y in (start, end)):
+                return False
+            # Sc2Map uses nearest cells with half-up rounding, not Python's
+            # ties-to-even round(). A same-cell path can have distance zero.
+            first = tuple(floor(value + .5) for value in start)
+            last = tuple(floor(value + .5) for value in end)
+            if not all(0 <= x < width and 0 <= y < height for x, y in (first, last)):
+                return False
+            # Role steps are at most three tiles. One cell of padding keeps
+            # this query local (at most 7x7), including at map boundaries.
+            window = (
+                (max(0, floor(min(start[0], end[0])) - 1), max(0, floor(min(start[1], end[1])) - 1)),
+                (min(width, ceil(max(start[0], end[0])) + 1), min(height, ceil(max(start[1], end[1])) + 1)),
+            )
+            path = current_map.find_path(MapType.Ground, start, end, window=window)[0]
+            # The API can snap a blocked endpoint to a nearby reachable cell.
+            return bool(path) and tuple(path[0]) == first and tuple(path[-1]) == last
+        except (AttributeError, IndexError, TypeError, ValueError, RuntimeError, OverflowError):
+            return False
 
     def guard_action(self, unit, command, *, group_units=()):
         if _form_change_pending(unit):
             return NoAction()
+        if isinstance(command, (SafetyRetreatAction, NativeChannelNoAction)):
+            # The specialized micro owns this safety decision or observed
+            # channel. Ordinary final actions and NoAction still obey stations.
+            return command
         if unit.type_id == UnitTypeId.LIBERATORAG and isinstance(command, NoAction):
             # The micro deliberately leaves Defender-mode auto-fire running.
             # Station packing must not replace that with an illegal move/hold
@@ -509,6 +760,9 @@ def _form_change_pending(unit):
     changes[UnitTypeId.LIBERATORAG] = {AbilityId.MORPH_LIBERATORAAMODE, AbilityId.LIBERATORMORPHTOAA_LIBERATORAAMODE}
     changes[UnitTypeId.WIDOWMINEBURROWED] = changes[UnitTypeId.WIDOWMINE]
     changes[UnitTypeId.LURKERMPBURROWED] = changes[UnitTypeId.LURKERMP]
+    changes[UnitTypeId.OVERSEER] = changes[UnitTypeId.OVERSEERSIEGEMODE] = {
+        AbilityId.MORPH_OVERSIGHTMODE, AbilityId.MORPH_OVERSEERMODE,
+    }
     abilities = changes.get(unit.type_id, ())
     # AbilityData.id may be the generic remap (e.g. Widow Mine burrow),
     # while exact_id retains the native command that started the transition.
@@ -519,9 +773,9 @@ def _form_change_pending(unit):
     )
 
 
-def build_combat_micro_rules() -> MicroRules:
+def build_combat_micro_rules(*, terran_formation: str = "legacy") -> MicroRules:
     """Sharpy micro plus platform handlers for the supported races."""
-    rules = MissionMicroRules()
+    rules = MissionMicroRules(terran_formation=terran_formation)
     rules.load_default_methods()
     rules.load_default_micro()
     tanks = MicroDefendTanks()

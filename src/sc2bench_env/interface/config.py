@@ -33,11 +33,17 @@ class EpisodeConfig:
     realtime: bool = False
     # Builtin AI's SC2 AIBuild, independent of its difficulty and race.
     enemy_style: str = "random"
+    # Opt-in role-based approach pacing for all races. Keep the historical
+    # field name so existing suites and saved run identities remain readable.
+    # Legacy keeps the existing micro rules.
+    terran_formation: str = "legacy"
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "opponent", normalize_opponent(self.opponent))
         require_enemy_style(self.enemy_style)
         require_supported_own_race(self.race)
+        if self.terran_formation not in ("legacy", "roles"):
+            raise ValueError("terran_formation must be legacy or roles")
         if self.enemy_race not in ENEMY_RACES:
             raise ValueError("Unsupported enemy_race")
         if not isinstance(self.map_name, str) or not self.map_name.strip():

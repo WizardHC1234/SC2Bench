@@ -149,6 +149,9 @@ def _configure_defend_micro(micro, point: Point2) -> None:
     micro.move_type = MoveType.Assault
     micro.rules = SimpleNamespace(hold_position=True, return_point=point)
     micro.enemies_near_by = Units([], micro.ai)
+    micro.cache = SimpleNamespace(
+        enemy_in_range=lambda position, radius: micro.enemies_near_by.closer_than(radius, position)
+    )
 
 
 def test_tank_deploys_and_stays_sieged_at_defend_station() -> None:

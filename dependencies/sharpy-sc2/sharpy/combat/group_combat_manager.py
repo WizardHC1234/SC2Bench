@@ -99,18 +99,27 @@ class GroupCombatManager(ManagerBase, ICombatManager):
             return
 
         self.rules = rules if rules else self.default_rules
+        previous_scope = getattr(self.rules, "mission_units", ())
+        previous_implicit = getattr(self.rules, "support_scope_implicit", False)
+        if not previous_scope:
+            # Auto-defense and home gathering also split air/ground groups.
+            # Give support units peers from this call, never the global army.
+            self.rules.mission_units = tuple(our_units)
+            self.rules.support_scope_implicit = True
+        try:
+            self.own_groups: List[CombatUnits] = self.group_own_units(our_units)
 
-        self.own_groups: List[CombatUnits] = self.group_own_units(our_units)
+            if self.debug:
+                fn = lambda group: group.center.distance_to(self.ai.start_location)
+                sorted_list = sorted(self.own_groups, key=fn)
+                for i in range(0, len(sorted_list)):
+                    sorted_list[i].debug_index = i
 
-        if self.debug:
-            fn = lambda group: group.center.distance_to(self.ai.start_location)
-            sorted_list = sorted(self.own_groups, key=fn)
-            for i in range(0, len(sorted_list)):
-                sorted_list[i].debug_index = i
-
-        self.rules.handle_groups_func(self, target, move_type)
-
-        self._tags.clear()
+            self.rules.handle_groups_func(self, target, move_type)
+        finally:
+            self.rules.mission_units = previous_scope
+            self.rules.support_scope_implicit = previous_implicit
+            self._tags.clear()
 
     def faster_group_should_regroup(self, group1: CombatUnits, group2: Optional[CombatUnits]) -> bool:
         if not group2:

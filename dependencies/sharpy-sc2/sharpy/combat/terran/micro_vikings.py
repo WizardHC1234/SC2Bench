@@ -16,15 +16,20 @@ class MicroVikings(GenericMicro):
             else:
                 return Action(None, False, AbilityId.MORPH_VIKINGFIGHTERMODE)
 
+        # Strategic power keeps alternate forms in their type's air category
+        # (including grounded Vikings). Both morph directions need the same
+        # concrete target facts, or a ground Viking causes land/lift loops.
+        air_targets = any(enemy.is_flying or enemy.type_id in {
+            UnitTypeId.COLOSSUS, UnitTypeId.VIKINGFIGHTER,
+        } for enemy in self.enemies_near_by)
         if is_fighter:
             if (
-                not self.enemies_near_by(UnitTypeId.COLOSSUS).exists
-                and not self.enemies_near_by.flying.exists
+                not air_targets
                 and self.enemies_near_by.not_flying.exists
             ):
                 return Action(None, False, AbilityId.MORPH_VIKINGASSAULTMODE)
         else:
-            if self.engaged_power.air_presence > 0 or self.enemies_near_by(UnitTypeId.COLOSSUS).exists:
+            if air_targets:
                 return Action(None, False, AbilityId.MORPH_VIKINGFIGHTERMODE)
 
         return command

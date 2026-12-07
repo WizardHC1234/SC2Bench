@@ -37,6 +37,7 @@ from agents.react_agent.benchmark_runtime import (
 )
 from agents.react_agent.token_counting import ReferenceTokenCounter, DEFAULT_TOKENIZER_DIR
 from agents.llm_agent.config import parse_temperature
+from agents.llm_agent.skills import AVAILABLE_SKILLS, load_skill, skill_race
 from agents.react_agent.compacting_agent import SUMMARY_INSTRUCTION
 
 
@@ -55,6 +56,18 @@ def atomic_json(path, value):
         temporary.replace(path)
     finally:
         temporary.unlink(missing_ok=True)
+
+
+def save_skill_snapshot(directory, text, expected_sha256):
+    """Retain the exact injected text; never replace a previous run snapshot."""
+    path = Path(directory) / "skill.md"
+    try:
+        with path.open("x", encoding="utf-8", newline="") as stream:
+            stream.write(text)
+    except FileExistsError:
+        pass
+    if hashlib.sha256(path.read_bytes()).hexdigest() != expected_sha256:
+        raise ValueError("The existing skill.md snapshot does not match this run's skill")
 
 
 @contextmanager
@@ -285,11 +298,15 @@ def main(argv=None):
     parser.add_argument("--keep-recent-decisions", type=int, default=4)
     parser.add_argument("--summary-max-tokens", type=int, default=1600)
     parser.add_argument("--max-tool-rounds", type=int, default=200)
+    parser.add_argument("--skill", choices=(*AVAILABLE_SKILLS, "none"), default="none",
+                        help="Use a built-in strategic reference throughout each game")
     parser.add_argument("--pregame-strategy", action="store_true",
                         help="Generate a separate initial strategy with the same model before each game")
     parser.add_argument("--api-timeout", type=float, default=600)
     parser.add_argument("--api-attempts", type=int, default=5)
     parser.add_argument("--backend", choices=["sharpy", "fake"], default="sharpy")
+    parser.add_argument("--terran-formation", choices=["legacy", "roles"], default=None,
+                        help="Override the suite's approach formation for any race (historical option name)")
     parser.add_argument("--direct-http", action="store_true", help="Bypass proxy settings")
     parser.add_argument("--debug-logs", action="store_true", default=True,
                         help="Keep readable log.txt transcripts (enabled by default)")
@@ -298,9 +315,14 @@ def main(argv=None):
     args = parser.parse_args(argv)
     if args.max_parallel < 1 or args.max_attempts_per_task < 1:
         parser.error("Parallelism and attempt limit must be positive")
+    if args.pregame_strategy and args.skill != "none":
+        parser.error("--pregame-strategy and --skill cannot be combined")
     try:
-        suite = BenchmarkSuite.load(args.suite)
+        suite = BenchmarkSuite.load(args.suite).with_overrides(terran_formation=args.terran_formation)
         tasks = make_tasks(suite)
+        loaded_skill = load_skill(args.skill)
+        if loaded_skill and any(task["config"].race != skill_race(loaded_skill[0]) for task in tasks):
+            raise ValueError(f"{loaded_skill[0]} requires every episode to use race {skill_race(loaded_skill[0])}")
     except (OSError, ValueError, TypeError) as error:
         parser.error(str(error))
     if args.model_key is None:
@@ -330,7 +352,15 @@ def main(argv=None):
     TRIGGER_TOKENS, KEEP_RECENT_DECISIONS = args.trigger_tokens, args.keep_recent_decisions
     SUMMARY_MAX_TOKENS, MAX_TOOL_ROUNDS = args.summary_max_tokens, args.max_tool_rounds
     public_maps = {task["config"].map_name for task in tasks}
+    formation_modes = sorted({task["config"].terran_formation for task in tasks})
     public_map_name = next(iter(public_maps)) if len(public_maps) == 1 else None
+    skill_settings = {"skill": loaded_skill[0] if loaded_skill else "none"}
+    if loaded_skill:
+        skill_settings.update(
+            skill_sha256=hashlib.sha256(loaded_skill[1].encode("utf-8")).hexdigest(),
+            skill_source=f"agents/llm_agent/skills/{loaded_skill[0]}.md",
+            skill_snapshot="skill.md",
+        )
     options = dict(record_dir=str(HERE), tokenizer_dir=str(tokenizer_dir),
                    trigger_tokens=TRIGGER_TOKENS, keep_recent_decisions=KEEP_RECENT_DECISIONS,
                    summary_max_tokens=SUMMARY_MAX_TOKENS, max_tool_rounds=MAX_TOOL_ROUNDS,
@@ -339,6 +369,7 @@ def main(argv=None):
                    backend=args.backend, direct_http=args.direct_http, temp_dir=str(ROOT / "temp"),
                    pregame_strategy=args.pregame_strategy, public_map_name=public_map_name)
     options.update(reasoning)
+    options.update(skill_name=skill_settings["skill"], skill_sha256=skill_settings.get("skill_sha256"))
     from agents.react_agent.initialization import metadata as initialization_metadata
     initialization = initialization_metadata() if args.pregame_strategy else None
     if args.dry_run:
@@ -351,6 +382,8 @@ def main(argv=None):
                           "trigger_tokens": TRIGGER_TOKENS, "keep_recent_decisions": KEEP_RECENT_DECISIONS,
                           "summary_max_tokens": SUMMARY_MAX_TOKENS, "max_tool_rounds": MAX_TOOL_ROUNDS,
                           "pregame_strategy": args.pregame_strategy, "initialization": initialization,
+                          "terran_formation_modes": formation_modes,
+                          **skill_settings,
                           "initialization_public_map_name": public_map_name,
                           "first_tasks": [{key: task[key] for key in ("task_id", "repetition", "seed")}
                                           for task in tasks[:6]]}, indent=2))
@@ -368,7 +401,7 @@ def main(argv=None):
                 "implementation": "agents.react_agent.compacting_agent.CompactingReActAgent",
                 "model_requested": model["model_name"], "settings": {
                     "temperature": model.get("temperature", .2), "thinking": reasoning["thinking_requested"],
-                    "reasoning_effort": reasoning["reasoning_effort"], "direct_http": args.direct_http, "skill": "none",
+                    "reasoning_effort": reasoning["reasoning_effort"], "direct_http": args.direct_http, "skill": skill_settings["skill"],
                     "conversation_mode": "full_session", "api_timeout": args.api_timeout, "max_api_attempts": args.api_attempts,
                     "api_retry_delay_seconds": 1, "max_consecutive_rejections": 3,
                     "compaction_trigger_tokens": TRIGGER_TOKENS, "compaction_enabled": bool(TRIGGER_TOKENS),
@@ -376,10 +409,12 @@ def main(argv=None):
                     "summary_target_tokens": [1000, 1400], "summary_max_output_tokens": SUMMARY_MAX_TOKENS, "max_tool_rounds": MAX_TOOL_ROUNDS,
                     "summary_token_budget_scope": "Completion tokens, including provider reasoning when applicable",
                     "max_decisions": suite.max_decisions, "clear_mode_usage_note": CLEAR_NOTE,
+                    "terran_formation_modes": formation_modes,
                     "reference_counter": "DeepSeek V4 reference encoding plus two framing tokens",
                     "pregame_strategy": args.pregame_strategy, "initialization": initialization,
                     "initialization_public_map_name": public_map_name,
                     "summary_model": "same configured model", "summary_prompt": "brief faithful summary; exact action status, quantity scope, units, evidence priority and no added advice"}}
+    metadata["settings"].update(skill_settings)
     metadata["agent_source_sha256"] = agent_fingerprint(metadata["implementation"])
 
     def agent_factory():
@@ -393,6 +428,8 @@ def main(argv=None):
         metadata["settings"].update(tokenizer_assets=counter.asset_hashes,
                                     debug_logs=args.debug_logs, debug_requests=args.debug_requests)
         ensure_run_identity(matches, suite, metadata, service_url=model["api_url"])
+        if loaded_skill:
+            save_skill_snapshot(HERE, loaded_skill[1], skill_settings["skill_sha256"])
         existing_suite = HERE / "suite.json"
         if existing_suite.exists() and BenchmarkSuite.load(existing_suite).sha256 != suite.sha256:
             raise ValueError("Record directory belongs to a different suite")
@@ -401,6 +438,7 @@ def main(argv=None):
             "model": model["model_name"], "temperature": model.get("temperature", .2),
             "thinking": reasoning["thinking_requested"], "reasoning_effort": reasoning["reasoning_effort"],
             "direct_http": args.direct_http, "trigger_tokens": TRIGGER_TOKENS,
+            "terran_formation_modes": formation_modes,
             "keep_recent_completed_decisions": KEEP_RECENT_DECISIONS,
             "summary_max_output_tokens": SUMMARY_MAX_TOKENS, "max_parallel": args.max_parallel,
             "tokenizer_assets": counter.asset_hashes, "tokenizer_directory": str(tokenizer_dir),
@@ -408,6 +446,7 @@ def main(argv=None):
             "summary_instruction": SUMMARY_INSTRUCTION.format(max_tokens=SUMMARY_MAX_TOKENS),
             "debug_logs": args.debug_logs, "debug_requests": args.debug_requests,
             "pregame_strategy": args.pregame_strategy, "initialization": initialization,
+            **skill_settings,
             "initialization_public_map_name": public_map_name,
         })
         attempted, valid = previous_attempts(matches, tasks)

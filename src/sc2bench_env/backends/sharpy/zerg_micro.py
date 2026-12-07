@@ -135,7 +135,10 @@ class MicroOverseerSafe(MicroOverseers):
             return NoAction() if oversight else _follow(self, command)
         if not oversight and self.cd_manager.is_ready(unit.tag, AbilityId.MORPH_OVERSIGHTMODE):
             return cast(self, unit, AbilityId.MORPH_OVERSIGHTMODE)
-        return super().unit_solve_combat(unit, command)
+        result = super().unit_solve_combat(unit, command)
+        # Contact keeps the existing stationary detection intent. Parent
+        # micro may still propose Changeling, but this form cannot MOVE.
+        return NoAction() if oversight and result.ability is None else result
 
 
 class MicroEscapeBurrow(GenericMicro):
@@ -150,12 +153,14 @@ class MicroEscapeBurrow(GenericMicro):
         health = float(getattr(unit, "health_percentage", 1) or 1)
         enemies = _enemies(self)
         in_contact = any(unit.distance_to(enemy) <= 6 for enemy in enemies)
-        if self.move_type in RETREAT or health > 0.7:
+        if self.move_type in RETREAT:
             if burrowed and self.cd_manager.is_ready(unit.tag, self.up_ability):
                 return cast(self, unit, self.up_ability)
             if burrowed:
                 return NoAction()
             return _follow(self, command)
+        if burrowed and health > 0.7 and self.cd_manager.is_ready(unit.tag, self.up_ability):
+            return cast(self, unit, self.up_ability)
         # Clear gain: leave a fight while hurt, or hold still to regenerate.
         if not burrowed and health < 0.4 and (in_contact or not enemies):
             if self.cd_manager.is_ready(unit.tag, self.down_ability):

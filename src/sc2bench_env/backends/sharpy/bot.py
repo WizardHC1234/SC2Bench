@@ -309,6 +309,25 @@ class BenchBot(KnowledgeBot):
                     if result == 1 or not action.action_raw.HasField('unit_command'):
                         continue
                     command = action.action_raw.unit_command
+                    # Replays retain accepted orders, so keep the rejected
+                    # submission's target in readable diagnostics as well.
+                    known_units = {u.tag: u for collection in ("units", "structures", "enemy_units", "enemy_structures")
+                                   for u in getattr(self, collection, ())}
+                    if command.HasField('target_unit_tag'):
+                        target = known_units.get(int(command.target_unit_tag))
+                        target_kind = getattr(getattr(target, 'type_id', None), 'name', 'unknown')
+                        target_description = f"{target_kind} tag={int(command.target_unit_tag)} flying={getattr(target, 'is_flying', None)}"
+                    elif command.HasField('target_world_space_pos'):
+                        point = command.target_world_space_pos
+                        target_description = f"point({point.x:.2f},{point.y:.2f})"
+                    else:
+                        target_description = "none"
+                    for tag in command.unit_tags:
+                        actor = known_units.get(int(tag))
+                        actor_kind = getattr(getattr(actor, 'type_id', None), 'name', 'unknown')
+                        logger.warning("Native command rejected at %.2fs: %s tag=%s ability=%s target=%s result=%s",
+                                       float(self.time), actor_kind, int(tag), int(command.ability_id),
+                                       target_description, int(result))
                     if (result == 2 and command.ability_id in {23, 3674}
                             and command.HasField('target_unit_tag')):
                         rejected = getattr(self, '_bench_unit_attack_rejections', set())
@@ -747,7 +766,7 @@ class BenchBot(KnowledgeBot):
         saved = []
         for micro in self._home_micro_objects():
             fields = {}
-            for name in ("locks", "pending_locks", "turret_points", "prepared_at", "claimed_until", "siege_status", "deployed_points"):
+            for name in ("locks", "pending_locks", "lock_backoff", "turret_points", "prepared_at", "claimed_until", "siege_status", "deployed_points", "_repair_progress"):
                 if hasattr(micro, name):
                     fields[name] = deepcopy(getattr(micro, name))
             saved.append(fields)
@@ -1009,6 +1028,15 @@ class BenchBot(KnowledgeBot):
                 cargo_tags = {p.tag for u in self.units if u.tag in member_tags
                               for p in getattr(u, "passengers", [])}
                 members = [u for u in self.units if u.tag in member_tags and u.tag not in cargo_tags]
+                defense_tags = getattr(self, "bench_emergency_defense_tags", ())
+                auto_defense_units = {}
+                for member in members:
+                    if member.tag in defense_tags:
+                        name = self.adapter.normalize_unit_name(member.type_id.name)
+                        if name is not None:
+                            auto_defense_units[name] = auto_defense_units.get(name, 0) + 1
+                if auto_defense_units:
+                    row["auto_defense_units"] = auto_defense_units
                 row.update(observe_group_activity(members, self.enemy_units, self.enemy_structures))
                 positions = [u.position for u in members]
                 if positions:

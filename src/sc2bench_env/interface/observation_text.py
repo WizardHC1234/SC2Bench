@@ -202,6 +202,8 @@ def combat_lines(groups):
         )
         members = counts(row.get("alive")) if "alive" in row else None
         lines.append(f"{group}: {members}" if members is not None else f"{group}:")
+        if row.get("auto_defense_units"):
+            lines.append(f"  Auto-defending: {counts(row['auto_defense_units'])}")
         lines.append(f"  Nearest zone: {value(row.get('nearest_zone'))}")
         if group == "group_0":
             lines.append(f"  Home rally target: {value(row.get('target'))}; not an observed unit location")
@@ -251,7 +253,7 @@ def combat_lines(groups):
                                  "nearest_zone", "assigned", "visible_enemy_nearby",
                                  "weapon_cooldown_active_count", "cloaked", "forms", "skill_evidence",
                                  "transport", "order_transition", "attack_result", "holding_seconds",
-                                 "order_seconds", "search"}))
+                                 "order_seconds", "search", "auto_defense_units"}))
     return lines
 
 
@@ -332,6 +334,8 @@ def brief_combat_lines(groups):
                 lines.append(f"  Unavailable: {counts(row.get('unavailable'))}")
         elif "alive" in row:
             lines.append(f"  Living: {counts(row.get('alive'))}")
+        if row.get("auto_defense_units"):
+            lines.append(f"  Auto-defending: {counts(row['auto_defense_units'])}")
         if row.get("pending_transfers"):
             for transfer in row["pending_transfers"]:
                 lines.append(
@@ -643,7 +647,11 @@ def event_lines(events, *, omit_types=(), historical=False):
                 f" @ {time_clock(row.get('game_time_seconds'))}]"
             )
         lines.append(f"{index}. {value(row.get('type'))}{stamp}")
-        lines.extend(extras(row, {"type", "event_id", "game_time_seconds"}))
+        known = {"type", "event_id", "game_time_seconds"}
+        if row.get("type") == "combat_ended" and "units" in row:
+            lines.append(f"  Requested units: {counts(row['units'])}")
+            known.add("units")
+        lines.extend(extras(row, known))
     return lines
 
 

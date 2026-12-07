@@ -584,6 +584,39 @@ def test_front_contact_releases_the_formation():
     assert ahead == [] and hold is None
 
 
+@pytest.mark.parametrize("own_reach, enemy_reach", [(5.75, 14.25), (14.25, 5.75)])
+def test_either_weapon_range_releases_the_march_before_close_contact(own_reach, enemy_reach):
+    marines = [UnitStub(i, position=(40 + i, 0), movement_speed=3.15) for i in (0, 1)]
+    tanks = [UnitStub(10 + i, UnitTypeId.SIEGETANK, position=(20 + i, 0), movement_speed=3.15)
+             for i in (0, 1)]
+    enemy = UnitStub(20, UnitTypeId.SIEGETANKSIEGED, position=(54, 0))
+    act = mission(own=marines + tanks, enemies=[enemy])
+    act.unit_values.real_range = lambda attacker, target: enemy_reach if attacker is enemy else own_reach
+
+    # The front is outside the ordinary 12-tile contact radius, but one side
+    # can already fire. Formation movement must yield to combat control.
+    assert min(unit.distance_to(enemy) for unit in marines) == 13
+    assert act._can_hit(marines[0], enemy) and act._can_hit(enemy, marines[0])
+    assert act._army_in_contact(act.ai.units)
+    assert act._units_to_keep_with_army(act.ai.units, Point2((100, 0))) == ([], None)
+
+
+@pytest.mark.parametrize("hidden", ["is_memory", "is_snapshot", "not_visible"])
+def test_hidden_long_range_enemy_does_not_release_the_march(hidden):
+    marines = [UnitStub(i, position=(40 + i, 0), movement_speed=3.15) for i in (0, 1)]
+    tanks = [UnitStub(10 + i, UnitTypeId.SIEGETANK, position=(20 + i, 0), movement_speed=3.15)
+             for i in (0, 1)]
+    enemy = UnitStub(20, UnitTypeId.SIEGETANKSIEGED, position=(54, 0))
+    setattr(enemy, "is_visible" if hidden == "not_visible" else hidden, hidden != "not_visible")
+    act = mission(own=marines + tanks, enemies=[enemy])
+    act.unit_values.real_range = lambda attacker, target: 14.25 if attacker is enemy else 5.75
+
+    assert not act._army_in_contact(act.ai.units)
+    ahead, hold = act._units_to_keep_with_army(act.ai.units, Point2((100, 0)))
+    assert {unit.tag for unit in ahead} == {unit.tag for unit in marines}
+    assert hold is not None
+
+
 def test_distant_enemy_still_keeps_the_march_together():
     target = Point2((100, 0))
     lings = [UnitStub(i, UnitTypeId.ZERGLING, position=(80, i), movement_speed=6.58) for i in range(10)]

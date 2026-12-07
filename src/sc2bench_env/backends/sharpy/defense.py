@@ -1,19 +1,23 @@
-"""Auto zone defense that never pulls model combat-bound units."""
+"""Automatic base defense with temporary control of home and mission troops."""
 from __future__ import annotations
-
 
 from typing import List, Optional
 
+from sc2.ids.ability_id import AbilityId
 from sharpy.plans.tactics.zone_defense import PlanZoneDefense
+
+_MOVEMENT_ORDERS = {
+    AbilityId.ATTACK, AbilityId.ATTACK_ATTACK, AbilityId.MOVE, AbilityId.MOVE_MOVE,
+    AbilityId.HOLDPOSITION, AbilityId.HOLDPOSITION_HOLD, AbilityId.STOP, AbilityId.STOP_STOP,
+}
 
 
 class PlanZoneDefenseSafe(PlanZoneDefense):
-    """Same as Sharpy PlanZoneDefense, but skips ``ai.bench_combat_tags``.
+    """Borrow home and mission troops for owned bases, then release them."""
 
-    Combat missions mark bound units as Reserved and register tags on
-    ``ai.bench_combat_tags``. Local scout hunters previously could still yank
-    Attacking / Fighting units; filter those tags out here.
-    """
+    def __init__(self):
+        super().__init__()
+        self._emergency_defender_tags = set()
 
     async def start(self, knowledge):
         await super().start(knowledge)
@@ -25,6 +29,129 @@ class PlanZoneDefenseSafe(PlanZoneDefense):
         self.combat.default_rules = rules
 
     async def execute(self):
+        command_boundary = len(getattr(self.ai, "actions", ()))
+        offered, held = self._offer_emergency_defenders()
+        try:
+            return await self._execute_zone_defense()
+        finally:
+            self._settle_emergency_defenders(offered, held, command_boundary)
+
+    def _offer_emergency_defenders(self):
+        from sharpy.managers.core.roles import UnitTask
+        from sc2bench_env.backends.sharpy.gather import _kept_order
+        from sc2bench_env.backends.sharpy.micro import _form_change_pending
+
+        zones = getattr(getattr(self, "zone_manager", None), "expansion_zones", ())
+        main = getattr(getattr(self, "zone_manager", None), "own_main_zone", None)
+        threatened = any(
+            (getattr(zone, "is_ours", False) or zone is main)
+            and any(enemy.is_visible and not enemy.is_memory and not enemy.is_snapshot
+                    and not enemy.is_hallucination
+                    for enemy in self.combat_enemies(zone.known_enemy_units))
+            for zone in zones
+        )
+        if not threatened:
+            return {}, {}
+        home = getattr(self.ai, "bench_group0_tags", set())
+        missions = set(getattr(self.ai, "bench_combat_tags", ()) or ())
+        protected = set(getattr(self.ai, "bench_bunker_tags", ()) or ())
+        protected.update(
+            command.unit.tag for command in getattr(self.ai, "actions", ())
+            if getattr(command, "unit", None) is not None
+            and command.ability not in _MOVEMENT_ORDERS
+        )
+        used = set(getattr(self.ai, "unit_tags_received_action", ()) or ())
+        for task in getattr(self.ai, "_macro_tasks", ()):
+            act = task.get("_act")
+            if getattr(act, "phase", None) in {"load", "transit", "unload"}:
+                protected.update(getattr(act, "_tags", ()))
+            protected.update(getattr(act, "_recalled_tags", ()))
+        offered, held = {}, {}
+        for unit in self.ai.units:
+            if unit.tag in self._emergency_defender_tags or unit.tag not in home | missions:
+                continue
+            role = self.roles.unit_role(unit)
+            allowed = {UnitTask.Idle, UnitTask.Moving, UnitTask.Reserved}
+            if unit.tag in missions:
+                allowed.update({UnitTask.Attacking, UnitTask.Fighting, UnitTask.Defending})
+            if role not in allowed:
+                continue
+            if (unit.tag in protected or (unit.tag in used and unit.tag not in missions)
+                    or not unit.is_ready or unit.is_structure
+                    or getattr(unit, "is_hallucination", False)
+                    or getattr(unit, "cargo_used", 0)
+                    or _kept_order(unit) or _form_change_pending(unit)):
+                if role != UnitTask.Reserved:
+                    # The upstream recruiter also sees Attacking/Fighting.
+                    # Keep an in-progress cast or transport out of that pool.
+                    held[unit.tag] = role
+                    self.roles.set_task(UnitTask.Reserved, unit)
+                continue
+            offered[unit.tag] = role
+            if role != UnitTask.Idle:
+                # Let the existing role manager choose only the air/ground
+                # defenders it needs; do not change global Reserved semantics.
+                self.roles.set_task(UnitTask.Idle, unit)
+        return offered, held
+
+    def _settle_emergency_defenders(self, offered, held, command_boundary=0):
+        from sharpy.managers.core.roles import UnitTask
+
+        home = getattr(self.ai, "bench_group0_tags", None)
+        if home is None:
+            home = self.ai.bench_group0_tags = set()
+        emergency = getattr(self.ai, "bench_emergency_defense_tags", None)
+        if emergency is None:
+            emergency = self.ai.bench_emergency_defense_tags = set()
+        units = {unit.tag: unit for unit in self.ai.units}
+        missions = set(getattr(self.ai, "bench_combat_tags", ()) or ())
+        protected = set(getattr(self.ai, "bench_bunker_tags", ()) or ())
+        for tag, previous_role in held.items():
+            unit = units.get(tag)
+            if unit is not None and self.roles.unit_role(unit) == UnitTask.Reserved:
+                self.roles.set_task(previous_role, unit)
+        for tag, previous_role in offered.items():
+            unit = units.get(tag)
+            if unit is None or tag in protected:
+                continue
+            role = self.roles.unit_role(unit)
+            if role == UnitTask.Defending:
+                # Home gathering must not reclaim these troops on its turn.
+                home.discard(tag)
+                self._emergency_defender_tags.add(tag)
+                emergency.add(tag)
+            elif role == UnitTask.Idle and previous_role != UnitTask.Idle:
+                self.roles.set_task(previous_role, unit)
+
+        actions = getattr(self.ai, "actions", None)
+        if actions is not None:
+            newly_borrowed = set(offered) & self._emergency_defender_tags
+            # The mission ran earlier this frame. Submit only the new defense
+            # order for borrowed troops, while preserving everyone else's queue.
+            actions[:] = [command for index, command in enumerate(actions)
+                          if not (index < command_boundary
+                                  and getattr(getattr(command, "unit", None), "tag", None) in newly_borrowed
+                                  and command.ability in _MOVEMENT_ORDERS)]
+
+        for tag in tuple(self._emergency_defender_tags):
+            unit = units.get(tag)
+            if unit is None or tag in protected:
+                self._emergency_defender_tags.discard(tag)
+                emergency.discard(tag)
+                continue
+            role = self.roles.unit_role(unit)
+            if role == UnitTask.Defending:
+                home.discard(tag)
+                continue
+            self._emergency_defender_tags.discard(tag)
+            emergency.discard(tag)
+            if role == UnitTask.Idle and tag not in missions:
+                # ZoneDefense releases cleared defenders as Idle. Returning
+                # their home membership also handles a stale attack order.
+                home.add(tag)
+                self.roles.set_task(UnitTask.Reserved, unit)
+
+    async def _execute_zone_defense(self):
         from sc2.ids.unit_typeid import UnitTypeId
         from sharpy.managers.core.roles import UnitTask
         from sc2bench_env.backends.sharpy.combat_styles import visible_combat_enemies
