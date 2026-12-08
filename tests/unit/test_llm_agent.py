@@ -79,11 +79,11 @@ def test_default_is_no_skill_and_race_skill_can_be_loaded(tmp_path):
         env.close()
 
 
-def test_all_sharpy_skills_are_discovered_and_nonempty():
-    assert sum(skill_race(name) == "terran" for name in AVAILABLE_SKILLS) == 10
+def test_all_builtin_skills_are_discovered_and_nonempty():
+    assert sum(skill_race(name) == "terran" for name in AVAILABLE_SKILLS) == 12
     assert sum(skill_race(name) == "protoss" for name in AVAILABLE_SKILLS) == 11
     assert sum(skill_race(name) == "zerg" for name in AVAILABLE_SKILLS) == 11
-    assert len(AVAILABLE_SKILLS) == 32
+    assert len(AVAILABLE_SKILLS) == 34
     for name in AVAILABLE_SKILLS:
         loaded = load_skill(name)
         assert loaded is not None

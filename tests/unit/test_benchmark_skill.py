@@ -21,7 +21,7 @@ def options(tmp_path, **overrides):
             **overrides}
 
 
-@pytest.mark.parametrize("skill", ["none", SKILL])
+@pytest.mark.parametrize("skill", ["none", SKILL, "terran/tvt-tank-timing", "terran/production-efficiency"])
 def test_native_skill_system_injection_survives_compaction(tmp_path, monkeypatch, skill):
     monkeypatch.setattr(benchmark_runtime, "ReferenceTokenCounter", lambda _: _tokens)
     seen = []
@@ -40,8 +40,8 @@ def test_native_skill_system_injection_survives_compaction(tmp_path, monkeypatch
     assert agent._summary_version > 0
     assert all(len([m for m in messages if m["role"] == "system"]) == 1 for messages in seen)
     if loaded:
-        assert all(f"[Agent Skill: {SKILL}]\n{loaded[1]}" in messages[0]["content"] for messages in seen)
-        assert agent.skill_name == SKILL and agent.skill_text == loaded[1]
+        assert all(f"[Agent Skill: {skill}]\n{loaded[1]}" in messages[0]["content"] for messages in seen)
+        assert agent.skill_name == skill and agent.skill_text == loaded[1]
     else:
         assert agent.skill_name is None and not agent.skill_text
         assert all("[Agent Skill:" not in messages[0]["content"] for messages in seen)
