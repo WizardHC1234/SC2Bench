@@ -21,6 +21,14 @@ from tests.unit.test_terran_role_integration import arrange, invoke, unit
 PAIRS = [(U.ROACH, U.HYDRALISK), (U.ZEALOT, U.STALKER)]
 
 
+def assert_local_route_step(actor, result, route):
+    step = tuple(result.position[i] - actor.position[i] for i in (0, 1))
+    toward = tuple(route[i] - actor.position[i] for i in (0, 1))
+    assert step[0] * toward[1] - step[1] * toward[0] == pytest.approx(0)
+    assert dist(result.position, route) < dist(actor.position, route)
+    assert dist(result.position, actor.position) <= min(3, dist(actor.position, route)) + 1e-9
+
+
 def crossrace(screen_kind, main_kind):
     main, screen, rules, template = arrange()
     screen.type_id, main.type_id = screen_kind, main_kind
@@ -45,9 +53,9 @@ def test_mixed_crossrace_ground_roles_make_only_local_forward_path_adjustments(s
         result = invoke(rules, micro, actor, original, original)
         assert result is not original
         assert result.is_attack and result.ability is None
-        assert result.position.x == actor.position.x  # Preserve lateral position.
+        assert_local_route_step(actor, result, original.position)
         assert 0 < result.position.y - actor.position.y <= 3
-        assert dist(result.position, actor.position) <= 3
+        assert dist(result.position, actor.position) <= 3 + 1e-9
         assert micro.focus_fired == {7: 3}  # Discarded proposal claims are restored.
 
 
@@ -161,9 +169,9 @@ def test_plain_hydra_follow_move_gets_only_a_local_forward_move(observed_order):
     assert not original.is_attack and original.ability is None
     assert original.position == command.position
     assert result is not original and not result.is_attack and result.ability is None
-    assert result.position.x == hydra.position.x
+    assert_local_route_step(hydra, result, command.position)
     assert 0 < result.position.y - hydra.position.y <= 3
-    assert dist(result.position, hydra.position) <= 3
+    assert dist(result.position, hydra.position) <= 3 + 1e-9
 
 
 @pytest.mark.parametrize("case", ["visible_contact", "weapon_contact", "backward_follow",

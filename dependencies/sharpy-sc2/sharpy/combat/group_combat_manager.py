@@ -213,6 +213,28 @@ class GroupCombatManager(ManagerBase, ICombatManager):
             return Action(None, False, AbilityId.BURROWUP_LURKER)
         return NoAction()
 
+    def _deployment_point_is_reachable(self, unit, point):
+        """Validate only this small recovery step against the current ground map."""
+        from math import ceil, floor
+        from sc2pathlib.mappings import MapType
+
+        try:
+            current = self.pather.map
+            height, width = current.height_map.shape
+            start, end = tuple(unit.position), tuple(point)
+            first = tuple(floor(value + .5) for value in start)
+            last = tuple(floor(value + .5) for value in end)
+            if not all(0 <= x < width and 0 <= y < height for x, y in (first, last)):
+                return False
+            window = (
+                (max(0, floor(min(start[0], end[0])) - 1), max(0, floor(min(start[1], end[1])) - 1)),
+                (min(width, ceil(max(start[0], end[0])) + 1), min(height, ceil(max(start[1], end[1])) + 1)),
+            )
+            path = current.find_path(MapType.Ground, start, end, window=window)[0]
+            return bool(path) and tuple(path[0]) == first and tuple(path[-1]) == last
+        except (AttributeError, IndexError, TypeError, ValueError, RuntimeError, OverflowError):
+            return False
+
     def legal_deployment_action(self, unit, action, objective):
         """Recover a rejected tank deployment without retrying the same footprint."""
         if unit.type_id not in {UnitTypeId.SIEGETANK, UnitTypeId.SIEGETANKSIEGED}:
@@ -250,7 +272,7 @@ class GroupCombatManager(ManagerBase, ICombatManager):
                     return False
             return not any(other.position.distance_to(candidate) < radius + float(other.radius) + .15
                            for other in obstacles)
-        if point is not None and not clear(point):
+        if point is not None and not (clear(point) and self._deployment_point_is_reachable(unit, point)):
             relocations.pop(unit.tag, None)
             point = None
             failed = True
@@ -268,7 +290,7 @@ class GroupCombatManager(ManagerBase, ICombatManager):
                         continue
                     if not all(self.ai.in_pathing_grid(p) for p in footprint):
                         continue
-                    if not clear(candidate):
+                    if not clear(candidate) or not self._deployment_point_is_reachable(unit, candidate):
                         continue
                     candidates.append(candidate)
                 if candidates:

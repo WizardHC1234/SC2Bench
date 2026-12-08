@@ -816,6 +816,7 @@ class ActCombatMission(ActBase):
         self.loaded_counts: Dict[str, int] = {}
         self.transport_activity = "support"
         self._transport_attempted = False
+        self._require_full_transport = False
         self._unload_here = False
         self._target_clear_since: Optional[float] = None
         self._holding_since: Optional[float] = None
@@ -864,6 +865,7 @@ class ActCombatMission(ActBase):
         self._hold_point = None
         self.failure_reason = None
         self._transport_attempted = False
+        self._require_full_transport = False
         self._unload_here = False
         self._load_started_at = None
         self._unload_started_at = None
@@ -900,6 +902,30 @@ class ActCombatMission(ActBase):
         types = set(_CARRIER_LOAD) | {UnitTypeId.WARPPRISMPHASING}
         return free_units.filter(lambda unit: unit.type_id in types)
 
+    def _transport_load_plan(self, carriers, passengers):
+        """Reserve actual seats largest-first, using the same plan when loading."""
+        capacity = {unit.tag: max(0, int(unit.cargo_max) - int(unit.cargo_used))
+                    for unit in carriers}
+        assignments = []
+        complete = True
+        for unit in sorted(passengers, key=lambda unit: (-int(unit.cargo_size), unit.tag)):
+            size = int(unit.cargo_size)
+            available = [carrier for carrier in carriers if capacity[carrier.tag] >= size]
+            if not available:
+                complete = False
+                continue
+            carrier = min(available, key=lambda carrier: (
+                capacity[carrier.tag] - size, carrier.distance_to(unit), carrier.tag))
+            capacity[carrier.tag] -= size
+            assignments.append((unit, carrier))
+        return assignments, complete
+
+    def _all_ground_transportable(self, free_units) -> bool:
+        return all(self._is_passenger(unit) for unit in free_units
+                   if not unit.is_flying and not unit.is_structure
+                   and unit.type_id not in _CARRIER_LOAD
+                   and unit.type_id != UnitTypeId.WARPPRISMPHASING)
+
     def _maybe_start_transport(self, free_units, target: Point2) -> bool:
         from sc2bench_env.backends.sharpy.combat_styles import TRANSPORT_MIN_TRAVEL
         if self._transport_attempted or self.phase != "fight" or self._transport_contact(free_units):
@@ -908,10 +934,14 @@ class ActCombatMission(ActBase):
         passengers = free_units.filter(self._is_passenger)
         if not carriers or not passengers or passengers.center.distance_to(target) <= TRANSPORT_MIN_TRAVEL:
             return False
-        if not any(max(0, carrier.cargo_max - carrier.cargo_used) >= unit.cargo_size
-                   for carrier in carriers for unit in passengers):
+        # A normal army order must not silently airlift only its first few units.
+        if not self._all_ground_transportable(free_units):
+            return False
+        _assignments, complete = self._transport_load_plan(carriers, passengers)
+        if not complete:
             return False
         self._transport_attempted = True
+        self._require_full_transport = True
         self._load_started_at = None
         self.phase = "load"
         return True
@@ -1653,27 +1683,30 @@ class ActCombatMission(ActBase):
             if carrier.type_id == UnitTypeId.WARPPRISMPHASING:
                 carrier(AbilityId.MORPH_WARPPRISMTRANSPORTMODE)
                 return
-        if not passengers.exists:
-            self.phase = "transit"
-            return
         now = float(self.ai.time)
         if self._load_started_at is None:
             self._load_started_at = now
-        capacity = {unit.tag: max(0, unit.cargo_max - unit.cargo_used) for unit in carriers}
         loaded = any(unit.cargo_used > 0 for unit in carriers)
-        if (not any(space >= unit.cargo_size for space in capacity.values() for unit in passengers)
-                or now - self._load_started_at >= DROP_LOAD_TIMEOUT_SECONDS):
+        assignments, complete = self._transport_load_plan(carriers, passengers)
+        timed_out = passengers.exists and now - self._load_started_at >= DROP_LOAD_TIMEOUT_SECONDS
+        if self._require_full_transport and (
+                not complete or not self._all_ground_transportable(free_units) or timed_out):
+            # Reinforcements, carrier loss or a stuck passenger can invalidate
+            # an accepted plan. Rejoin locally instead of splitting the army.
+            self._unload_here = True
+            self._unload_started_at = None
+            self.phase = "unload" if loaded else "fight"
+            if loaded:
+                self._run_unload(free_units, target)
+            return
+        if not passengers.exists:
+            self.phase = "transit"
+            return
+        if not assignments or timed_out:
             self.phase = "transit" if loaded else "fight"
             return
         issued_load = set()
-        for unit in sorted(passengers, key=lambda unit: unit.tag):
-            transports = [transport for transport in carriers
-                          if transport.type_id in _CARRIER_LOAD
-                          and capacity[transport.tag] >= unit.cargo_size]
-            if not transports:
-                continue
-            nearest = min(transports, key=lambda transport: transport.distance_to(unit))
-            capacity[nearest.tag] -= unit.cargo_size
+        for unit, nearest in assignments:
             from sc2bench_env.backends.sharpy.gather import MOBILE_FORM_ABILITIES
             if unit.type_id in MOBILE_FORM_ABILITIES:
                 self._move_mobile(unit, nearest.position)
@@ -1880,7 +1913,7 @@ class ActCombatMission(ActBase):
         # No style-selected drops. Decide from current owned units and contact.
         # A delayed LOAD result must not leave cargo trapped in heal/escort.
         if self.phase == "fight" and any(unit.cargo_used > 0 for unit in self._mission_carriers(free)):
-            self.phase = "transit"
+            self.phase = "unload" if self._unload_here else "transit"
             self._transport_attempted = True
         self._maybe_start_transport(free, target)
         transport_phase = self.phase
@@ -2026,12 +2059,19 @@ class ActCombatMission(ActBase):
                 if (getattr(formation_rules, "terran_formation", "legacy") == "roles"
                         and self.style == "attack" and self.phase == "fight"
                         and getattr(move_type, "name", "") == "Assault"):
-                    goal = getattr(target, "position", target)
-                    formation_rules.formation_context = {
-                        "tags": {unit.tag for unit in units
-                                 if unit.tag not in held and unit.tag not in locked},
-                        "goal": tuple(goal),
-                    }
+                    # Rank adjustments belong to local approach/contact, not
+                    # a long march. Repeated short destinations brake the rear
+                    # column and can make the shared march leash pull it back.
+                    # Distant scouting vision must not activate another group.
+                    local_tags = {unit.tag for unit in units
+                                  if unit.tag not in held and unit.tag not in locked
+                                  and self._army_in_contact([unit])}
+                    if local_tags:
+                        goal = getattr(target, "position", target)
+                        formation_rules.formation_context = {
+                            "tags": local_tags,
+                            "goal": tuple(goal),
+                        }
             try:
                 self.combat.execute(target, move_type, rules)
             finally:

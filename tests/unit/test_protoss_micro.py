@@ -43,7 +43,7 @@ def test_spellcasters_keep_dedicated_handlers():
         UnitTypeId.HIGHTEMPLAR: "MicroHighTemplars",
         UnitTypeId.DISRUPTOR: "MicroDisruptor",
         UnitTypeId.DISRUPTORPHASED: "MicroPurificationNova",
-        UnitTypeId.PHOENIX: "MicroPhoenixes",
+        UnitTypeId.PHOENIX: "MicroPhoenixSafe",
         UnitTypeId.VOIDRAY: "MicroVoidrays",
         UnitTypeId.ORACLE: "MicroOracleSafe",
         UnitTypeId.DARKTEMPLAR: "MicroDarkTemplarSafe",

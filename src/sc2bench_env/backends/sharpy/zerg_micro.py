@@ -11,7 +11,8 @@ from sc2.ids.unit_typeid import UnitTypeId
 from sc2.position import Point2
 from sharpy.combat import Action, GenericMicro
 from sharpy.combat.action import NoAction
-from sharpy.combat.zerg import MicroOverseers, MicroVipers
+from sc2bench_env.backends.sharpy.combat_actions import NativeChannelNoAction, SafetyRetreatAction
+from sharpy.combat.zerg import MicroInfestors, MicroOverseers, MicroVipers
 from sc2bench_env.backends.sharpy.terran_micro import RETREAT, cast, visible_enemy
 
 # Consume removes about 150 life. A legal target must survive that.
@@ -185,12 +186,31 @@ def guard_retreat_unburrow(handler, up_ability, burrowed_type) -> None:
     handler.unit_solve_combat = wrapped
 
 
+class MicroInfestorSafe(MicroInfestors):
+    """Keep observed Neural Parasite; use its offered cancel to retreat."""
+
+    def unit_solve_combat(self, unit, command):
+        orders = getattr(unit, "orders", ()) or ()
+        if orders:
+            ability = getattr(orders[0], "ability", None)
+            if any(getattr(ability, field, None) == AbilityId.NEURALPARASITE_NEURALPARASITE
+                   for field in ("id", "exact_id")):
+                if self.move_type in RETREAT and any(
+                        self.cd_manager.is_ready(unit.tag, offered) for offered in (
+                            AbilityId.CANCEL_NEURALPARASITE, AbilityId.CANCEL)):
+                    return cast(self, unit, AbilityId.CANCEL_NEURALPARASITE)
+                return NativeChannelNoAction()
+        return super().unit_solve_combat(unit, command)
+
+
 class MicroViperSafe(MicroVipers):
     """Consume a legal own Zerg building when energy is low, then use Sharpy spells."""
 
     def unit_solve_combat(self, unit, command):
         if self._consume_in_progress(unit):
-            return NoAction()
+            if self.move_type in RETREAT:
+                return SafetyRetreatAction(command.position if command.position is not None else self.original_target)
+            return NativeChannelNoAction()
         ability = self._consume_ability(unit)
         target = self._consume_target(unit) if ability is not None else None
         if (self.move_type not in RETREAT and float(getattr(unit, "energy", 0) or 0) < CONSUME_ENERGY_LIMIT
@@ -206,12 +226,12 @@ class MicroViperSafe(MicroVipers):
         return super().unit_solve_combat(unit, command)
 
     def _consume_in_progress(self, unit) -> bool:
-        for order in getattr(unit, "orders", []) or []:
-            ability = getattr(order, "ability", None)
-            ident = getattr(ability, "exact_id", None) or getattr(ability, "id", None)
-            if "VIPERCONSUME" in str(ident or "").upper():
-                return True
-        return False
+        orders = getattr(unit, "orders", ()) or ()
+        if not orders:
+            return False
+        ability = getattr(orders[0], "ability", None)
+        return (getattr(ability, "exact_id", None) == _CONSUME_ABILITY
+                or getattr(ability, "id", None) == _CONSUME_ABILITY)
 
     def _consume_ability(self, unit):
         # Structure Consume is the building cast. The mineral variant does not drain a building.

@@ -245,7 +245,8 @@ def test_real_bio_resumes_targeted_attack_on_next_ready_observation():
 def test_mission_context_is_full_local_and_restored_on_execute_error(style, phase, mode, active):
     marine, ma = unit(1), unit(2, U.MARAUDER, (0, -2))
     locked = unit(3, U.GHOST)
-    act = mission(style=style, own=[marine, ma, locked])
+    act = mission(style=style, own=[marine, ma, locked],
+                  enemies=[unit(90, point=(0, 8))])
     act.phase = phase
     act._creep_locked = {locked.tag}
     act._units_to_keep_with_army = lambda *args: ([], None)

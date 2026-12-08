@@ -7,6 +7,8 @@ are retained for compatibility with existing callers.
 """
 from __future__ import annotations
 
+from math import isfinite
+
 from sharpy.combat.move_type import MoveType
 from sc2.ids.unit_typeid import UnitTypeId
 
@@ -190,6 +192,21 @@ def march_speed(unit) -> float:
     return speed
 
 
+def _march_weight(unit) -> float:
+    """Alive supply, not the extra supply charged when training a morph.
+
+    Unit type data comes from the current game, without needing a controller.
+    Unknown and zero-supply units retain a one-body fallback.
+    """
+    data = getattr(unit, "_type_data", None)
+    raw = getattr(getattr(data, "_proto", None), "food_required", None)
+    try:
+        weight = float(raw)
+    except (TypeError, ValueError):
+        return 1.0
+    return weight if isfinite(weight) and weight > 0 else 1.0
+
+
 def _median(values: list[float]) -> float:
     ordered = sorted(values)
     return ordered[(len(ordered) - 1) // 2]
@@ -208,13 +225,16 @@ def _center(units) -> "Point2":
 def march_formation(units, target):
     """Units that have run too far ahead of an attack march, and where to wait.
 
-    The anchor is the slower part of the army. One slow unit left far behind a
-    much larger group is ignored. Returns (ahead, hold_point, rear_units).
+    The anchor is the slower part of the army. Rear cohorts count by supply,
+    so heavy units are not mistaken for a few stragglers among many Marines.
+    Small distant tails are ignored. Returns (ahead, hold_point, rear_units).
     """
     members = [unit for unit in units if not getattr(unit, "is_structure", False)]
     if len(members) < 2:
         return [], None, []
 
+    weights = {unit.tag: _march_weight(unit) for unit in members}
+    significant_weight = sum(weights.values()) * MARCH_SLOW_SHARE_KEEP
     speeds = [march_speed(unit) for unit in members]
     slowest = min(speeds)
     slow_tags = {
@@ -223,7 +243,7 @@ def march_formation(units, target):
     }
     slow = [unit for unit in members if unit.tag in slow_tags]
     faster = [unit for unit in members if unit.tag not in slow_tags]
-    if faster and len(slow) / len(members) < MARCH_SLOW_SHARE_KEEP:
+    if faster and sum(weights[unit.tag] for unit in slow) < significant_weight:
         slow_distance = _median([unit.distance_to(target) for unit in slow])
         fast_distance = _median([unit.distance_to(target) for unit in faster])
         if slow_distance > fast_distance + MARCH_STRAGGLER_GAP:
@@ -232,9 +252,16 @@ def march_formation(units, target):
     anchor = slow or members
     distances = [unit.distance_to(target) for unit in anchor]
     median = _median(distances)
+    # A count median may put the entire Tank body outside the cutoff. Move
+    # the anchor back to any substantial rear cohort before trimming. Repeat
+    # so a lone unit even farther behind that cohort still cannot pin it.
+    while True:
+        distant = [unit for unit, distance in zip(anchor, distances)
+                   if distance > median + MARCH_STRAGGLER_GAP]
+        if not distant or sum(weights[unit.tag] for unit in distant) < significant_weight:
+            break
+        median = _median([unit.distance_to(target) for unit in distant])
     kept = [unit for unit, distance in zip(anchor, distances) if distance <= median + MARCH_STRAGGLER_GAP]
-    if len(kept) < 2:
-        kept = list(anchor)
     rear_distance = max(unit.distance_to(target) for unit in kept)
     if rear_distance <= MARCH_MAX_AHEAD:
         return [], None, kept

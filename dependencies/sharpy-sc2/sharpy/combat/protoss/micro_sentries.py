@@ -143,8 +143,8 @@ class MicroSentries(GenericMicro):
             return None
 
         for ff in self.cache.force_fields:  # type: EffectData
-            for position in ff.positions:
-                if position.distance_to(position) < 1.5:
+            for field_position in ff.positions:
+                if field_position.distance_to(position) < 1.5:
                     return None
 
         for ff_pos in self.upcoming_fields:  # type: Point2

@@ -11,8 +11,9 @@ from sc2.ids.unit_typeid import UnitTypeId
 from sc2.position import Point2
 from sharpy.combat import Action, GenericMicro, MoveType
 from sharpy.combat.action import NoAction
-from sharpy.combat.protoss import MicroOracles
+from sharpy.combat.protoss import MicroOracles, MicroPhoenixes
 from sc2bench_env.backends.sharpy.terran_micro import RETREAT, cast, visible_enemy
+from sc2bench_env.backends.sharpy.combat_actions import NativeChannelNoAction
 
 IMMOBILE_RELEASE = {
     UnitTypeId.OBSERVERSIEGEMODE: AbilityId.MORPH_OBSERVERMODE,
@@ -34,6 +35,24 @@ def _center(units):
 
 def _follow(micro, command):
     return Action(command.position if command.position is not None else micro.original_target, False)
+
+
+class MicroPhoenixSafe(MicroPhoenixes):
+    """Keep an observed active Graviton Beam; retain explicit retreat behavior."""
+
+    def unit_solve_combat(self, unit, command):
+        orders = getattr(unit, "orders", ()) or ()
+        if orders:
+            ability = getattr(orders[0], "ability", None)
+            if any(getattr(ability, field, None) == AbilityId.GRAVITONBEAM_GRAVITONBEAM
+                   for field in ("id", "exact_id")):
+                if self.move_type in RETREAT and any(
+                        self.cd_manager.is_ready(unit.tag, offered) for offered in (
+                            AbilityId.CANCEL_GRAVITONBEAM, AbilityId.CANCEL)):
+                    # Cached offers can normalize native 174 to generic 3659.
+                    return cast(self, unit, AbilityId.CANCEL_GRAVITONBEAM)
+                return NativeChannelNoAction()
+        return super().unit_solve_combat(unit, command)
 
 
 class MicroObserverSafe(GenericMicro):

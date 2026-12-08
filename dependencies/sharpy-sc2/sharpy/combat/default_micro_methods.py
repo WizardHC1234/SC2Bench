@@ -54,7 +54,7 @@ class DefaultMicroMethods:
         for group in combat.own_groups:
             if not combat.rules.regroup or combat.regroup_threshold <= 0:
                 # Skip all regroup logic
-                if move_type == MoveType.PanicRetreat:
+                if move_type in {MoveType.DefensiveRetreat, MoveType.PanicRetreat}:
                     combat.move_to(group, target, move_type)
                 else:
                     combat.attack_to(group, target, move_type)
@@ -66,7 +66,7 @@ class DefaultMicroMethods:
             own_closest_group = combat.closest_group(center, combat.own_groups)
 
             if closest_enemies is None:
-                if move_type == MoveType.PanicRetreat:
+                if move_type in {MoveType.DefensiveRetreat, MoveType.PanicRetreat}:
                     combat.move_to(group, target, move_type)
                 else:
                     combat.attack_to(group, target, move_type)

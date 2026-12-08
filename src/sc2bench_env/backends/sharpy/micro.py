@@ -399,11 +399,20 @@ class MissionMicroRules(MicroRules):
             )
         if not summary["ground_available"]:
             return result
+        if not isinstance(result.target, Point2):
+            return result  # A unit-target attack is not a ground-route waypoint.
+        if (not result.is_attack
+                and sum((result.position[i] - unit.position[i])
+                        * (context["goal"][i] - unit.position[i]) for i in (0, 1)) <= 0):
+            return result  # Preserve the existing plain-follow backstep guard.
         placed = [member for member in group
                   if role_depth(self._formation_unit(member))["slot_eligible"]]
         center = tuple(sum(member.position[i] for member in placed) / len(placed)
                        for i in (0, 1))
-        proposed = approach_waypoint(tuple(unit.position), center, context["goal"], plan["depth"])
+        proposed = approach_waypoint(
+            tuple(unit.position), center, context["goal"], plan["depth"],
+            route_point=tuple(result.position),
+        )
         if proposed is None:
             return result
         axis = proposed["axis"]
@@ -801,7 +810,7 @@ def build_combat_micro_rules(*, terran_formation: str = "legacy") -> MicroRules:
             rules.unit_micros[unit_type] = micro
     from sc2bench_env.backends.sharpy.protoss_micro import (
         MicroCarrierSafe, MicroDarkTemplarSafe, MicroMothership, MicroObserverSafe,
-        MicroOracleSafe, MicroWarpPrismSafe,
+        MicroOracleSafe, MicroWarpPrismSafe, MicroPhoenixSafe,
     )
     observer = MicroObserverSafe()
     prism = MicroWarpPrismSafe()
@@ -810,11 +819,12 @@ def build_combat_micro_rules(*, terran_formation: str = "legacy") -> MicroRules:
     rules.unit_micros[UnitTypeId.WARPPRISM] = prism
     rules.unit_micros[UnitTypeId.WARPPRISMPHASING] = prism
     rules.unit_micros[UnitTypeId.ORACLE] = MicroOracleSafe()
+    rules.unit_micros[UnitTypeId.PHOENIX] = MicroPhoenixSafe()
     rules.unit_micros[UnitTypeId.DARKTEMPLAR] = MicroDarkTemplarSafe()
     rules.unit_micros[UnitTypeId.CARRIER] = MicroCarrierSafe()
     rules.unit_micros[UnitTypeId.MOTHERSHIP] = MicroMothership()
     from sc2bench_env.backends.sharpy.zerg_micro import (
-        MicroBanelingSafe, MicroEscapeBurrow, MicroOverseerSafe, MicroRoachSafe, MicroViperSafe,
+        MicroBanelingSafe, MicroEscapeBurrow, MicroInfestorSafe, MicroOverseerSafe, MicroRoachSafe, MicroViperSafe,
         guard_retreat_unburrow,
     )
     roach = MicroRoachSafe()
@@ -824,6 +834,7 @@ def build_combat_micro_rules(*, terran_formation: str = "legacy") -> MicroRules:
     rules.unit_micros[UnitTypeId.BANELING] = baneling
     rules.unit_micros[UnitTypeId.BANELINGBURROWED] = baneling
     rules.unit_micros[UnitTypeId.VIPER] = MicroViperSafe()
+    rules.unit_micros[UnitTypeId.INFESTOR] = MicroInfestorSafe()
     overseer = MicroOverseerSafe()
     rules.unit_micros[UnitTypeId.OVERSEER] = overseer
     rules.unit_micros[UnitTypeId.OVERSEERSIEGEMODE] = overseer

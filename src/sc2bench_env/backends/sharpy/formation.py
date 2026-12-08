@@ -212,15 +212,21 @@ def role_summary(units):
                 mm_available=mm_reason is None, mm_fallback_reason=mm_reason)
 
 
-def approach_waypoint(position, center, goal, depth):
-    """Preserve lateral offset and issue only a bounded forward step.
+def approach_waypoint(position, center, goal, depth, *, route_point=None):
+    """Issue a bounded route step, using the group axis only to pace ranks.
 
-    The arithmetic army center is supplied by the caller. Front units may take
-    shorter forward steps before contact; an ideal slot behind the actor never
-    produces a backward move or an implicit HOLD.
+    The caller supplies the army center and the original ground-route point.
+    That point takes precedence over the mission goal: a locally reachable
+    shortcut toward the enemy can lead into the wrong side of a cliff. Route
+    steps converge on the original waypoint rather than preserving a parallel
+    lateral offset outside the exit. Without a supplied route point, the pure
+    geometry keeps its lateral offset. Units beyond their slot or route point
+    keep the original command; a relative rank never pulls them backward.
     """
     if depth is None or math.dist(position, center) > MAX_CENTER_DISTANCE:
         return None
+    if route_point is not None:
+        goal = route_point
     length = math.dist(center, goal)
     if length <= 0:
         return None
@@ -231,7 +237,14 @@ def approach_waypoint(position, center, goal, depth):
     if forward < MIN_FORWARD_STEP:
         return None
     step = min(MAX_LOCAL_ADJUSTMENT, forward)
-    return dict(point=tuple(position[i] + axis[i] * step for i in (0, 1)),
+    direction = axis
+    if route_point is not None:
+        route_distance = math.dist(position, route_point)
+        if route_distance <= 0:
+            return None
+        direction = tuple((route_point[i] - position[i]) / route_distance for i in (0, 1))
+        step = min(step, route_distance)
+    return dict(point=tuple(position[i] + direction[i] * step for i in (0, 1)),
                 axis=axis, forward_step=step, ideal_progress=ideal_progress)
 
 

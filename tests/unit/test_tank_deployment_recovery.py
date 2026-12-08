@@ -1,9 +1,12 @@
 """Failed native deployment must recover locally, without overriding combat."""
 from types import SimpleNamespace as NS
+import numpy as np
 import pytest
 from sc2.ids.unit_typeid import UnitTypeId as U
 from sc2.ids.ability_id import AbilityId as A
 from sc2.position import Point2
+from sc2.position import Rect
+from sc2pathlib.map import Sc2Map
 from sharpy.combat import Action, NoAction
 from sharpy.combat.group_combat_manager import GroupCombatManager
 from tests.unit.test_combat_execution import UnitStub
@@ -16,6 +19,12 @@ def scene(errors=()):
     combat.ai = NS(state=NS(action_errors=list(errors)), all_own_units=[tank,other],
                    all_enemy_units=[], in_pathing_grid=lambda _: True)
     combat.rules = NS(boundary=lambda p: p.y >= 10)
+    # These collision/retry cases use an explicitly connected current map.
+    # Dynamic disconnected/snapped endpoints use the real-map integration
+    # fixture in test_tank_relocation_reachability instead.
+    grid = np.zeros((32, 32), dtype=np.uint8)
+    grid[4:28, 4:28] = 1
+    combat.pather = NS(map=Sc2Map(grid, grid, grid * 191, Rect((4, 4, 24, 24))))
     return combat, tank, other
 
 
