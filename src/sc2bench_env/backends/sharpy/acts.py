@@ -13,6 +13,7 @@ from sc2.position import Point2
 from sharpy.plans.acts import ActBase
 
 from sc2bench_env.backends.sharpy.combat_styles import unit_available_for_background
+from sc2bench_env.backends.sharpy.worker_scout import ScoutApproach
 from sc2bench_env.catalog.registry import get_target
 from sc2bench_env.interface.actions import ScoutRoute
 from sc2bench_env.runtime.scouting import order_expansions
@@ -582,10 +583,11 @@ class ActSpawnCreepTumor(_ObservedAbilityAct):
 
 
 class ActScoutRoute(ActBase):
-    """Send one SCV along an ordered list of stable zone_ids."""
+    """Send one worker along an ordered list of stable zone_ids."""
 
     def __init__(self, route: ScoutRoute):
         super().__init__()
+        self._approach = ScoutApproach()
         self._automatic = route == "all"
         self._route_planned = not self._automatic
         self.route: List[str] = [] if self._automatic else [str(item) for item in route]
@@ -622,7 +624,10 @@ class ActScoutRoute(ActBase):
                     return True
                 visible = getattr(self.ai, "is_visible", lambda point: False)(Point2(center))
                 candidates.append((zone_id, center, visible))
-            self.route = order_expansions(candidates, self.ai.start_location)
+            self.route = order_expansions(
+                candidates, self.ai.start_location,
+                ground_distance=getattr(registry, "ground_distance", None),
+            )
             self._route_planned = True
             if not self.route:
                 self._done = True
@@ -667,6 +672,23 @@ class ActScoutRoute(ActBase):
             from sharpy.managers.core.roles import UnitTask
             self.roles.set_task(UnitTask.Scouting,scout)
 
+            if getattr(scout, "sight_range", 0) > 0:
+                if self._approach.observed(self.ai, scout, target):
+                    self._index += 1
+                    self._approach = ScoutApproach()
+                    continue
+                reason = await self._approach.move(self.ai, scout, target)
+                if reason is None:
+                    return False
+                centers = [(name, registry.center_for(name)) for name in registry.zone_ids]
+                nearest = min((pair for pair in centers if pair[1] is not None),
+                              key=lambda pair: scout.distance_to(Point2(pair[1])), default=None)
+                location = f" near {nearest[0]}" if nearest else ""
+                self.failure_reason = f"{reason}{location} en route to {zone_id}"
+                scout.move(self.ai.start_location)
+                self.release_worker()
+                return True
+
             if scout.distance_to(target) <= 6:
                 self._index += 1
                 continue
@@ -678,6 +700,8 @@ class ActScoutRoute(ActBase):
 
         self._done = True
         self.current_zone = None
+        if scout is not None and getattr(scout, "sight_range", 0) > 0:
+            scout.move(self.ai.start_location)
         self.release_worker()
         return True
 
@@ -1001,12 +1025,15 @@ class ActCombatMission(ActBase):
         """Own bases use their plateau; other zones leave the townhall site free."""
         if self._zone_has_own_base(zone) or self._base_is_being_built_here(zone, center):
             from sc2bench_env.backends.sharpy.holding import stable_ramp_station
-            station = stable_ramp_station(self.ai, zone, center)
+            station = stable_ramp_station(self.ai, zone, center, natural_front=self._is_natural(zone))
             if station is not None:
                 return station
             return self._gather_point(zone, center)
         from sc2bench_env.backends.sharpy.holding import expansion_station
         return expansion_station(self.ai, center)
+
+    def _is_natural(self, zone):
+        return zone is not None and zone is getattr(getattr(self, "zone_manager", None), "own_natural", None)
 
     def _defend_target(self, zone_center: Point2, zone) -> Point2:
         # Defense holds a stable safe point. Enemy movement must never rewrite
@@ -1017,10 +1044,7 @@ class ActCombatMission(ActBase):
     def _configure_micro_boundary(self, zone) -> None:
         if self._micro_rules is None:
             return
-        from sc2bench_env.backends.sharpy.combat_styles import (
-    unit_available_for_background,
-            defend_leash_radius,
-        )
+        from sc2bench_env.backends.sharpy.combat_styles import DEFEND_DEPLOY_RADIUS, defend_leash_radius
         self._micro_rules.boundary = None
         self._micro_rules.return_point = None
         self._micro_rules.hold_position = False
@@ -1043,6 +1067,16 @@ class ActCombatMission(ActBase):
                 self._micro_rules.station_before_deploy = True
                 self._micro_rules.compact_station = True
                 from sc2bench_env.backends.sharpy.holding import ramp_slots, high_ground_side
+                if self._is_natural(zone):
+                    # The forward exit can lie beyond the base-centered leash.
+                    # Admit the compact station without widening every flank.
+                    self._micro_rules.return_point = station
+                    self._micro_rules.boundary = lambda position: (
+                        (position.distance_to(center) <= leash
+                         or position.distance_to(station) <= DEFEND_DEPLOY_RADIUS)
+                        and high_ground_side(self.ai, zone, center, position)
+                    )
+                    return
                 slots = [p for p in ramp_slots(self.ai,zone,center) if p.distance_to(center)<=leash]
                 if slots:
                     self._micro_rules.boundary = lambda position: position.distance_to(center)<=leash and high_ground_side(self.ai,zone,center,position)

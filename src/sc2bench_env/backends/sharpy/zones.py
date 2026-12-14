@@ -112,6 +112,13 @@ class ZoneRegistry:
     def center_for(self, zone_id: str) -> Optional[Tuple[float, float]]:
         return self._center_keys.get(zone_id)
 
+    def ground_distance(self, start, end) -> Optional[float]:
+        """Look up the verified terrain path independently of Sharpy's zone order."""
+        first = self._key_to_id.get(_center_key(*start))
+        second = self._key_to_id.get(_center_key(*end))
+        pair = self._topology_paths.get((first, second)) or self._topology_paths.get((second, first))
+        return pair[0] if pair else None
+
     def resolve_zone(self, zone_manager: Any, zone_id: str) -> Any:
         """Return the current Sharpy Zone matching a stable id, if present."""
         key = self._center_keys.get(zone_id)

@@ -232,10 +232,13 @@ def _station_slots(ai, region, ramps, *, natural_center=None):
             p=point.offset(offset)
             if callable(pathable) and not pathable(p):blocked+=1
             if any(p.distance_to(b.position)<float(getattr(b,"radius",1.5))+1 for b in structures):blocked+=1
-        score = point.distance_to(desired) + blocked*2
-        if natural_center is not None:
-            # Prefer the base side of the lane when both flanks are open.
-            score += .25 * point.distance_to(natural_center)
+        if natural_center is not None and len(ramps) == 1:
+            # Prefer a view down the ramp. On wider or longer ramps, distance
+            # to the upper lip alone can put the approach out of sight.
+            score = point.distance_to(bottom) + .05 * point.distance_to(natural_center)
+        else:
+            score = point.distance_to(desired)
+        score += blocked * 2
         candidates.append((score,point))
     return [p for _,p in sorted(candidates,key=lambda item:(item[0],item[1].x,item[1].y))]
 

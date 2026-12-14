@@ -288,6 +288,8 @@ def test_completed_natural_becomes_home_point_with_main_fallback():
 @pytest.mark.parametrize("direction", [-1, 1])
 def test_natural_uses_route_exit_even_when_nearer_side_ramp_exists(direction):
     from sharpy.general.path import Path
+    from sc2bench_env.backends.sharpy.acts import ActCombatMission
+    from sc2bench_env.backends.sharpy.combat_styles import defend_leash_radius
     from sc2bench_env.backends.sharpy.holding import stable_ramp_station
 
     act = gather()
@@ -311,8 +313,21 @@ def test_natural_uses_route_exit_even_when_nearer_side_ramp_exists(direction):
     assert point.y < 100 and abs(point.x - front.top_center.x) >= 2
     assert ordinary.distance_to(side.top_center) < 8
     assert stable_ramp_station(act.ai, natural, center) == ordinary
+    # The main approach can be beyond the ordinary base defense radius.
+    assert point.distance_to(center) > defend_leash_radius(15)
+    mission = ActCombatMission("defend", "zone_1", {"marine": 2})
+    mission.ai, mission.zone_manager = act.ai, act.zone_manager
+    mission._micro_rules = SimpleNamespace()
+    mission._configure_micro_boundary(natural)
+    assert mission._defend_station(natural, center) == point
+    assert mission._micro_rules.return_point == point
+    assert mission._micro_rules.boundary(point)
+    assert mission._micro_rules.boundary(center)
+    assert not mission._micro_rules.boundary(front.bottom_center)
+    assert not mission._micro_rules.boundary(center.offset((-22 * direction, 0)))
     act.ai.structures = [SimpleNamespace(position=point, radius=1)]
     assert act.home_point().distance_to(point) >= 3
+    assert mission._defend_station(natural, center) == act.home_point()
 
 
 def test_natural_without_route_keeps_the_ordinary_station():
