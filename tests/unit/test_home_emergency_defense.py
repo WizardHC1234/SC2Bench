@@ -27,7 +27,7 @@ from sc2bench_env.backends.sharpy.micro import MissionMicroRules
 from sc2bench_env.backends.sharpy.races.terran import TerranAdapter
 
 
-def scene(*, own_kind=U.MARINE, enemy_kind=U.LIBERATORAG, count=8):
+def scene(*, own_kind=U.MARINE, enemy_kind=U.LIBERATORAG, count=8, parked=0):
     ai = NS(time=1000., state=NS(game_loop=22400, visibility=NS(data_numpy=np.full((200, 200), 2))),
             start_location=Point2((100, 100)),
             bench_group0_tags=set(), bench_combat_tags=set(), bench_bunker_tags=set(),
@@ -41,7 +41,7 @@ def scene(*, own_kind=U.MARINE, enemy_kind=U.LIBERATORAG, count=8):
     def native(tag, kind, position, *, enemy=False):
         flying = kind in {U.LIBERATORAG, U.VIKINGFIGHTER, U.CORRUPTOR, U.MUTALISK, U.PHOENIX}
         ground_range = 7 if kind == U.SIEGETANK else 5
-        air_range = 0 if kind in {U.SIEGETANK, U.ZEALOT, U.ZERGLING} else 5
+        air_range = 0 if kind in {U.SIEGETANK, U.SIEGETANKSIEGED, U.ZEALOT, U.ZERGLING} else 5
         weapons = [NS(type=1, range=ground_range)]
         if air_range:
             weapons.append(NS(type=2, range=air_range))
@@ -54,6 +54,7 @@ def scene(*, own_kind=U.MARINE, enemy_kind=U.LIBERATORAG, count=8):
         ), ai)
 
     own = [native(tag, own_kind, (136 + tag / 10, 100)) for tag in range(1, count + 1)]
+    own.extend(native(50 + i, U.SIEGETANKSIEGED, (148 + i, 100)) for i in range(parked))
     enemy = native(100, enemy_kind, (103, 100), enemy=True)
     ai.units, ai.workers = Units(own, ai), Units([], ai)
     ai.all_enemy_units = Units([enemy], ai)
@@ -99,6 +100,94 @@ def scene(*, own_kind=U.MARINE, enemy_kind=U.LIBERATORAG, count=8):
 
 def run(act):
     assert asyncio.run(act.execute()) is True
+
+
+def test_ground_raid_borrows_nearby_support_and_paces_only_until_it_catches_up():
+    act, _, own, _, _, calls = scene(enemy_kind=U.MARAUDER, parked=4)
+    tanks = own[-4:]
+    run(act)
+    selected = set(act.defender_tags[0])
+    infantry = selected & act.ai.units(U.MARINE).tags
+    assert infantry and selected - infantry == {tanks[0].tag}
+    assert set(calls[-1][0]) == {tanks[0].tag}
+    assert infantry <= act.ai.bench_emergency_defense_tags
+    asyncio.run(act.roles.update())
+    tanks[0]._proto.pos.x = 140
+    tanks[0].cache.clear()
+    run(act)
+    assert set(calls[-1][0]) == selected
+    assert set(act.defender_tags[0]) == selected
+    assert not act._wait_since
+
+
+def test_blocked_support_cannot_freeze_defense():
+    act, _, own, _, _, calls = scene(enemy_kind=U.MARAUDER, parked=1)
+    run(act)
+    assert set(calls[-1][0]) == {own[-1].tag}
+    for _ in range(2):
+        act.ai.time += 4
+        run(act)
+        assert set(calls[-1][0]) == set(act.defender_tags[0])
+        assert own[0].tag in calls[-1][0]
+
+
+def test_loss_of_ground_vision_does_not_split_an_existing_response():
+    act, _, own, _, main, calls = scene(enemy_kind=U.MARAUDER, parked=2)
+    run(act)
+    assert set(calls[-1][0]) == {own[-2].tag}
+    main.assaulting_enemies = Units([], act.ai)
+    act.ai.time += 0.5
+    run(act)
+    assert set(calls[-1][0]) == {own[-2].tag}
+    assert own[-1].tag in act.ai.bench_group0_tags
+
+
+def test_infantry_stops_waiting_on_contact_even_if_tank_is_still_behind():
+    act, _, own, enemy, _, calls = scene(enemy_kind=U.MARAUDER, parked=1)
+    run(act)
+    assert set(calls[-1][0]) == {own[-1].tag}
+    enemy._proto.pos.x = 132
+    enemy.cache.clear()
+    run(act)
+    assert set(calls[-1][0]) == set(act.defender_tags[0])
+    assert own[0].tag in calls[-1][0]
+    assert not act._wait_since
+
+
+def test_support_returns_to_the_home_pool_after_the_raid():
+    act, _, own, _, main, _ = scene(enemy_kind=U.MARAUDER, parked=1)
+    run(act)
+    assert own[-1].tag in act.ai.bench_emergency_defense_tags
+    # The moving tank has finished transforming by the time the raid clears.
+    own[-1]._proto.unit_type = U.SIEGETANK.value
+    own[-1].cache.clear()
+    main.known_enemy_units = main.assaulting_enemies = act.ai.all_enemy_units = Units([], act.ai)
+    run(act)
+    assert not act._wait_since and not act.ai.bench_emergency_defense_tags
+    assert act.ai.bench_group0_tags == {u.tag for u in own}
+
+
+@pytest.mark.parametrize("condition", ["air", "distant", "busy", "mission", "local_contact"])
+def test_home_support_is_not_pulled_from_unrelated_tasks(condition):
+    kind = U.LIBERATORAG if condition == "air" else U.MARAUDER
+    act, _, own, _, _, calls = scene(enemy_kind=kind, parked=1)
+    tank = own[-1]
+    if condition == "distant":
+        tank._proto.pos.x = 178
+        tank.cache.clear()
+    if condition == "busy":
+        act.ai.unit_tags_received_action.add(tank.tag)
+    if condition == "mission":
+        act.ai.bench_combat_tags.add(tank.tag)
+        act.ai.bench_group0_tags.remove(tank.tag)
+    if condition == "local_contact":
+        enemy = act.ai.all_enemy_units.first
+        proto = raw_pb2.Unit()
+        proto.CopyFrom(enemy._proto)
+        proto.tag, proto.pos.x = 101, 150
+        act.ai.all_enemy_units.append(Unit(proto, act.ai))
+    run(act)
+    assert calls[-1][0] and tank.tag not in act.defender_tags[0]
 
 
 @pytest.mark.parametrize("origin", ["home", "mission"])

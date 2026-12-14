@@ -271,9 +271,12 @@ class PlanZoneDefense(ActBase):
                             defenders.power, defense_required, defense_target, zone, zone_tags, zone_worker_defenders
                         )
 
-                self.roles.refresh_tags(self.combat.tags)
-                self.combat.execute(defense_target, MoveType.Assault)
+                self._dispatch_defenders(zone, zone_tags, defense_target)
         return True  # never block
+
+    def _dispatch_defenders(self, zone, zone_tags, defense_target):
+        self.roles.refresh_tags(self.combat.tags)
+        self.combat.execute(defense_target, MoveType.Assault)
 
     async def worker_defence(
         self, defenders: float, defense_required, enemy_center, zone: "Zone", zone_tags, zone_worker_defenders

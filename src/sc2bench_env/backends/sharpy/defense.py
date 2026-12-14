@@ -4,7 +4,13 @@ from __future__ import annotations
 from typing import List, Optional
 
 from sc2.ids.ability_id import AbilityId
+from sc2.ids.unit_typeid import UnitTypeId
+from sharpy.managers.core.roles import UnitTask
 from sharpy.plans.tactics.zone_defense import PlanZoneDefense
+
+_TANKS = {UnitTypeId.SIEGETANK, UnitTypeId.SIEGETANKSIEGED}
+_INFANTRY = {UnitTypeId.MARINE, UnitTypeId.MARAUDER}
+_MAX_ESCORT_WAIT = 3.0  # game seconds; a blocked support unit must not stall a rescue
 
 _MOVEMENT_ORDERS = {
     AbilityId.ATTACK, AbilityId.ATTACK_ATTACK, AbilityId.MOVE, AbilityId.MOVE_MOVE,
@@ -18,6 +24,7 @@ class PlanZoneDefenseSafe(PlanZoneDefense):
     def __init__(self):
         super().__init__()
         self._emergency_defender_tags = set()
+        self._wait_since = {}
 
     async def start(self, knowledge):
         await super().start(knowledge)
@@ -30,14 +37,79 @@ class PlanZoneDefenseSafe(PlanZoneDefense):
 
     async def execute(self):
         command_boundary = len(getattr(self.ai, "actions", ()))
+        self._ahead_this_tick = set()
         offered, held = self._offer_emergency_defenders()
         try:
             return await self._execute_zone_defense()
         finally:
             self._settle_emergency_defenders(offered, held, command_boundary)
+            self._wait_since = {tag: start for tag, start in self._wait_since.items()
+                                if tag in self._ahead_this_tick}
+
+    def _dispatch_defenders(self, zone, zone_tags, defense_target):
+        if self.combat.tags and zone.is_ours:
+            group = self.ai.units.tags_in(set(self.combat.tags))
+            infantry = group.of_type(_INFANTRY)
+            if infantry:
+                self._escort_infantry(zone, zone_tags, defense_target, infantry, group.of_type(_TANKS))
+        super()._dispatch_defenders(zone, zone_tags, defense_target)
+
+    def _escort_infantry(self, zone, zone_tags, target, infantry, tanks):
+        """Include nearby home support even when distance-first recruitment filled up on infantry."""
+        from sc2bench_env.backends.sharpy.combat_styles import MARCH_STRAGGLER_GAP, visible_combat_enemies
+
+        pressure = sum(self.unit_values.power(enemy)
+                       for enemy in self.combat_enemies(zone.assaulting_enemies)
+                       if not enemy.is_flying and enemy.is_visible and not enemy.is_memory
+                       and not enemy.is_snapshot and not enemy.is_hallucination
+                       and self.unit_values.can_shoot_ground(enemy))
+        # Already assigned tanks, including those still transforming, count on every tick.
+        tank_power = self.unit_values.power_by_type(UnitTypeId.SIEGETANK)
+        home = getattr(self.ai, "bench_group0_tags", set()) - set(getattr(self.ai, "bench_combat_tags", ()))
+        available = self.roles.units(UnitTask.Idle).of_type(_TANKS).tags_in(home)
+        for tank in available.sorted_by_distance_to(target):
+            if len(tanks) * tank_power >= pressure:
+                break
+            if infantry.closest_distance_to(tank) > MARCH_STRAGGLER_GAP:
+                continue
+            if any(not e.is_flying for e in visible_combat_enemies(self.ai, tank, unit_values=self.unit_values)):
+                continue
+            self.roles.set_task(UnitTask.Defending, tank)
+            self.combat.add_unit(tank)
+            zone_tags.append(tank.tag)
+            tanks.append(tank)
+
+        if tanks:
+            # The closest enemy may switch every frame or disappear into fog.
+            # Measure progress toward the same base throughout the approach.
+            self._pace_infantry(infantry, tanks, zone.center_location)
+
+    def _pace_infantry(self, infantry, tanks, target):
+        from sc2bench_env.backends.sharpy.combat_styles import march_formation, visible_combat_enemies
+
+        # Use the attack march spacing, but never send a defender back from a fight.
+        ahead, _, rear = march_formation([*infantry, *tanks], target)
+        if not ahead or not any(u.type_id in _TANKS for u in rear):
+            return
+        waiting = set()
+        for unit in ahead:
+            if unit.type_id not in _INFANTRY or unit.tag in self.ai.unit_tags_received_action:
+                continue
+            if visible_combat_enemies(self.ai, unit, unit_values=self.unit_values):
+                continue
+            if any(order.ability.id not in _MOVEMENT_ORDERS for order in unit.orders):
+                continue
+            self._ahead_this_tick.add(unit.tag)
+            start = self._wait_since.setdefault(unit.tag, self.ai.time)
+            if self.ai.time - start >= _MAX_ESCORT_WAIT:
+                continue
+            if unit.orders and unit.orders[0].ability.id not in {AbilityId.STOP, AbilityId.STOP_STOP}:
+                unit.stop()
+            waiting.add(unit.tag)
+        self.roles.refresh_tags(waiting)
+        self.combat.tags[:] = [tag for tag in self.combat.tags if tag not in waiting]
 
     def _offer_emergency_defenders(self):
-        from sharpy.managers.core.roles import UnitTask
         from sc2bench_env.backends.sharpy.gather import _kept_order
         from sc2bench_env.backends.sharpy.micro import _form_change_pending
 
@@ -95,8 +167,6 @@ class PlanZoneDefenseSafe(PlanZoneDefense):
         return offered, held
 
     def _settle_emergency_defenders(self, offered, held, command_boundary=0):
-        from sharpy.managers.core.roles import UnitTask
-
         home = getattr(self.ai, "bench_group0_tags", None)
         if home is None:
             home = self.ai.bench_group0_tags = set()
@@ -152,8 +222,6 @@ class PlanZoneDefenseSafe(PlanZoneDefense):
                 self.roles.set_task(UnitTask.Reserved, unit)
 
     async def _execute_zone_defense(self):
-        from sc2.ids.unit_typeid import UnitTypeId
-        from sharpy.managers.core.roles import UnitTask
         from sc2bench_env.backends.sharpy.combat_styles import visible_combat_enemies
 
         pending = {cast['caster']: cast for task in getattr(self.ai, '_macro_tasks', ())
