@@ -40,6 +40,26 @@ def is_currently_visible_enemy(unit: Any) -> bool:
     )
 
 
+def is_brief_enemy_contact(unit: Any) -> bool:
+    """A live unit reported by the player's SC2 client on a fogged tile.
+
+    python-sc2 also calls these snapshots based on the terrain visibility
+    grid. Never treat a protocol Snapshot, a blip or old Sharpy memory as
+    a contact, and never grant current vision or targeting from this signal.
+    """
+    raw = getattr(unit, "_proto", None)
+    return (
+        raw is not None
+        and raw.alliance == 4  # Enemy
+        and raw.display_type == 1  # Visible, not Snapshot/Hidden/Placeholder
+        and raw.cloak in (2, 3)  # CloakedDetected or NotCloaked
+        and not raw.is_blip and not raw.is_hallucination
+        and raw.health > 0 and raw.tag > 0
+        and not unit.is_memory and unit.is_snapshot
+        and not unit.is_structure
+    )
+
+
 def summarize_entities(
     entities: Iterable[Any],
     adapter: Any,
@@ -94,9 +114,15 @@ class ZoneEnemyTracker:
     """
 
     _records: Dict[int, _EnemySighting] = field(default_factory=dict)
+    _contacts: Dict[int, _EnemySighting] = field(default_factory=dict)
+
+    def begin_interval(self) -> None:
+        """Keep fleeting evidence through every read of the same decision."""
+        self._contacts.clear()
 
     def reset(self) -> None:
         self._records.clear()
+        self.begin_interval()
 
     def structure_sightings(self):
         """Last observed structures, never inferred opponent state."""
@@ -118,15 +144,14 @@ class ZoneEnemyTracker:
 
         for zone_id, entities in visible_by_zone.items():
             for entity in entities or []:
-                if not is_currently_visible_enemy(entity):
+                visible = is_currently_visible_enemy(entity)
+                if not visible and not is_brief_enemy_contact(entity):
                     continue
                 raw_tag = getattr(entity, "tag", None)
                 tag = int(raw_tag) if raw_tag is not None else id(entity)
                 if tag in current_tags:
                     continue
-                current_tags.add(tag)
-                current_by_zone[str(zone_id)].append(entity)
-                self._records[tag] = _EnemySighting(
+                sighting = _EnemySighting(
                     tag=tag,
                     zone_id=str(zone_id),
                     name=normalized_unit_name(entity, adapter),
@@ -134,6 +159,16 @@ class ZoneEnemyTracker:
                     position=getattr(entity, "position", entity),
                     seen_at=timestamp,
                 )
+                if not sighting.is_structure:
+                    self._contacts[tag] = sighting
+                if visible:
+                    current_tags.add(tag)
+                    current_by_zone[str(zone_id)].append(entity)
+                    self._records[tag] = sighting
+                else:
+                    # A new contact supersedes an older location for the same
+                    # unit, but cannot establish a new persistent position.
+                    self._records.pop(tag, None)
 
         is_visible = getattr(ai, "is_visible", None)
         if callable(is_visible):
@@ -172,4 +207,15 @@ class ZoneEnemyTracker:
                 # One scalar keeps the row compact.  The oldest represented
                 # sighting is the conservative freshness signal for the group.
                 values["enemy_information_age_seconds"] = round(max(ages[zone_id]), 1)
+        # Report distinct contacts once, at the most recent zone per tag.
+        # Ordinary visible/last-seen entries already cover most sightings.
+        for tag, record in self._contacts.items():
+            if tag in self._records or record.zone_id not in output:
+                continue
+            contacts = output[record.zone_id].setdefault("recent_enemy_contacts", {})
+            item = contacts.setdefault(record.name, {"count": 0, "last_seen_seconds_ago": None})
+            item["count"] += 1
+            age = round(max(0.0, timestamp - record.seen_at), 1)
+            previous = item["last_seen_seconds_ago"]
+            item["last_seen_seconds_ago"] = age if previous is None else min(previous, age)
         return output

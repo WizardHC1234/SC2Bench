@@ -131,6 +131,40 @@ def test_training_is_not_mistaken_for_a_gateway_transform(monkeypatch):
     assert [command.ability for command in bot.actions] == [A.RALLY_BUILDING]
 
 
+@pytest.mark.parametrize("kind", [U.BARRACKS, U.FACTORY, U.STARPORT])
+def test_stale_native_rally_retries_until_confirmed_without_overriding_production(monkeypatch, kind):
+    from sc2bench_env.backends.sharpy.races.terran import TerranAdapter
+
+    bot, building, act = setup(monkeypatch, kind=kind)
+    act.adapter = TerranAdapter()
+    asyncio.run(act.execute())
+    target = building._proto.rally_targets.add().point
+    target.x, target.y = act.home_point()
+    bot.unit_tags_received_action.clear()
+    act.home_point = lambda: Point2((50.5, 111.5))
+    asyncio.run(act.execute())
+    assert [a.target for a in bot.actions] == [Point2((25, 25)), act.home_point()]
+    bot.unit_tags_received_action.clear()
+    bot.state.game_loop += 1
+    asyncio.run(act.execute())
+    assert len(bot.actions) == 2
+    bot.state.game_loop += gather_module.RALLY_RETRY_LOOPS
+    bot.unit_tags_received_action.add(building.tag)
+    asyncio.run(act.execute())
+    assert len(bot.actions) == 2
+    bot.unit_tags_received_action.clear()
+    asyncio.run(act.execute())
+    assert len(bot.actions) == 3 and bot.actions[-1].target == act.home_point()
+    bot.unit_tags_received_action.clear()
+    bot.state.game_loop += gather_module.RALLY_RETRY_LOOPS
+    target.x, target.y = act.home_point()
+    asyncio.run(act.execute())
+    assert len(bot.actions) == 3
+    building._proto.ClearField("rally_targets")
+    asyncio.run(act.execute())
+    assert len(bot.actions) == 4
+
+
 def test_finished_warpgate_is_not_a_home_rally_producer(monkeypatch):
     bot, _, act = setup(monkeypatch, kind=U.WARPGATE)
     asyncio.run(act.execute())

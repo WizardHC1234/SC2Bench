@@ -75,6 +75,82 @@ def test_current_enemy_filter_rejects_fog_snapshot_hallucination_and_dead():
     assert not is_currently_visible_enemy(entity(1, health=0))
 
 
+def _contact(tag, **raw_fields):
+    unit = entity(tag, "SIEGETANKSIEGED", visible=False, snapshot=True)
+    fields = dict(tag=tag, alliance=4, display_type=1, cloak=3, is_blip=False,
+                  is_hallucination=False, health=175)
+    unit._proto = NS(**{**fields, **raw_fields})
+    return unit
+
+
+def test_brief_contacts_reach_both_observation_and_query_after_scout_loss():
+    from sc2bench_env.adapters.llm.tool_results import _render_zone_state
+    from sc2bench_env.interface.observations import (
+        render_brief_observation_text, render_observation_text,
+    )
+    from sc2bench_env.runtime.observation_builder import relevant_zone_ids
+    from sc2bench_env.runtime.query_tools import query_zone_state
+
+    tracker = ZoneEnemyTracker()
+    ai = NS(is_visible=lambda _: False)
+    def frame(time, enemies):
+        return tracker.observe(ai=ai, adapter=Adapter(), now=time,
+                               visible_by_zone={"zone_11": enemies})["zone_11"]
+
+    for time in (558.5, 559, 560.7):
+        frame(time, [_contact(10001), _contact(10002)])
+    row = dict(zone_id="zone_11", **frame(568.3, []))
+    assert row["visible_enemy_contents"]["units"] == {}
+    assert row["last_seen_enemy_contents"]["units"] == {}
+    assert row["recent_enemy_contacts"] == {
+        "siege_tank": {"count": 2, "last_seen_seconds_ago": 7.6}}
+    obs = {"zone_state": [row]}
+    assert relevant_zone_ids(obs) == ["zone_11"]
+    for text in (render_brief_observation_text(obs), render_observation_text(obs),
+                 _render_zone_state(query_zone_state(obs, ["zone_11"]))):
+        assert "siege_tank 2 (last contact 7.6s ago)" in text
+        assert "current location unknown" in text
+        assert "10001" not in text
+    tracker.begin_interval()
+    assert "recent_enemy_contacts" not in frame(599, [])
+
+
+def test_contact_filter_excludes_fog_memory_hidden_and_non_enemy_units():
+    invalid = [_contact(1, display_type=2), _contact(2, display_type=3),
+               _contact(3, is_hallucination=True), _contact(4, is_blip=True),
+               _contact(5, health=0), _contact(6, alliance=1), _contact(7, cloak=1),
+               _contact(8, cloak=0), _contact(9)]
+    invalid[-1].is_memory = True
+    row = ZoneEnemyTracker().observe(ai=NS(), adapter=Adapter(),
+                                     visible_by_zone={"zone_0": invalid})["zone_0"]
+    assert "recent_enemy_contacts" not in row
+    assert not row["visible_enemy_contents"]["units"]
+
+
+def test_contacts_follow_tag_without_duplicating_visible_or_last_seen_units():
+    tracker = ZoneEnemyTracker()
+    ai = NS(is_visible=lambda _: False)
+    def frame(t, left, right):
+        return tracker.observe(ai=ai, adapter=Adapter(), now=t,
+                               visible_by_zone={"zone_0": left, "zone_1": right})
+    frame(1, [_contact(9)], [])
+    moved = frame(2, [], [_contact(9)])
+    assert "recent_enemy_contacts" not in moved["zone_0"]
+    assert moved["zone_1"]["recent_enemy_contacts"]["siege_tank"]["count"] == 1
+    live = frame(3, [], [entity(9, "SIEGETANKSIEGED")])
+    assert live["zone_1"]["visible_enemy_contents"]["units"] == {"siege_tank": 1}
+    assert "recent_enemy_contacts" not in live["zone_1"]
+    history = frame(4, [], [])
+    assert "recent_enemy_contacts" not in history["zone_1"]
+    assert history["zone_1"]["last_seen_enemy_contents"]["units"] == {"siege_tank": 1}
+    tracker.begin_interval()
+    relocated = frame(5, [_contact(9)], [])
+    assert relocated["zone_0"]["recent_enemy_contacts"]["siege_tank"]["count"] == 1
+    assert not relocated["zone_1"]["last_seen_enemy_contents"]["units"]
+    tracker.reset()
+    assert "recent_enemy_contacts" not in frame(6, [], [])["zone_0"]
+
+
 def test_visible_enemy_moves_to_history_then_reobserved_position_clears():
     visible_positions = set()
     ai = NS(time=10.0, is_visible=lambda point: (point.x, point.y) in visible_positions)

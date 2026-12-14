@@ -27,6 +27,8 @@ MARCH_MAX_AHEAD = 8.0
 MARCH_STRAGGLER_GAP = 22.0
 MARCH_SLOW_SPEED_RATIO = 1.35
 MARCH_SLOW_SHARE_KEEP = 0.25
+MARCH_STALL_SECONDS = 6.0
+MARCH_STALL_RADIUS = 2.5
 # Any soldier this close to a visible enemy is already in the fight.
 MARCH_CONTACT_RADIUS = 12.0
 DEFEND_DEPLOY_RADIUS = 5.0
@@ -220,6 +222,37 @@ def _center(units) -> "Point2":
         sum(float(unit.position.x) for unit in units) / count,
         sum(float(unit.position.y) for unit in units) / count,
     ))
+
+
+def march_pacers(units, target, now, history):
+    """Let a small stalled tail catch up without setting the pace of the march.
+
+    Measure actual displacement so a moving column rounding a corner still
+    counts as progressing. All members continue receiving mission orders.
+    """
+    members = [u for u in units if not getattr(u, "is_structure", False)]
+    if len(members) < 2:
+        history.clear()
+        return members
+    distances = {u.tag: u.distance_to(target) for u in members}
+    middle = _median(list(distances.values()))
+    stalled = set()
+    for tag in history.keys() - distances.keys():
+        del history[tag]
+    for unit in members:
+        tag = unit.tag
+        origin, since = history.get(tag, (unit.position, now))
+        if now < since or unit.position.distance_to(origin) > MARCH_STALL_RADIUS:
+            origin, since = unit.position, now
+        history[tag] = origin, since
+        if now - since >= MARCH_STALL_SECONDS and distances[tag] > middle + MARCH_STALL_RADIUS:
+            stalled.add(tag)
+    if not stalled:
+        return members
+    weight = sum(_march_weight(u) for u in members)
+    if sum(_march_weight(u) for u in members if u.tag in stalled) >= weight * MARCH_SLOW_SHARE_KEEP:
+        return members
+    return [u for u in members if u.tag not in stalled]
 
 
 def march_formation(units, target):

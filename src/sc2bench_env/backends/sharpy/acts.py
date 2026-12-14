@@ -806,6 +806,7 @@ class ActCombatMission(ActBase):
         self._micro_rules = None
         self._micro_started = False
         self._hold_point: Optional[Point2] = None
+        self._march_history = {}
         self._load_started_at: Optional[float] = None
         self._unload_started_at: Optional[float] = None
         self.cloaked_counts: Dict[str, int] = {}
@@ -842,6 +843,7 @@ class ActCombatMission(ActBase):
         """Change intent without rebinding members or erasing cargo ownership."""
         if revision == self._command_revision:
             return
+        self._march_history.clear()
         if retreat_method == "recall" and recall_status == "pending" and not withdrawing:
             self._command_revision = revision
             self.retreat_method = "recall"
@@ -1986,13 +1988,15 @@ class ActCombatMission(ActBase):
 
     def _units_to_keep_with_army(self, units, target):
         """Fast attackers wait just ahead of the slower body instead of stringing out."""
-        from sc2bench_env.backends.sharpy.combat_styles import march_formation
+        from sc2bench_env.backends.sharpy.combat_styles import march_formation, march_pacers
 
         if self.style not in {"attack", "clear"}:
             return [], None
-        ahead, hold, _rear = march_formation(units, target)
-        if not ahead or hold is None or self._army_in_contact(units):
+        if self._army_in_contact(units):
+            self._march_history.clear()
             return [], None
+        pacers = march_pacers(units, target, self.ai.time, self._march_history)
+        ahead, hold, _rear = march_formation(pacers, target)
         return ahead, hold
 
     def _move_mobile(self, unit, point):

@@ -564,6 +564,38 @@ def test_compact_army_is_not_held():
     assert ahead == [] and hold is None
 
 
+def test_small_blocked_tail_cannot_keep_turning_the_attack_around():
+    target = Point2((100, 0))
+    rear = [UnitStub(i, position=(0, i)) for i in range(3)]
+    front = [UnitStub(10+i, position=(11, i*.2)) for i in range(20)]
+    act = mission(own=front + rear)
+    act.update_order("attack", "zone_11", False, 1)
+    assert act._units_to_keep_with_army(act.ai.units, target)[0] == front
+    act.ai.time = 6.1
+    rear[0].position = Point2((.5, .2))
+    assert act._units_to_keep_with_army(act.ai.units, target) == ([], None)
+    # The same order revision is polled on every update. Only a fresh order resets progress.
+    act.update_order("attack", "zone_11", False, 1)
+    assert act._units_to_keep_with_army(act.ai.units, target) == ([], None)
+    act.update_order("attack", "zone_12", False, 2)
+    assert act._units_to_keep_with_army(act.ai.units, target)[0] == front
+    act.ai.time = 13
+    for u in rear:
+        u.position = u.position.offset((0, 5))
+    assert act._units_to_keep_with_army(act.ai.units, target)[0] == front
+
+
+def test_stalled_but_substantial_rear_still_sets_the_pace():
+    target = Point2((100, 0))
+    rear = [UnitStub(i, UnitTypeId.SIEGETANK, position=(0, i)) for i in range(3)]
+    for u in rear:
+        u._type_data = SimpleNamespace(_proto=SimpleNamespace(food_required=3))
+    front = [UnitStub(10+i, position=(11, i*.2)) for i in range(20)]
+    act = mission(own=front + rear)
+    for act.ai.time in (0, 7, 20):
+        assert act._units_to_keep_with_army(act.ai.units, target)[0] == front
+
+
 def test_rear_contact_releases_the_formation():
     target = Point2((100, 0))
     lings = [UnitStub(i, UnitTypeId.ZERGLING, position=(80, 0), movement_speed=6.58) for i in range(10)]

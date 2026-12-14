@@ -358,6 +358,17 @@ def brief_combat_lines(groups):
     return lines
 
 
+def recent_contact_text(contacts):
+    """Distinct sightings during the last advance, not a live force estimate."""
+    if not contacts:
+        return ""
+    items = [
+        f"{name} {item['count']} (last contact {value(item['last_seen_seconds_ago'])}s ago)"
+        for name, item in sorted(contacts.items())
+    ]
+    return "Brief enemy contacts since last decision, current location unknown: " + ", ".join(items)
+
+
 def brief_zone_lines(zones):
     """Bullet Relevant Zones for Brief OBS (plan section 4.6)."""
     if not zones:
@@ -397,6 +408,8 @@ def brief_zone_lines(zones):
             age = row.get("enemy_information_age_seconds")
             age_text = f" (oldest sighting {int(age)}s ago)" if type(age) in (int, float) else ""
             parts.append(f"last seen {last_seen}{age_text}")
+        if row.get("recent_enemy_contacts"):
+            parts.append(recent_contact_text(row["recent_enemy_contacts"]))
         lines.append("; ".join(parts))
     return lines
 
@@ -1054,6 +1067,8 @@ def section(key, data, *, production_priority=None, buildings=None, training=Non
             ("Visible enemy", "visible_enemy_contents", lambda items: "ENEMY visible: " + content(items)),
             ("Enemy history", "last_seen_enemy_contents", lambda items: "ENEMY last seen: " + content(items)),
             ("History age (s)", "enemy_information_age_seconds"),
+            *([("Brief contacts", "recent_enemy_contacts", recent_contact_text)]
+              if any(row.get("recent_enemy_contacts") for row in data) else []),
             ("Enemy weapon in range", "visible_enemy_weapon_in_range", lambda active: (
                 "yes" if active is True else
                 "no" if active is False else "unknown"

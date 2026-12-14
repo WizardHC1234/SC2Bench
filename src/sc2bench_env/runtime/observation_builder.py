@@ -603,6 +603,8 @@ def relevant_zone_ids(
             selected.add(zone_id)
         if row.get("visible_enemy_weapon_in_range"):
             selected.add(zone_id)
+        if row.get("recent_enemy_contacts"):
+            selected.add(zone_id)
         if _positive_counts(row.get("visible_enemy_contents")) or _positive_counts(
             row.get("last_seen_enemy_contents")
         ):

@@ -4,7 +4,9 @@ from __future__ import annotations
 
 from typing import Any, Mapping, Sequence
 
-from sc2bench_env.interface.observation_text import army_order_text, clear_search_lines, combat_phase_text, blocker_text
+from sc2bench_env.interface.observation_text import (
+    army_order_text, clear_search_lines, combat_phase_text, blocker_text, recent_contact_text,
+)
 
 def _display_value(value: Any) -> str:
     if value is None:
@@ -321,6 +323,8 @@ def _render_zone_state(result: Mapping[str, Any]) -> str:
                 f"buildings={_display_counts(last_seen.get('buildings'))}; "
                 f"age={_display_value(zone.get('enemy_information_age_seconds'))}"
             )
+            if zone.get("recent_enemy_contacts"):
+                lines.append("  " + recent_contact_text(zone["recent_enemy_contacts"]))
             lines.extend(_terrain_ramp_lines(zone.get("ramps"), vision=True, indent="  "))
             resource = resources_by_zone.get(zone_id)
             if isinstance(resource, Mapping):

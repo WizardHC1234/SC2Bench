@@ -8,6 +8,7 @@ from sc2bench_env.backends.base import BackendSnapshot
 from sc2bench_env.backends.sharpy.races.base import RaceAdapter
 from sc2bench_env.backends.sharpy.structures import StructureRegistry
 from sc2bench_env.backends.sharpy.zone_contents import (
+    is_brief_enemy_contact,
     is_currently_visible_enemy,
     summarize_entities,
 )
@@ -457,13 +458,14 @@ def read_snapshot(
         all_enemy_entities = list(getattr(ai, "enemy_units", None) or []) + list(
             getattr(ai, "enemy_structures", None) or []
         )
-    current_enemy_entities = [
-        entity for entity in all_enemy_entities if is_currently_visible_enemy(entity)
+    observed_enemy_entities = [
+        entity for entity in all_enemy_entities
+        if is_currently_visible_enemy(entity) or is_brief_enemy_contact(entity)
     ]
     enemy_by_zone = _assign_entities_to_zones(
         observed_zones,
         zones,
-        current_enemy_entities,
+        observed_enemy_entities,
         membership_attribute="known_enemy_units",
     )
     enemy_views = registry.enemies.observe(

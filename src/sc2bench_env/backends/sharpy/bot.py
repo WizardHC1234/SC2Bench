@@ -723,6 +723,7 @@ class BenchBot(KnowledgeBot):
         point = getattr(gather, "_last_point", None)
         self._saved_home_gather = {
             "rallied_tags": set(getattr(gather, "_rallied_tags", ()) or ()),
+            "rally_retry_after": dict(getattr(gather, "_rally_retry_after", {})),
             "point": None if point is None else (float(point.x), float(point.y)),
         }
 
@@ -732,6 +733,7 @@ class BenchBot(KnowledgeBot):
         if gather is None or not isinstance(saved, dict):
             return
         gather._rallied_tags = set(saved.get("rallied_tags") or ())
+        gather._rally_retry_after = dict(saved.get("rally_retry_after") or {})
         point = saved.get("point")
         if point is None:
             gather._last_point = None

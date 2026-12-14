@@ -15,6 +15,7 @@ from sc2bench_env.backends.sharpy.holding import high_ground_side, stable_ramp_s
 
 HOME_GATHER_RADIUS = 6.5
 HOME_DEFEND_RADIUS = 20.0
+RALLY_RETRY_LOOPS = 22  # Allow about one game second for the native order to appear.
 MOBILE_FORM_ABILITIES = {
     UnitTypeId.SIEGETANKSIEGED: AbilityId.UNSIEGE_UNSIEGE,
     UnitTypeId.WIDOWMINEBURROWED: AbilityId.BURROWUP_WIDOWMINE,
@@ -114,11 +115,23 @@ def _producer_rally_ready(building, ai):
     )
 
 
+def _observed_rally_matches(building, point):
+    """None means this backend does not expose native rally targets."""
+    targets = getattr(getattr(building, "_proto", None), "rally_targets", None)
+    if targets is None:
+        return None
+    if len(targets) != 1 or targets[0].tag:
+        return False
+    target = targets[0].point
+    return (target.x - point.x)**2 + (target.y - point.y)**2 <= 1
+
+
 class PlanHomeGather(ActBase):
     def __init__(self, adapter):
         super().__init__()
         self.adapter = adapter
         self._rallied_tags = set()
+        self._rally_retry_after = {}
         self._last_point = None
         self._micro_started = False
 
@@ -162,7 +175,7 @@ class PlanHomeGather(ActBase):
             point = (getattr(natural, "gather_point", None)
                      or getattr(natural, "center_location", None)
                      or getattr(townhall, "position", None))
-            station = stable_ramp_station(self.ai, natural, point)
+            station = stable_ramp_station(self.ai, natural, point, natural_front=True)
             if station is not None:
                 return station
             pathable = getattr(self.ai, "in_pathing_grid", None)
@@ -215,15 +228,28 @@ class PlanHomeGather(ActBase):
                 tags.add(unit.tag)
         if self._last_point is None or self._last_point.distance_to(point) > 1:
             self._rallied_tags.clear()
+            self._rally_retry_after.clear()
             self._last_point = point
         production_types = self.adapter.home_production_types()
         producers = [b for b in self.ai.structures
                      if b.type_id in production_types and b.is_ready and not b.is_flying]
         self._rallied_tags.intersection_update(b.tag for b in producers)
+        loop = getattr(getattr(self.ai, "state", None), "game_loop", 0)
+        self._rally_retry_after = {tag: until for tag, until in self._rally_retry_after.items()
+                                   if tag in self._rallied_tags and loop < until}
         for building in producers:
-            if building.tag not in self._rallied_tags and _producer_rally_ready(building, self.ai):
+            matches = _observed_rally_matches(building, point)
+            if matches:
+                self._rallied_tags.add(building.tag)
+                self._rally_retry_after.pop(building.tag, None)
+                continue
+            if building.tag in self._rallied_tags and (
+                    matches is None or building.tag in self._rally_retry_after):
+                continue
+            if _producer_rally_ready(building, self.ai):
                 if building(AbilityId.RALLY_BUILDING, point) is not False:
                     self._rallied_tags.add(building.tag)
+                    self._rally_retry_after[building.tag] = loop + RALLY_RETRY_LOOPS
         used = set(getattr(self.ai, "unit_tags_received_action", ()) or ())
         for unit in self.ai.units:
             if unit.tag in tags or unit.tag in used or _kept_order(unit):

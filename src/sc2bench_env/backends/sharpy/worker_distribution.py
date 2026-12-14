@@ -6,6 +6,7 @@ from math import ceil
 
 from sc2.constants import ALL_GAS
 from sc2.ids.unit_typeid import UnitTypeId
+from sharpy.managers.core.unit_value import UnitValue
 from sharpy.plans.tactics.distribute_workers import DistributeWorkers
 
 
@@ -66,8 +67,23 @@ class DynamicDistributeWorkers(DistributeWorkers):
 
     def _safe_zone(self, unit):
         zone = self.zone_manager.zone_for_unit(unit)
-        return bool(zone and zone.is_ours and not zone.is_under_attack
-                    and not zone.needs_evacuation)
+        if not zone or not zone.is_ours or zone.needs_evacuation or getattr(zone, "is_enemys", False):
+            return False
+        if not zone.is_under_attack:
+            return True
+        # Sharpy also reports "under attack" on an empty, unguarded expansion
+        # with power_balance < 1. A lone scouting worker must not block mining.
+        nearby = getattr(zone, "assaulting_enemies", None)
+        local = getattr(zone, "known_enemy_units", None)
+        if nearby is None or local is None:
+            return False
+        enemies = {enemy.tag: enemy for enemy in (*nearby, *local)}
+        if not enemies:
+            return True
+        if len(enemies) > 1:
+            return False
+        scout = next(iter(enemies.values()))
+        return scout.type_id in UnitValue.worker_types and not getattr(scout, "is_attacking", False)
 
     def _gas_usable(self, unit):
         return unit.is_ready and unit.has_vespene and self._safe_zone(unit)

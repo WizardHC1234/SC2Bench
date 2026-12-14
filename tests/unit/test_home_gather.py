@@ -285,6 +285,49 @@ def test_completed_natural_becomes_home_point_with_main_fallback():
     assert act.home_point() == Point2((108, 100))
 
 
+@pytest.mark.parametrize("direction", [-1, 1])
+def test_natural_uses_route_exit_even_when_nearer_side_ramp_exists(direction):
+    from sharpy.general.path import Path
+    from sc2bench_env.backends.sharpy.holding import stable_ramp_station
+
+    act = gather()
+    center = Point2((100, 88))
+    enemy = Point2((100 + 50*direction, 140))
+    def ramp(x):
+        return SimpleNamespace(top_center=Point2((x, 100)), bottom_center=Point2((x, 106)),
+                               points={(x, y) for y in range(100, 107)})
+    side, front = ramp(100), ramp(100 + 23*direction)
+    act.ai.game_info.map_ramps = [side, front]
+    act.ai.enemy_start_locations = [enemy]
+    act.ai.get_terrain_height = lambda p: 20 if p.y <= 100 else 4
+    natural = SimpleNamespace(
+        center_location=center, ramp=side, our_townhall=SimpleNamespace(is_ready=True),
+        paths={2: Path(([(100, 88), (100, 102), (100, 116)], 28)),
+               7: Path(([(100, 88), (front.top_center.x, 102), tuple(enemy)], 80))})
+    act.zone_manager.own_natural = natural
+    ordinary = stable_ramp_station(act.ai, natural, center)
+    point = act.home_point()
+    assert 4 <= point.distance_to(front.top_center) <= 6
+    assert point.y < 100 and abs(point.x - front.top_center.x) >= 2
+    assert ordinary.distance_to(side.top_center) < 8
+    assert stable_ramp_station(act.ai, natural, center) == ordinary
+    act.ai.structures = [SimpleNamespace(position=point, radius=1)]
+    assert act.home_point().distance_to(point) >= 3
+
+
+def test_natural_without_route_keeps_the_ordinary_station():
+    from sc2bench_env.backends.sharpy.holding import stable_ramp_station
+
+    act = gather()
+    act.ai.enemy_start_locations = [Point2((120, 160))]
+    natural = SimpleNamespace(center_location=Point2((100, 100)),
+                              our_townhall=SimpleNamespace(is_ready=True), paths={},
+                              ramp=SimpleNamespace(top_center=Point2((100, 110)),
+                                                   bottom_center=Point2((100, 116))))
+    act.zone_manager.own_natural = natural
+    assert act.home_point() == stable_ramp_station(act.ai, natural, natural.center_location)
+
+
 def test_terran_tactics_really_registers_home_gather():
     tactics = TerranAdapter().create_tactics()
     assert any(isinstance(act, PlanHomeGather) for act in tactics.orders)

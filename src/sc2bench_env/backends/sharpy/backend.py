@@ -597,6 +597,7 @@ class SharpyBackend(Backend):
                     self._bridge.notify.set()
                 return
             now = self._bridge.snapshot.game_time_seconds
+            self._bridge.zone_registry.enemies.begin_interval()
             self._bridge.active_trigger = trigger
             self._bridge.wait_started_at = now
             self._bridge.target_time = now + float(trigger.interval_seconds)
@@ -610,6 +611,7 @@ class SharpyBackend(Backend):
             if self._bridge.snapshot.terminated or self._bridge.stopped.is_set():
                 return True
             now = self._bridge.snapshot.game_time_seconds
+            self._bridge.zone_registry.enemies.begin_interval()
             self._bridge.active_trigger = trigger
             self._bridge.wait_started_at = now
             self._bridge.target_time = now + float(trigger.interval_seconds)

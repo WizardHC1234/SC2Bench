@@ -2,6 +2,8 @@ from types import SimpleNamespace as NS
 
 from sc2.ids.unit_typeid import UnitTypeId as U
 from sharpy.plans.tactics.distribute_workers import WorkStatus
+from sharpy.general.zone import Zone
+from sharpy.managers.core.unit_value import UnitValue
 
 from sc2bench_env.backends.sharpy.worker_distribution import GasTarget, DynamicDistributeWorkers
 
@@ -79,3 +81,33 @@ def test_unsafe_gas_is_never_a_destination():
     allocator.zone_manager.zone_for_unit = lambda unit: NS(
         is_ours=True, is_under_attack=unit is gas, needs_evacuation=False)
     assert allocator.get_new_work(NS(type_id=U.SCV)) is hall
+
+
+def test_unguarded_expansion_receives_surplus_workers_even_with_one_scout():
+    allocator, hall, gas = setup_work()
+    values = UnitValue()
+    zone = object.__new__(Zone)
+    zone.our_townhall = hall
+    zone._is_enemys = zone.needs_evacuation = False
+    zone.assaulting_enemies = zone.known_enemy_units = []
+    zone.known_enemy_power = zone.assaulting_enemy_power = NS(power=0)
+    allocator.zone_manager.zone_for_unit = lambda unit: zone
+    allocator.work_queue = [WorkStatus(hall, 16)]
+    source = WorkStatus(NS(type_id=U.ORBITALCOMMAND, tag=3, has_vespene=False), -8)
+    for n in (0, 1):
+        zone.our_power = NS(power=values.power_by_type(U.COMMANDCENTER) + n*values.power_by_type(U.SCV))
+        assert zone.is_under_attack
+        assert allocator.get_new_work(NS(type_id=U.SCV), source) is hall
+    zone.assaulting_enemies = zone.known_enemy_units = [NS(tag=12, type_id=U.SCV)]
+    assert allocator.get_new_work(NS(type_id=U.SCV), source) is hall
+    assert allocator._gas_usable(gas)
+    zone.assaulting_enemies[0].is_attacking = True
+    assert allocator.get_new_work(NS(type_id=U.SCV), source) is None
+    zone.assaulting_enemies[0].is_attacking = False
+    zone.assaulting_enemies = [NS(tag=13, type_id=U.MARINE)]
+    assert allocator.get_new_work(NS(type_id=U.SCV), source) is None
+    assert not allocator._gas_usable(gas)
+    zone.assaulting_enemies = zone.known_enemy_units = []
+    zone.needs_evacuation = True
+    assert allocator.get_new_work(NS(type_id=U.SCV), source) is None
+    assert not allocator._gas_usable(gas)
