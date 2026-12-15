@@ -7,7 +7,7 @@ import pytest
 
 pytestmark = pytest.mark.usefixtures("windows_5016_snapshot")
 
-from sc2bench_env.catalog.knowledge import record_fields, require_snapshot_match
+from sc2bench_env.catalog.knowledge import game_data, list_manifests, record_fields, require_snapshot_match
 from sc2bench_env.catalog.registry import get_catalog, get_target
 from sc2bench_env.adapters.llm.tool_results import render_tool_result
 from sc2bench_env.runtime.query_tools import (
@@ -79,6 +79,53 @@ def test_text_results_expose_supply_and_keep_research_fields_semantic():
     assert "Effect:" in research_text
     assert "Health:" not in research_text
     assert "Can attack:" not in research_text
+
+
+@pytest.mark.parametrize("manifest", list_manifests(), ids=lambda m: m["game_version"])
+def test_attack_targets_across_client_versions(manifest):
+    snapshot = require_snapshot_match(**{
+        key: manifest[key] for key in ("game_version", "data_version", "base_build")
+    })
+    expected = {
+        "terran": {
+            "battlecruiser": "ground_and_air", "widow_mine": "varies_by_form",
+            "siege_tank": "ground", "viking": "varies_by_form", "medivac": "none",
+        },
+        "protoss": {
+            "carrier": "ground_and_air", "oracle": "ground", "disruptor": "ground",
+            "sentry": "ground_and_air", "void_ray": "ground_and_air", "observer": "none",
+        },
+        "zerg": {
+            "baneling": "varies_by_form", "swarm_host": "ground", "overlord": "none",
+        },
+    }
+    with game_data(snapshot):
+        for race, targets in expected.items():
+            rows = query_unit_data(list(targets), race=race)["results"]
+            assert {row["name"]: row["can_attack"] for row in rows} == targets
+            for row in rows:
+                for form in row["forms"]:
+                    if form["can_attack"] != "none":
+                        assert "none" not in form["weapons"]
+        mine, tank, cruiser = query_unit_data(
+            ["widow_mine", "siege_tank", "battlecruiser"], race="terran"
+        )["results"]
+        assert {f["proto_name"]: f["can_attack"] for f in mine["forms"]} == {
+            "WidowMine": "none", "WidowMineBurrowed": "ground_and_air",
+        }
+        assert all(f["can_attack"] == "ground" for f in tank["forms"])
+        assert all("damage" in f["weapons"][0] for f in tank["forms"])
+        cruiser_text = render_tool_result("query_unit_data", {"results": [cruiser]})
+        assert "Can attack: ground_and_air" in cruiser_text
+        assert "Weapon: none" not in cruiser_text
+        assert "Damage stats unavailable" in cruiser_text
+        text = render_tool_result("query_unit_data", query_unit_data(["oracle", "carrier"], race="protoss"))
+        assert "Pulsar Beam" in text and "Interceptors" in text
+        for name in ("sentry", "void_ray"):
+            row = query_unit_data([name], race="protoss")["results"][0]
+            form = row["forms"][0]
+            raw = snapshot["by_id"][form["unit_id"]]
+            assert bool(form["weapons"]) == bool(raw["weapons"])
 
 
 @pytest.mark.parametrize("race,target", [

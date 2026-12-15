@@ -1025,15 +1025,12 @@ class ActCombatMission(ActBase):
         """Own bases use their plateau; other zones leave the townhall site free."""
         if self._zone_has_own_base(zone) or self._base_is_being_built_here(zone, center):
             from sc2bench_env.backends.sharpy.holding import stable_ramp_station
-            station = stable_ramp_station(self.ai, zone, center, natural_front=self._is_natural(zone))
+            station = stable_ramp_station(self.ai, zone, center)
             if station is not None:
                 return station
             return self._gather_point(zone, center)
         from sc2bench_env.backends.sharpy.holding import expansion_station
         return expansion_station(self.ai, center)
-
-    def _is_natural(self, zone):
-        return zone is not None and zone is getattr(getattr(self, "zone_manager", None), "own_natural", None)
 
     def _defend_target(self, zone_center: Point2, zone) -> Point2:
         # Defense holds a stable safe point. Enemy movement must never rewrite
@@ -1044,7 +1041,7 @@ class ActCombatMission(ActBase):
     def _configure_micro_boundary(self, zone) -> None:
         if self._micro_rules is None:
             return
-        from sc2bench_env.backends.sharpy.combat_styles import DEFEND_DEPLOY_RADIUS, defend_leash_radius
+        from sc2bench_env.backends.sharpy.combat_styles import defend_leash_radius
         self._micro_rules.boundary = None
         self._micro_rules.return_point = None
         self._micro_rules.hold_position = False
@@ -1067,16 +1064,6 @@ class ActCombatMission(ActBase):
                 self._micro_rules.station_before_deploy = True
                 self._micro_rules.compact_station = True
                 from sc2bench_env.backends.sharpy.holding import ramp_slots, high_ground_side
-                if self._is_natural(zone):
-                    # The forward exit can lie beyond the base-centered leash.
-                    # Admit the compact station without widening every flank.
-                    self._micro_rules.return_point = station
-                    self._micro_rules.boundary = lambda position: (
-                        (position.distance_to(center) <= leash
-                         or position.distance_to(station) <= DEFEND_DEPLOY_RADIUS)
-                        and high_ground_side(self.ai, zone, center, position)
-                    )
-                    return
                 slots = [p for p in ramp_slots(self.ai,zone,center) if p.distance_to(center)<=leash]
                 if slots:
                     self._micro_rules.boundary = lambda position: position.distance_to(center)<=leash and high_ground_side(self.ai,zone,center,position)

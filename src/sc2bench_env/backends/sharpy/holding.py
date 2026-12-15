@@ -169,41 +169,11 @@ def base_ramp(ai, zone, fallback):
     return ramps[0] if ramps else None
 
 
-def _natural_front_ramp(ai, zone, center):
-    """First downhill exit on Sharpy's terrain route to the opposing spawn."""
-    starts = getattr(ai, "enemy_start_locations", ()) or ()
-    if len(starts) != 1:
-        return None
-    # Zone indices can change. Match the endpoint of the precomputed route.
-    routes = getattr(zone, "paths", {})
-    route = next((p.path for p in routes.values() if p.path
-                  and p.get_index(-1).distance_to(starts[0]) <= 4), None)
-    if not route:
-        return None
-    ramps = getattr(getattr(ai, "game_info", None), "map_ramps", ()) or ()
-    tiles = {tile: ramp for ramp in ramps for tile in getattr(ramp, "points", ())}
-    for tile in route:
-        ramp = tiles.get(tile)
-        if ramp is None:
-            continue
-        top, bottom = ramp.top_center, ramp.bottom_center
-        # Do not cross another ramp or borrow an exit from a nearby plateau.
-        if (top.distance_to(center) <= 38 and top.distance_to(bottom) > .1
-                and ai.get_terrain_height(bottom) < ai.get_terrain_height(center)
-                and any(p.distance_to(top) <= 4 for p in holding_region(ai, zone, center))):
-            return ramp
-        break
-    return None
-
-
 def ramp_slots(ai, zone, fallback):
     """Candidate centers for ONE army, preferably between the base's exits."""
     ramps=base_ramps(ai,zone,fallback)
     if not ramps:return []
-    return _station_slots(ai, holding_region(ai, zone, fallback), ramps)
-
-
-def _station_slots(ai, region, ramps, *, natural_center=None):
+    region=holding_region(ai,zone,fallback)
     if len(ramps)>1:
         desired=Point2((sum(r.top_center.x for r in ramps)/len(ramps),
                         sum(r.top_center.y for r in ramps)/len(ramps)))
@@ -214,10 +184,7 @@ def _station_slots(ai, region, ramps, *, natural_center=None):
     candidates=[]
     for point in region:
         if point.distance_to(desired)>12:continue
-        if natural_center is not None:
-            if not 4 <= point.distance_to(ramps[0].top_center) <= 6:
-                continue
-        elif any(point.distance_to(r.top_center)<3 for r in ramps):continue
+        if any(point.distance_to(r.top_center)<3 for r in ramps):continue
         if callable(pathable) and not all(pathable(point.offset(offset)) for offset in ((0,0),(.75,0),(-.75,0),(0,.75),(0,-.75))):continue
         if any(point.distance_to(b.position)<float(getattr(b,"radius",1.5))+2 for b in structures):continue
         if len(ramps)==1:
@@ -232,14 +199,7 @@ def _station_slots(ai, region, ramps, *, natural_center=None):
             p=point.offset(offset)
             if callable(pathable) and not pathable(p):blocked+=1
             if any(p.distance_to(b.position)<float(getattr(b,"radius",1.5))+1 for b in structures):blocked+=1
-        if natural_center is not None and len(ramps) == 1:
-            # Prefer a view down the ramp. On wider or longer ramps, distance
-            # to the upper lip alone can put the approach out of sight.
-            score = point.distance_to(bottom) + .05 * point.distance_to(natural_center)
-        else:
-            score = point.distance_to(desired)
-        score += blocked * 2
-        candidates.append((score,point))
+        candidates.append((point.distance_to(desired)+blocked*2,point))
     return [p for _,p in sorted(candidates,key=lambda item:(item[0],item[1].x,item[1].y))]
 
 
@@ -250,25 +210,19 @@ def high_ground_side(ai, zone, fallback, point):
     return not callable(height) or height(point)>=height(center)
 
 
-def stable_ramp_station(ai, zone, fallback, *, natural_front=False):
+def stable_ramp_station(ai, zone, fallback):
     """Keep the chosen area when troops temporarily occupy pathing tiles."""
     center=getattr(zone,"center_location",None) or fallback
     cache=getattr(ai,"bench_station_points",None)
     if cache is None:
         cache=ai.bench_station_points={}
-    key=("front", *center) if natural_front else tuple(center)
+    key=tuple(center)
     point=cache.get(key)
     if point is not None and not any(
             point.distance_to(building.position)<float(getattr(building,"radius",1.5))+1
             for building in getattr(ai,"structures",()) or ()):
         return point
-    slots = []
-    if natural_front:
-        ramp = _natural_front_ramp(ai, zone, center)
-        if ramp is not None:
-            slots = _station_slots(ai, holding_region(ai, zone, center), [ramp], natural_center=center)
-    if not slots:
-        slots=ramp_slots(ai,zone,fallback)
+    slots=ramp_slots(ai,zone,fallback)
     if not slots:
         cache.pop(key,None)
         return None

@@ -175,7 +175,7 @@ class PlanHomeGather(ActBase):
             point = (getattr(natural, "gather_point", None)
                      or getattr(natural, "center_location", None)
                      or getattr(townhall, "position", None))
-            station = stable_ramp_station(self.ai, natural, point, natural_front=True)
+            station = stable_ramp_station(self.ai, natural, point)
             if station is not None:
                 return station
             pathable = getattr(self.ai, "in_pathing_grid", None)

@@ -1,7 +1,7 @@
 """Load one client snapshot and answer static knowledge questions.
 
-Numbers come from the snapshot. The overlay only adds names, roles and
-platform behavior. A client that does not match a stored snapshot is refused.
+Numbers come from the snapshot. The overlay supplies labels, platform behavior
+and attack targets for forms whose client data lacks standard attack stats.
 """
 from __future__ import annotations
 
@@ -507,17 +507,27 @@ def _can_attack(weapons: Sequence[Mapping[str, Any]]) -> str:
 
 def _form_text(row: Mapping[str, Any]) -> Dict[str, Any]:
     weapons = list(row.get("weapons") or [])
-    return {
+    # Resolve the exact form first: a moving Widow Mine cannot fire.
+    form = {
         "proto_name": row.get("name"),
         "unit_id": row.get("unit_id"),
         "movement_layer": _movement(str(row.get("name") or ""), bool(row.get("is_structure"))),
         "can_attack": _can_attack(weapons),
-        "weapons": [_weapon_text(item) for item in weapons] or ["none"],
+        "weapons": [_weapon_text(item) for item in weapons],
         "armor": row.get("armor") if row.get("armor") is not None else "unknown",
         "movement_speed": row.get("movement_speed") if row.get("movement_speed") is not None else "unknown",
         "sight_range": row.get("sight_range") if row.get("sight_range") is not None else "unknown",
         "attributes": list(row.get("attributes") or []),
     }
+    if not weapons:
+        fallback = _platform().get("attack_target_fallbacks", {}).get(row.get("name"))
+        if fallback:
+            form["can_attack"] = fallback["can_attack"]
+            if fallback.get("attack_note"):
+                form["attack_note"] = fallback["attack_note"]
+        else:
+            form["weapons"] = ["none"]
+    return form
 
 
 def _vital(value: Any) -> Any:
@@ -553,7 +563,7 @@ def attach(payload: Dict[str, Any], race: str, name: str) -> Dict[str, Any]:
     payload["movement_speed"] = "not_applicable" if row.get("is_structure") else row.get("movement_speed")
     payload["attributes"] = list(row.get("attributes") or [])
     payload["forms"] = [_form_text(item) for item in forms]
-    attacks = {_can_attack(list(item.get("weapons") or [])) for item in forms}
+    attacks = {form["can_attack"] for form in payload["forms"]}
     payload["can_attack"] = next(iter(attacks)) if len(attacks) == 1 else "varies_by_form"
     if behavior and len(payload["forms"]) > 1:
         payload["form_note"] = behavior

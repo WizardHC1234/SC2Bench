@@ -201,6 +201,10 @@ def _render_catalog_results(result: Mapping[str, Any], *, kind: str) -> str:
                     f"movement {_display_value(form.get('movement_layer'))}, "
                     f"can_attack {_display_value(form.get('can_attack'))}"
                 )
+                if form.get("attack_note"):
+                    lines.append(f"    {form['attack_note']}")
+                if not form.get("weapons") and form.get("can_attack") not in (None, "none", "unknown"):
+                    lines.append("    Damage stats unavailable in this game version's unit data.")
                 for weapon in form.get("weapons") or []:
                     if isinstance(weapon, Mapping):
                         lines.append(f"    Weapon: {_render_weapon(weapon)}")

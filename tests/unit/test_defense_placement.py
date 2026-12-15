@@ -1,6 +1,39 @@
 """Defensive building spots stay off the ramp and off the production grid."""
 
-from sc2bench_env.backends.sharpy.defense_placement import choose_defense_position
+from types import SimpleNamespace
+
+from sc2.position import Point2
+from sharpy.managers.core.grids import BuildArea
+
+from sc2bench_env.backends.sharpy.defense_placement import _natural_bunker, choose_defense_position
+
+
+def test_bunker_uses_natural_downhill_flank_before_expansion():
+    center = Point2((20.5, 20.5))
+    zone = SimpleNamespace(center_location=center, ramp=None, our_townhall=None)
+    top = Point2((20.5, 36.5))
+    ramp = SimpleNamespace(top_center=top, bottom_center=top.offset((0, 5)))
+    main = SimpleNamespace(top_center=center.offset((0, -8)), bottom_center=center.offset((0, -5)))
+    flank, lane = top.offset((4, -2)), top.offset((0, -2))
+    low, uphill = top.offset((-4, 2)), main.top_center.offset((4, 2))
+    ai = SimpleNamespace(
+        game_info=SimpleNamespace(map_ramps=[main, ramp]), structures=[],
+        get_terrain_height=lambda p: 5 if p == ramp.bottom_center else 20,
+        bench_holding_exits={tuple(center): [main, ramp]},
+        bench_holding_regions={tuple(center): [uphill, low, lane, flank]},
+    )
+    assert _natural_bunker(ai, zone, [uphill, low, lane, flank]) == flank
+    assert _natural_bunker(ai, zone, [uphill, low, lane]) is None
+    grid = SimpleNamespace(query_area=lambda p, size, check: check(SimpleNamespace(Area=BuildArea.Empty)))
+    assert _natural_bunker(ai, zone, [], grid) == flank
+    assert _natural_bunker(ai, zone, [], grid, [flank.offset((2, 0))]) is None
+    grid.query_area = lambda p, size, check: check(SimpleNamespace(Area=BuildArea.BuildingPadding))
+    assert _natural_bunker(ai, zone, [], grid) is None
+    ai.structures = [SimpleNamespace(position=flank, radius=1.5, is_flying=False)]
+    assert _natural_bunker(ai, zone, [flank]) is None
+    ai.structures.clear()
+    zone.is_enemys = True
+    assert _natural_bunker(ai, zone, [flank]) is None
 
 
 def test_bunker_uses_threatened_entrance_without_blocking_the_ramp() -> None:

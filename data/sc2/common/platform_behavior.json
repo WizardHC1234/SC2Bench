@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "reason": "Platform labels only. Minerals, gas, time, supply, weapons and armor stay in the client snapshot.",
+  "reason": "Platform labels and target types missing from client data. Numeric stats stay in the client snapshot.",
   "air_proto_names": [
     "BANSHEE",
     "BATTLECRUISER",
@@ -82,6 +82,18 @@
     "ZEALOT",
     "ZERGLING"
   ],
+  "attack_target_fallbacks": {
+    "Battlecruiser": {"can_attack": "ground_and_air"},
+    "WidowMineBurrowed": {"can_attack": "ground_and_air", "attack_note": "Fires while burrowed, subject to cooldown."},
+    "Carrier": {"can_attack": "ground_and_air", "attack_note": "Requires available Interceptors."},
+    "Oracle": {"can_attack": "ground", "attack_note": "Requires an active Pulsar Beam and energy."},
+    "Disruptor": {"can_attack": "ground", "attack_note": "Deals area damage through Purification Nova."},
+    "Sentry": {"can_attack": "ground_and_air"},
+    "VoidRay": {"can_attack": "ground_and_air"},
+    "Baneling": {"can_attack": "ground", "attack_note": "Consumed on detonation."},
+    "SwarmHostMP": {"can_attack": "ground", "attack_note": "Attacks through spawned Locusts."},
+    "SwarmHostBurrowedMP": {"can_attack": "ground", "attack_note": "Attacks through spawned Locusts."}
+  },
   "unit_platform_behavior": {
     "roach": {
       "text": "The backend may burrow an injured Roach and resurface it after it recovers.",

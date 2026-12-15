@@ -10,7 +10,10 @@ from math import hypot
 from typing import Any, Optional, Sequence
 
 from sc2.ids.unit_typeid import UnitTypeId
+from sharpy.managers.core.grids import BlockerType, BuildArea
 from sharpy.plans.acts import GridBuilding
+
+from sc2bench_env.backends.sharpy.holding import base_ramps, holding_region
 
 TURRET_RANGE = 7.0
 TURRET_OVERLAP = 6.0
@@ -102,6 +105,60 @@ def _choose_bunker(candidates, ramp_tops, threatened_ramps, production):
     ]
     if near_production:
         return min(near_production, key=lambda item: _nearest(item, production))
+    return None
+
+
+def _natural_bunker(ai, zone, candidates, grid=None, reserved=()):
+    """Prefer the side of the natural's downhill entrance, even before expansion."""
+    center = getattr(zone, "center_location", None)
+    ramps = getattr(getattr(ai, "game_info", None), "map_ramps", ())
+    if center is None or getattr(zone, "is_enemys", False) or not ramps:
+        return None
+    # Sharpy's zone.ramp can be empty when the exit is far from the minerals.
+    # Match our local terrain edges to full ramps to distinguish the route
+    # down to the map from the route up to the main.
+    exits = base_ramps(ai, zone, center)
+    ramps = [
+        ramp for ramp in ramps
+        if any(ramp.top_center.distance_to(edge.top_center) <= 4 for edge in exits)
+        and ai.get_terrain_height(ramp.bottom_center) < ai.get_terrain_height(center)
+    ]
+    if not ramps:
+        return None
+    plateau = holding_region(ai, zone, center)
+    slots = set(candidates)
+    for ramp in sorted(ramps, key=lambda r: r.top_center.distance_to(center)):
+        top, bottom = ramp.top_center, ramp.bottom_center
+        length = top.distance_to(bottom)
+        if length < .1:
+            continue
+        dx, dy = (top.x - bottom.x) / length, (top.y - bottom.y) / length
+        spots = []
+        for point in plateau:
+            if point.distance_to(top) > 9:
+                continue
+            x, y = point.x - top.x, point.y - top.y
+            # Stay behind the lip and leave the center of the lane clear.
+            if x * dx + y * dy < 1 or abs(x * dy - y * dx) < 3:
+                continue
+            if point.distance_to(bottom) < RAMP_CLEARANCE:
+                continue
+            if point not in slots:
+                # Production blocks often end several tiles short of the ramp.
+                # Only use spare ground if the entire footprint is unreserved.
+                if grid is None or not grid.query_area(
+                    point, BlockerType.Building3x3, lambda cell: cell.Area == BuildArea.Empty
+                ):
+                    continue
+                if any(abs(point.x - p.x) < 3 and abs(point.y - p.y) < 3 for p in reserved):
+                    continue
+            if any(abs(point.x - s.position.x) < 1.5 + s.radius
+                   and abs(point.y - s.position.y) < 1.5 + s.radius
+                   for s in ai.structures if not s.is_flying):
+                continue
+            spots.append(point)
+        if spots:
+            return min(spots, key=lambda p: p.distance_to(top))
     return None
 
 
@@ -205,6 +262,13 @@ class DefensiveGridBuilding(GridBuilding):
             if predicate is not None and not predicate(point):
                 continue
             candidates.append(point)
+        if self.kind == "bunker":
+            point = _natural_bunker(
+                self.ai, getattr(self.zone_manager, "own_natural", None),
+                candidates, getattr(solver, "grid", None), reserved | addon_spots | wall,
+            )
+            if point is not None:
+                return point
         if not candidates:
             return None
         ramp_tops = []
