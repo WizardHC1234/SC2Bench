@@ -40,7 +40,7 @@ from agents.react_agent.agent import DEFAULT_TEMPERATURE
 from agents.react_agent.prompts import add_guidance_argument, guidance_settings
 from agents.llm_agent.config import parse_temperature
 from agents.llm_agent.skills import AVAILABLE_SKILLS, load_skill, skill_race
-from agents.react_agent.compacting_agent import SUMMARY_INSTRUCTION, SUMMARY_SYSTEM
+from agents.react_agent.compacting_agent import SUMMARY_INSTRUCTION
 
 
 
@@ -459,7 +459,7 @@ def main(argv=None):
             "summary_max_output_tokens": SUMMARY_MAX_TOKENS, "max_parallel": args.max_parallel,
             "tokenizer_assets": counter.asset_hashes, "tokenizer_directory": str(tokenizer_dir),
             "source_fingerprints": __import__("sc2bench_env.recording.trajectory", fromlist=["source_fingerprints"]).source_fingerprints(),
-            "summary_system": SUMMARY_SYSTEM,
+            "summary_system_source": "gameplay",
             "summary_instruction": SUMMARY_INSTRUCTION.format(max_tokens=SUMMARY_MAX_TOKENS),
             "debug_logs": args.debug_logs, "debug_requests": args.debug_requests,
             "pregame_strategy": args.pregame_strategy, "initialization": initialization,

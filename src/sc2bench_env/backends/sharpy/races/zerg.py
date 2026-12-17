@@ -369,6 +369,8 @@ class ZergGridBuilding(GridBuilding):
         done = await super().execute()
         if done:
             return True
+        if self.waiting_reason:
+            return False
         count = self.get_count(self.unit_type, include_pending=False, include_not_ready=True)
         if count < self.to_count and self.position_zerg(count) is None:
             self.waiting_reason = "no_creep"

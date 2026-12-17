@@ -7,7 +7,7 @@ import pytest
 from agents.llm_agent import LLMAgent
 from agents.llm_agent.cli import run_episode
 from agents.react_agent import ReActAgent, create_agent
-from agents.react_agent.prompts import STRATEGIC_GUIDANCE
+from agents.react_agent.prompts import DECISION_REMINDER, REACT_GUIDANCE, STRATEGIC_GUIDANCE
 from sc2bench_env import Environment
 from sc2bench_env.interface.agent import AgentInput
 from sc2bench_env.interface.config import EpisodeConfig
@@ -44,8 +44,8 @@ def test_feedback_loop_full_session_and_saved_analysis(tmp_path, capsys, race, w
                     "zerg": "Drones, Overlords and most army units compete for larva"}[race] in system
             assert "submit build and train requests in advance" in system
             assert "subtract living units, units in production and unstarted requests before setting count" in system
-            assert "before acting" in system and "or act directly" in system
-            assert "<think> and </think>" in system
+            assert "Before the first tool call" in system and "or act directly" not in system
+            assert "<think>" not in system and "<think>" not in DECISION_REMINDER
             assert "Fog may hide surviving enemies" in system
             assert "One train call" not in system
             assert "Decision timing." not in system
@@ -71,14 +71,20 @@ def test_feedback_loop_full_session_and_saved_analysis(tmp_path, capsys, race, w
     assert info["end_reason"] == "time_limit"
     assert len(seen) == 4
     assert len([m for m in agent.messages if m["role"] == "system"]) == 1
-    assert "Reason about the current observation" in seen[0][0]["content"]
+    assert REACT_GUIDANCE in seen[0][0]["content"]
+    assert [m[-1]["content"].endswith(DECISION_REMINDER) for m in seen] == [True, False, False, True]
+    assert json.dumps(agent.messages).count(DECISION_REMINDER) == 2
     assert all(STRATEGIC_GUIDANCE not in messages[0]["content"] for messages in seen)
     assert all('Strategic guidance' not in messages[0]['content'] for messages in seen)
     assert f"controlling {race}" in seen[0][0]["content"]
     assert "Train one worker" in json.dumps(seen[-1])
-    assert "Train one worker" in capsys.readouterr().out
+    console = capsys.readouterr().out
+    assert "Train one worker" in console
+    assert "[Model note]\nCheck the worker cost." in console
+    assert "<think>" not in console and "[formatted]" not in console
     session = json.loads((directory / "session.json").read_text(encoding="utf8"))
     assert session["scope"] == "episode"
+    assert session["messages"][2]["content"] == "Check the worker cost."
     assert "Train one worker" in json.dumps(session["messages"])
     assert (directory / "metrics.json").is_file()
     log = (directory / "log.txt").read_text(encoding="utf8")
@@ -199,7 +205,7 @@ def test_thinking_fields_survive_tool_and_text_replies(tmp_path, capsys, mode):
     session = json.loads((directory / "session.json").read_text(encoding="utf8"))
     assert any(m.get("reasoning_content") == "Allow the existing production to finish."
                for m in session["messages"])
-    assert "Reason about the current observation" in session["messages"][0]["content"]
+    assert REACT_GUIDANCE in session["messages"][0]["content"]
     assert "Allow the existing production to finish." in (directory / "log.txt").read_text(encoding="utf8")
 
 
@@ -264,7 +270,7 @@ def test_cli_runs_and_records_direct_episode(tmp_path, monkeypatch):
     paths = list(tmp_path.rglob("session.json"))
     assert len(paths) == 1
     session = json.loads(paths[0].read_text(encoding="utf8"))
-    assert "Reason about the current observation" in session["messages"][0]["content"]
+    assert REACT_GUIDANCE in session["messages"][0]["content"]
     assert (paths[0].parent / "log.txt").is_file()
 
 
@@ -299,7 +305,7 @@ def test_single_game_compaction_keeps_full_record_without_batch_files(tmp_path, 
     path, = tmp_path.rglob("session.json")
     messages = json.loads(path.read_text(encoding="utf8"))["messages"]
     assert sum(m["role"] == "user" and m["content"].startswith("[Current Observation]") for m in messages) == 6
-    assert "Reason about the current observation, interaction history and tool results" in messages[0]["content"]
+    assert REACT_GUIDANCE in messages[0]["content"]
     assert "Request appropriate quantities of units" not in messages[0]["content"]
     assert "batch requests" not in messages[0]["content"].lower()
     assert not {p.name for p in tmp_path.rglob("*")} & {

@@ -8,7 +8,7 @@ import pytest
 
 from agents.llm_agent.tools import tool_schemas
 from agents.react_agent import ReActAgent
-from agents.react_agent.compacting_agent import CompactingReActAgent, SUMMARY_SYSTEM
+from agents.react_agent.compacting_agent import CompactingReActAgent
 from sc2bench_env import Environment
 from sc2bench_env.interface.agent import AgentInput
 from sc2bench_env.interface.config import EpisodeConfig
@@ -166,8 +166,8 @@ def test_threshold_includes_current_observation_and_tools_and_fires_at_equality(
         assert _tokens(**seen[1]) < boundary
         source = summaries.seen[0]
         assert source["tools"] == []
-        assert source["messages"][0] == {"role": "system", "content": SUMMARY_SYSTEM}
-        assert source["messages"][0] != baseline_seen[0]["messages"][0]
+        assert source["messages"][0] == baseline_seen[0]["messages"][0]
+        assert source["messages"][-1]["content"].rstrip().endswith("Return only the summary.")
         assert "Aim for 1000–1400 tokens when needed" in source["messages"][-1]["content"]
         assert "without tools" not in source["messages"][-1]["content"]
         assert _observations(source["messages"]) == _observations(baseline_seen[0]["messages"])

@@ -887,6 +887,7 @@ def blocker_text(reason):
         "warpgate_readiness_unknown": "Warp Gate readiness could not be queried",
         "no_build_location": "no legal nearby building placement is currently available",
         "build_location_rejected": "construction retry after the previous order was rejected",
+        "build_order_rejected": "SC2 rejected the build order (NotSupported), retrying shortly",
         "no_powered_build_location": "Pylon power at a usable building location",
         "no_tumor_location": "no legal nearby creep tumor placement",
         "no_available_expansion": "an eligible expansion site",

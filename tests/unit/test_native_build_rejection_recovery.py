@@ -139,6 +139,71 @@ def test_unrelated_error_does_not_stop_a_valid_worker_order():
     worker.stop.assert_not_called()
 
 
+def test_unsupported_build_waits_without_blacklisting_the_site():
+    act, worker, bad, _ = fixture()
+    act.ai.state.action_errors = [NS(unit_tag=1, ability_id=A.TERRANBUILD_SUPPLYDEPOT.value,
+                                    result=ActionResult.NotSupported.value)]
+    assert asyncio.run(act.execute()) is False
+    worker.stop.assert_called_once()
+    assert act.waiting_reason == "build_order_rejected"
+    assert not act._recently_rejected(bad)
+    act.ai.state.action_errors = []
+    act.ai.time += 4.9
+    assert asyncio.run(act.execute()) is False
+    act.ai.time += .2
+    assert not act._observe_build_rejection()
+    assert asyncio.run(act.checked_position(bad)) == bad
+
+
+@pytest.mark.parametrize("race,target,required", [
+    ("terran", "bunker", "barracks"),
+    ("protoss", "photon_cannon", "forge"),
+    ("zerg", "spine_crawler", "spawning_pool"),
+])
+def test_builder_loses_prerequisite_on_way_to_site_and_resumes(race, target, required):
+    from sc2bench_env.backends.sharpy.macro import ActOngoingMacroTasks
+    from sc2bench_env.interface.observation_text import blocker_text
+
+    act = get_adapter(race).create_act(NS(action="build", target=target), to_count=1)
+    act.execute = AsyncMock(return_value=False)
+    act.get_count = MagicMock(return_value=0)
+    act.release_build_order = MagicMock()
+    task = dict(action="build", target=target, _started=True, _act=act,
+                _resource_committed=True, _paid=True)
+    macro = ActOngoingMacroTasks([task], race=race)
+    macro.ai = NS(minerals=500, vespene=200, supply_cap=60, supply_used=15, already_pending=lambda _: 0,
+                  structures=lambda _: NS(ready=[]), units=lambda _: NS(ready=[]))
+    macro._count_ready = lambda name: 0
+    macro._execution_blocker = lambda task: None
+    for _ in range(56):
+        asyncio.run(macro.execute())
+    act.execute.assert_not_awaited()
+    act.release_build_order.assert_called_once()
+    assert blocker_text(task["_waiting_for"]) == "requires ready " + required
+    assert "_paid" not in task and "_resource_committed" not in task
+    macro._count_ready = lambda name: int(name == required)
+    asyncio.run(macro.execute())
+    act.execute.assert_awaited_once()
+    assert "_waiting_for" not in task
+
+
+def test_started_bunker_continues_after_loss_of_barracks():
+    from sc2bench_env.backends.sharpy.macro import ActOngoingMacroTasks
+
+    act = GridBuilding(U.BUNKER, 1)
+    act.get_count = MagicMock(return_value=1)
+    act.release_build_order = MagicMock()
+    act.execute = AsyncMock(return_value=True)
+    task = dict(action="build", target="bunker", _started=True, _act=act, _resource_committed=True)
+    macro = ActOngoingMacroTasks([task])
+    macro.ai = NS(minerals=0, vespene=0, supply_cap=60, supply_used=15, structures=lambda _: NS(ready=[]))
+    macro._count_ready = lambda name: 0
+    asyncio.run(macro.execute())
+    act.release_build_order.assert_not_called()
+    act.execute.assert_awaited_once()
+    assert "_waiting_for" not in task
+
+
 def test_cached_slot_failure_uses_a_legal_nearby_solver_slot_on_other_parity():
     act,worker,bad,_=fixture()
     valid=bad.offset((3,3))

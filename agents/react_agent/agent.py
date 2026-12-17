@@ -13,7 +13,7 @@ from sc2bench_env.adapters.llm import LLMAdapter
 from sc2bench_env.interface.agent import AgentInput, AgentStopped, AgentTurn
 from sc2bench_env.interface.tools import ToolCall, ToolResult
 
-from .prompts import NO_TOOLS, POLICY_GUIDANCE, react_prompt_parts
+from .prompts import DECISION_REMINDER, NO_TOOLS, POLICY_GUIDANCE, react_prompt_parts
 
 
 DEFAULT_TEMPERATURE = 0.2
@@ -144,6 +144,7 @@ class ReActAgent(LLMAgent):
     def _append_turn_input(self, request: AgentInput) -> None:
         fresh = not self.messages or self.conversation_mode == "per_decision"
         super()._append_turn_input(request)
+        self.messages[-1]["content"] += "\n\n" + DECISION_REMINDER
         if fresh:
             race = str(request.observation.game.race or "terran").strip().lower()
             parts = react_prompt_parts(race, strategic_guidance=self.strategic_guidance)

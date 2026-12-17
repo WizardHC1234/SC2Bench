@@ -10,6 +10,24 @@ def is_placement_rejection(name: str) -> bool:
 
 
 class BuildLocationRecovery:
+    def release_build_order(self):
+        """Stop only the worker order for this ability and position."""
+        order = self._last_build_order
+        if order is None:
+            return
+        worker = self.cache.by_tag(order["worker"])
+        if worker is not None:
+            for current in worker.orders:
+                target = current.target
+                if (getattr(current.ability.id, "value", None) in order["abilities"]
+                        and hasattr(target, "x") and hasattr(target, "y")
+                        and abs(target.x-order["point"].x)<.1 and abs(target.y-order["point"].y)<.1):
+                    worker.stop()
+                    break
+        if self.builder_tag == order["worker"]:
+            self.clear_worker()
+        self._last_build_order = None
+
     def _remember_build(self, worker, position):
         data = getattr(self.ai, "_game_data", None)
         unit = data.units.get(self.unit_type.value) if data is not None else None
@@ -19,6 +37,9 @@ class BuildLocationRecovery:
         self._last_build_order = dict(worker=worker.tag, point=position, abilities=ids-{None})
 
     def _observe_build_rejection(self):
+        if self.build_retry_pending():
+            self.waiting_reason = "build_order_rejected"
+            return True
         order = self._last_build_order
         if order is None:
             return False
@@ -30,27 +51,26 @@ class BuildLocationRecovery:
                 name = ActionResult(error.result).name
             except ValueError:
                 continue
+            if name == "NotSupported":
+                # SC2 gave no placement diagnosis. Keep the site eligible.
+                self.release_build_order()
+                self._retry_build_at = self.ai.time + 5
+                self.waiting_reason = "build_order_rejected"
+                return True
             if not is_placement_rejection(name):
                 continue
             rejected = getattr(self.ai, "bench_rejected_build_locations", None)
             if rejected is None:
                 rejected = self.ai.bench_rejected_build_locations = {}
             rejected[(self.unit_type.value, tuple(order["point"]))] = self.ai.time + 10
-            worker = self.cache.by_tag(order["worker"])
-            if worker is not None:
-                for current in worker.orders:
-                    target = current.target
-                    if (getattr(current.ability.id, "value", None) in order["abilities"]
-                            and hasattr(target, "x") and hasattr(target, "y")
-                            and abs(target.x-order["point"].x)<.1 and abs(target.y-order["point"].y)<.1):
-                        worker.stop()
-                        break
-            if self.builder_tag == order["worker"]:
-                self.clear_worker()
-            self._last_build_order = None
+            self.release_build_order()
             self.waiting_reason = "build_location_rejected"
             return True
         return False
+
+    def build_retry_pending(self):
+        until = getattr(self, "_retry_build_at", None)
+        return until is not None and self.ai.time < until
 
     def _recently_rejected(self, point):
         now = float(getattr(self.ai, "time", 0))

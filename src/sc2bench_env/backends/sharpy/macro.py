@@ -7,6 +7,8 @@ from contextlib import nullcontext
 from typing import Any, Callable, Dict, List, Optional
 
 from sharpy.plans.acts.act_base import ActBase
+from sharpy.plans.acts.build_location_recovery import BuildLocationRecovery
+from sharpy.plans.acts.grid_building import GridBuilding
 
 from sc2bench_env.catalog.registry import get_target
 from sc2bench_env.interface.races import require_supported_own_race
@@ -14,6 +16,7 @@ from sc2bench_env.backends.sharpy.races import get_adapter
 from sc2bench_env.backends.sharpy.resource_feedback import resource_shortfall
 
 logger = logging.getLogger("sc2bench_env.backends.sharpy.macro")
+_REJECTED_BUILDS = {"build_location_rejected", "build_order_rejected"}
 
 def _estimate_cost(task: Dict[str, Any], *, race: str = "terran") -> Dict[str, float]:
     action = str(task.get("action") or "")
@@ -89,9 +92,12 @@ class ActOngoingMacroTasks(ActBase):
         No placement or ability availability is inferred from an idle unit.
         Resource priority applies only to runnable unpaid work.
         """
-        reason = getattr(task.get("_act"), "waiting_reason", None)
-        if reason in {"no_build_location", "build_location_rejected"}:
+        act = task.get("_act")
+        reason = getattr(act, "waiting_reason", None)
+        if reason == "no_build_location" or reason in _REJECTED_BUILDS:
             return reason
+        if isinstance(act, BuildLocationRecovery) and act.build_retry_pending():
+            return "build_order_rejected"
         from sc2bench_env.backends.sharpy.races.base import research_host_blocker
         blocker = research_host_blocker(self.ai, task, race=self.race)
         if blocker:
@@ -144,7 +150,7 @@ class ActOngoingMacroTasks(ActBase):
 
     def _mark_paid_if_spent(self, task: Dict[str, Any], before_m: float, before_v: float) -> None:
         if (task.get('action') == 'build'
-                and getattr(task.get('_act'), 'waiting_reason', None) == 'build_location_rejected'):
+                and getattr(task.get('_act'), 'waiting_reason', None) in _REJECTED_BUILDS):
             # python-sc2 deducts a submitted order from the local planning bank
             # before native acceptance. A rejected build has not paid for work.
             task.pop('_paid', None)
@@ -168,7 +174,7 @@ class ActOngoingMacroTasks(ActBase):
         absolute unit in the same act still reserves.
         """
         if getattr(task.get("_act"), "waiting_reason", None) in {
-            "no_build_location", "build_location_rejected", "no_available_expansion", "expansion_unsafe", "no_powered_build_location",
+            "no_build_location", *_REJECTED_BUILDS, "no_available_expansion", "expansion_unsafe", "no_powered_build_location",
         }:
             return False
         if getattr(task.get("_act"), "_pending_cast", None) is not None:
@@ -366,6 +372,17 @@ class ActOngoingMacroTasks(ActBase):
             if hasattr(act, "waiting_reason"):
                 act.waiting_reason = None
             committed = self._resource_committed(task)
+
+            # A worker travelling to a site can look paid before construction
+            # starts. A prerequisite may have been destroyed on the way.
+            if committed and isinstance(act, GridBuilding) and self._prereq_blocked(task):
+                if act.get_count(act.unit_type, include_pending=False, include_not_ready=True) < to_count:
+                    act.release_build_order()
+                    task.pop("_paid", None)
+                    task.pop("_resource_committed", None)
+                    task["_act_done"] = False
+                    continue
+                task.pop("_waiting_for", None)
 
             def _soft_reserve(*, include_supply: bool = True) -> None:
                 nonlocal budget_m, budget_v, budget_supply, budget_e

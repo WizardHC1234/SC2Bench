@@ -27,10 +27,11 @@ def guidance_settings(enabled, *, text=STRATEGIC_GUIDANCE):
 
 
 REACT_GUIDANCE = (
-    "Reason about the current observation, interaction history and tool results when deciding what to do "
-    "next. You may reason before acting, or act directly when the next action is clear. Any reasoning in "
-    "message content MUST be enclosed within <think> and </think> tags. Use native tool calls for actions."
+    "At each decision step, assess the current observation, recent actions and feedback. "
+    "Before the first tool call, briefly state your intended action and its rationale. "
+    "Use native tool calls for actions."
 )
+DECISION_REMINDER = "Before calling tools, summarize your decision and why in one sentence."
 POLICY_GUIDANCE = (
     "Follow the strategy below as your primary plan throughout the match. "
     "At each decision, compare the current observation and pending orders with the plan's "
