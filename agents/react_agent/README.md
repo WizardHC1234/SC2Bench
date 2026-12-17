@@ -4,13 +4,15 @@
 
 `agent.py` 实现单会话循环，复用 `llm_agent` 的客户端、API 重试和记录。默认 Full Session、不加载策略 Skill，使用平台提供的原生工具。
 
-模型接收初始任务与平台规则，随后接收真实观测。它可以先输出分析，也可以直接调用工具。正文分析使用 `<think>...</think>` 标签；关闭原生 Thinking 时，这段内容作为普通正文保留在后续会话、`session.json` 和 `log.txt` 中。纯分析回复得到 `OK.` 确认，游戏时间不变；工具返回作为真实观测进入历史，再由模型选择后续行动。每次新的游戏观测直接进入同一会话，不再追加 ACT 催促指令。
+模型接收平台规则和真实观测。提示词要求模型在每个决策步开始时用 `<think>...</think>` 简述局势判断和行动意图，再通过原生工具下达指令。平台不强制校验标签。关闭原生 Thinking 时，这段内容作为普通正文保留在后续会话、`session.json` 和 `log.txt` 中。纯分析回复得到 `OK.` 确认，游戏时间不变。工具返回进入历史，再由模型选择后续行动。
 
 查询与动作可交错，提交动作后仍可查询；同一条回复可包含多个工具，`advance` 必须是最后且唯一的推进调用。动作被拒不会撤销之前暂存的工作。保留当前平台种族规则、24 轮/决策的终止上限，以及 Thinking 字段的保存。游戏版本、执行器和模型服务没有回退。
 
 ## 完整提示词与方法来源
 
-模型收到的是六部分平台 system 提示词、当前观测与反馈，以及此前模型输出和工具结果。`prompts.py` 只声明替换部分，不是完整输入。工具定义通过 API 的 tools 字段另行发送，完整会话保存在实际 `session.json`。
+ReAct 默认关闭 `Strategic guidance`。需要时用 `--strategic-guidance` 同时启用赛前和局内引导。局内引导涵盖发展与作战的权衡、侦察信息的时效和覆盖范围，以及交战与增援判断。三个种族、无 Skill 和有策略的对局共用同一版本。工人、收入、产能与人口之间的关系在 `Game basics` 中说明，关闭引导后仍然保留。批量实验在 `protocol.json` 中分别记录两个阶段的引导摘要值。
+
+模型还会收到当前观测、此前的交互历史和工具反馈。工具定义通过 API 的 tools 字段另行发送，完整会话保存在 `session.json`。
 
 作者 [ALFWorld 代码](https://github.com/ysymyth/ReAct/blob/6bdb3a1fd38b8188fc7ba4102969fe483df8fdc9/alfworld.ipynb) 的 `alfworld_run` 保留推理、动作和观测历史，`think:` 步得到 `OK.`，其他动作得到环境结果。此处将文本 `think:` 映射为正文分析，将文本环境动作映射为原生工具调用。工具可以批量发送，时间仅由 SC2 的 `advance` 推进，这两点属于平台接口适配。
 
@@ -26,11 +28,13 @@
 .\venv\Scripts\python.exe -m agents.react_agent --model-key deepseek-v4-flash --opponent hard --enemy-style rush
 ```
 
-`--model-key` 复用 `agents/config.json` 中的模型配置；不传时使用现有 `llm_agent` 的模型环境变量及默认配置。`--thinking` / `--no-thinking` 和 `--temperature` 可以覆盖所选配置。
+`--model-key` 复用 `agents/config.json` 中的模型配置；不传时使用现有 `llm_agent` 的模型环境变量及默认配置。ReAct 的单局、Suite 和 benchmark 入口默认使用统一温度 `0.2`，不读取模型条目中可能不同的温度；其他温度须通过 `--temperature` 显式指定。`--thinking` / `--no-thinking` 可以覆盖所选配置的 Thinking 设置。
 
 未显式选择模型时，地址、密钥和模型名按 `LLM_*` 环境变量 → 本地 `agents/config.json` 的 `default_model_key` 所选条目 → 公共默认值的顺序解析。该回退不改变温度和 Thinking 的原有规则。本地配置不提交，公开格式参考 `agents/config.example.json`。
 
 记录默认写入 `records/react_agent/` 下每局独立目录，可用 `--record-dir` 更改。平台保存 `session.json` 和 `metrics.json`，正常启动时 `log.txt` 记录模型正文和工具结果；`--quiet` 关闭正文打印。API 单独返回的 reasoning 字段也保存在会话中并打印到日志，供开启 Thinking 时使用。默认游戏上限 30 分钟、500 次环境决策、每次决策最多 24 轮模型回复。不额外设置输出 token 上限。
+
+单局试玩可加 `--trigger-tokens 49152` 开启 48K 历史压缩。该选项要求 `full_session` 模式，保留最近四个已完成决策步，并将更早的历史摘要限制在 1600 个输出 token 以内。可用 `--tokenizer-dir` 指定分词器目录。单局记录保留完整的 `session.json`，不生成批量调度文件和单独的压缩审计日志。需要统计每次 API 调用和压缩开销时，请使用 benchmark 入口。
 
 ## Suite 批量入口
 
@@ -44,7 +48,7 @@
 .\venv\Scripts\python.exe scripts/run_react_suite.py --quiet
 ```
 
-Suite 入口默认选择 `deepseek-v4-flash` 配置条目；温度读取该条目的 `temperature`，缺省为 0.5。`--max-tool-rounds` 默认 24，实际取值会写入 dry-run 输出和 Agent metadata。默认记录目录为 `records/react_agent/example/`；更换模型或实验配置时使用新的 `--record-dir`。
+Suite 入口默认读取配置中的 `default_model_key`；公开示例未设置该字段时使用 `deepseek-v4-flash` 条目。默认温度为 `0.2`，可通过 `--temperature` 显式指定。`--max-tool-rounds` 默认 24，实际取值会写入 dry-run 输出和 Agent metadata。默认记录目录为 `records/react_agent/example/`；更换模型或实验配置时使用新的 `--record-dir`。
 
 ## 模块职责与可选接口
 
@@ -59,7 +63,7 @@ Suite 入口默认选择 `deepseek-v4-flash` 配置条目；温度读取该条�
 | `token_counting.py` | 从项目共享缓存加载离线参考 tokenizer |
 | `benchmark_report.py` | 离线汇总结果、token、缓存命中与压缩次数 |
 
-`CompactingReActAgent` 保留完整原始会话用于记录，只压缩实际发送给模型的历史。调用方应显式提供 `token_counter(messages, tools)`、摘要模型回调和 `audit_dir`，并配置触发阈值与最近决策保留数量。摘要按需要通常控制在 1000–1400 token，`summary_max_tokens` 默认 1600；摘要回调也需在 API 请求中执行这个输出上限。调用方负责模型服务和计数器的接入。两个可选子类均保留原生工具定义，目前单局和 Suite CLI 没有启用它们的开关。
+`CompactingReActAgent` 保留完整原始会话用于记录，只压缩实际发送给模型的历史。摘要请求使用独立的系统提示词，保留历史工具调用和执行结果，不注册可调用工具。恢复对局时继续使用原有系统提示词和工具。单局通过 `--trigger-tokens` 启用压缩，保留最近四个已完成的决策步和当前观测。摘要按需使用 1000–1400 tokens，信息较少时可以更短。单局的输出上限为 1600 tokens。
 
 跨局的对局、分析和策略更新原型位于 [`agents/evolution_agent`](../evolution_agent/README.md)，文本回放导出位于 `sc2bench_env.recording.text_replay`。它们通过独立入口运行。
 
@@ -70,7 +74,7 @@ Suite 入口默认选择 `deepseek-v4-flash` 配置条目；温度读取该条�
 安装 `pip install -e ".[compaction]"`，并将经确认的 DeepSeek V4 参考文件 `tokenizer.json`、`encoding_dsv4.py` 一次性放在 `cache/tokenizers/deepseek-v4/`，或使用 `--tokenizer-dir` 指定项目外的共享位置。入口不自动下载或复制这些资源；每次实验只记录资源哈希。它使用该参考编码计数，服务端实际 token 以返回的 usage 为准。
 
 ```bash
-python scripts/run_react_benchmark.py --model-key local-deepseek-server \
+python scripts/run_react_benchmark.py --model-key deepseek-v4.1-flash \
   --suite benchmarks/react_example.json --record-dir records/my_run \
   --temperature 0.2 --max-parallel 10 --direct-http
 
@@ -103,15 +107,19 @@ records/my_run/
 
 ### 可选赛前策略生成
 
-压缩评测入口增加 `--pregame-strategy`。启用后，每局在游戏时间零、首次游戏决策之前，使用同一模型另开一个初始化会话，按已确定的五节 Markdown 模板生成并提交 `policy.md`。策略随后加入全新的对局系统消息；初始化对话及工具回执留在独立记录中。对局继续使用原有 ReAct、32k 阈值、最近四个完整决策及 1600 token 摘要上限。
+启用 `--pregame-strategy` 后，模型在游戏开始前用一个独立会话完成规划和策略编写。模型自行划分发展阶段，按[规划模板](initialization/planning.md) 在 `planning.md` 中列出累计目标和产能可用时间。模型根据相邻两行计算新增任务，核对哪些建造、训练和研究可以同时进行，以及哪项任务决定成军时间，再按[三节策略模板](initialization/policy.md) 编写并提交 `policy.md`。对局会话只接收最终策略。规划、初始化对话和工具回执保存在赛前记录中。
+
+`submit_strategy` 按当前游戏版本逐行核算 `planning.md` 阶段表中的军队人口和总人口，检查各阶段是否超过 200，并核对最后一行与 `policy.md` 中的 `At 200 supply —` 是否列出相同的工人和各兵种数量。该行用逗号分隔数量和兵种，包含支援单位。模型可根据反馈在同一会话修正。资源收支、科技前置和各阶段能否按时完成仍由模型判断。直接加载已有 `--skill` 时不经过赛前提交检查。
+
+对于支持 thinking 开关的服务，可在 `--pregame-strategy` 基础上加 `--pregame-thinking` 单独请求赛前推理。对局和上下文压缩沿用原模型配置。两个阶段共用 `--temperature`。赛前记录中的 `thinking_requested` 表示请求参数，实际推理用量以服务返回的 token 统计为准。
 
 ```bash
-python scripts/run_react_benchmark.py --model-key local-deepseek-server \
+python scripts/run_react_benchmark.py --model-key deepseek-v4.1-flash \
   --suite benchmarks/react_example.json --record-dir records/pregame_run \
   --temperature 0.2 --max-parallel 10 --direct-http --pregame-strategy
 ```
 
-初始化复用 SC2Bench-Agentic 的提示词、模板、文件工具、知识查询和提交机制，开放五个知识工具、`read_file`、`write_file`、`edit_file`、`submit_strategy`。每个独立会话最多 200 轮模型回复、200 次工具执行；每次请求仍使用 `--api-attempts`（默认五次）重试。初始化无法执行游戏动作或推进时间。公开开局资产及知识版本取自当前环境；难度、对手风格和实验种子不会进入初始化输入。仅当整个 Suite 使用同一地图时，提供该地图名称；混合地图不会冒用单一地图名称。
+初始化开放五个知识工具、`calculate_production`、`read_file`、`write_file`、`edit_file`、`submit_strategy`。每个独立会话最多 200 轮模型回复、200 次工具执行。每次请求的尝试次数由 `--api-attempts` 指定，默认五次。初始化无法执行游戏动作或推进时间。公开开局资产及知识版本取自当前环境，难度、对手风格和实验种子不会进入初始化输入。仅当整个 Suite 使用同一地图时提供该地图名称。
 
 策略文件、完整初始化会话、各次 API 返回、工具回执与用量保存在 `initialization/<instance>/`，与 `audits/<instance>.jsonl` 使用相同标识。API 用量使用单独的 `initialization` 角色，包含重试；提示词和模板哈希写入实验参数。初始化未成功提交时，本次尝试终止，交由现有有效局配额机制重试。默认不加此开关，保持无赛前策略的基线流程。
 

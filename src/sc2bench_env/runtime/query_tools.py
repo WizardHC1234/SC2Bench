@@ -10,7 +10,9 @@ import heapq
 from typing import Any, Dict, List, Mapping, Optional, Sequence
 
 from sc2bench_env.catalog import knowledge
-from sc2bench_env.catalog.registry import get_catalog, get_target
+from sc2bench_env.catalog.prerequisites import prerequisite_keys
+from sc2bench_env.catalog.registry import get_catalog, get_target, targets_for_action
+from sc2bench_env.catalog.sources import unit_source_names
 
 
 def catalog_roles(name: str, forms: Sequence[Mapping[str, Any]], race: str) -> List[str]:
@@ -150,7 +152,6 @@ def _spec_payload(spec, *, kind: str, race: str = "terran") -> Dict[str, Any]:
             "produced_at": spec.produced_at,
             "dispatchable": spec.dispatchable,
         })
-        from sc2bench_env.catalog.sources import unit_source_names
         sources = unit_source_names(spec, race=race)
         if len(sources) > 1:
             payload["source_options"] = list(sources)
@@ -163,10 +164,23 @@ def _spec_payload(spec, *, kind: str, race: str = "terran") -> Dict[str, Any]:
     return payload
 
 
+def _knowledge_name(name, race, actions=()):
+    """Accept formatting differences only in lookups. Keep ambiguous names distinct."""
+    key = "_".join(str(name).lower().replace("_", " ").split())
+    exact = get_target(key, race=race)
+    if exact and (not actions or exact.action in actions):
+        return key
+    compact = key.replace("_", "")
+    matches = [item.name for item in get_catalog(race=race).targets
+               if (not actions or item.action in actions) and item.name.replace("_", "") == compact]
+    return matches[0] if len(matches) == 1 else key
+
+
 def _lookup(name: str, *, race: str, expected_actions: Sequence[str], kind: str) -> Dict[str, Any]:
-    spec = get_target(name, race=race)
+    key = _knowledge_name(name, race, expected_actions)
+    spec = get_target(key, race=race)
     if spec is None:
-        observed = observable_payload(race, name, kind)
+        observed = observable_payload(race, key, kind)
         if observed is not None:
             return observed
         return {
@@ -177,6 +191,9 @@ def _lookup(name: str, *, race: str, expected_actions: Sequence[str], kind: str)
     if spec.action not in expected_actions:
         return {"name": spec.name, "error": f"not_a_{kind}_target", "action": spec.action}
     payload = _spec_payload(spec, kind=kind, race=race)
+    if spec.production_batch_size > 1:
+        payload["minerals_per_order"] = spec.minerals * spec.production_batch_size
+        payload["gas_per_order"] = spec.vespene * spec.production_batch_size
     if spec.morph_from:
         payload["morph_from"] = spec.morph_from
     if kind == "research":
@@ -196,12 +213,28 @@ def query_unit_data(names: Sequence[str], *, race: str = "terran") -> Dict[str, 
 
 
 def query_building_data(names: Sequence[str], *, race: str = "terran") -> Dict[str, Any]:
-    return {
-        "results": [
-            _lookup(name, race=race, expected_actions=("build", "morph_townhall"), kind="building")
-            for name in names
-        ]
-    }
+    rows = [
+        _lookup(name, race=race, expected_actions=("build", "morph_townhall"), kind="building")
+        for name in names
+    ]
+    # Reverse only explicit tech dependencies. A producer (e.g. a Hatchery
+    # for larva) need not itself be a prerequisite for the target.
+    for action, category in (("train", "units"), ("research", "research")):
+        targets = targets_for_action(action, race=race)
+        for row in rows:
+            if row.get("availability") != "controllable":
+                continue
+            building = row["name"]
+            implied = {building}
+            if row["kind"] == "addon":
+                implied.add(row["builder"])
+            unlocks = {
+                spec.name: [req for req in spec.prerequisites if req not in implied]
+                for spec in targets if building in spec.prerequisites
+            }
+            if unlocks:
+                row.setdefault("unlocks", {})[category] = unlocks
+    return {"results": rows}
 
 
 def query_research_data(names: Sequence[str], *, race: str = "terran") -> Dict[str, Any]:
@@ -210,10 +243,55 @@ def query_research_data(names: Sequence[str], *, race: str = "terran") -> Dict[s
     }
 
 
-def query_prerequisite_path(target: str, *, race: str = "terran") -> Dict[str, Any]:
-    from sc2bench_env.runtime.query_tools import close_names
+def _step_status(item, observation, *, race, exact):
+    """Describe owned assets at decision start, independently of the static graph."""
+    if item is None:
+        return "unknown"
+    name = item.name
+    if item.action == "research":
+        research = observation.get("research")
+        if not isinstance(research, Mapping):
+            return "unknown"
+        return str(research.get(name, "missing")).replace("_", " ")
+    if item.action == "train":
+        units = observation.get("units")
+        forces = observation.get("own_forces") or {}
+        if isinstance(units, Mapping):
+            count = units.get(name, 0)
+        elif forces:
+            count = sum((forces.get(key) or {}).get(name, 0) for key in ("workers", "army", "support"))
+        else:
+            count = "unknown"
+        parts = [f"living {count}"]
+        training = (observation.get("training") or {}).get(name) or {}
+        for key, label in (("in_production", "training"), ("waiting_to_produce", "queued")):
+            if training.get(key):
+                parts.append(f"{label} {training[key]}")
+        return ", ".join(parts)
 
-    spec = get_target(target, race=race)
+    buildings = observation.get("building")
+    forms = (name,) if exact else prerequisite_keys(name, race=race)
+    structures = {row.get("type") for row in observation.get("structures") or () if isinstance(row, Mapping)}
+    for form in forms:
+        row = (buildings or {}).get(form) or {}
+        if row.get("completed") or form in structures:
+            return "ready" if form == name else f"ready via {form}"
+    for form in forms:
+        row = (buildings or {}).get(form) or {}
+        for key, label in (("under_construction", "under construction"),
+                           ("worker_en_route", "worker en route"), ("waiting_to_start", "queued")):
+            if row.get(key):
+                return label if form == name else f"{form} {label}"
+    if any((row.get("to") or row.get("target")) in forms
+           for row in observation.get("production_priority") or () if isinstance(row, Mapping)):
+        return "queued"
+    return "missing" if isinstance(buildings, Mapping) else "unknown"
+
+
+def query_prerequisite_path(target: str, *, race: str = "terran",
+                            observation: Optional[Mapping[str, Any]] = None) -> Dict[str, Any]:
+
+    spec = get_target(_knowledge_name(target, race), race=race)
     if spec is None:
         return {
             "target": target,
@@ -254,13 +332,28 @@ def query_prerequisite_path(target: str, *, race: str = "terran") -> Dict[str, A
             "time_seconds": None if item is None else item.base_time_seconds,
             "requires": [] if item is None else list(item.prerequisites),
         })
-    return {
+        if item is not None and item.production_batch_size > 1:
+            steps[-1].update(
+                units_per_order=item.production_batch_size,
+                minerals=item.minerals * item.production_batch_size,
+                gas=item.vespene * item.production_batch_size,
+            )
+    result = {
         "target": spec.name,
         "static_dependency_path": True,
         "note": "Static dependency path, not a match build order.",
         "path": ordered,
         "steps": steps,
     }
+    if observation:
+        for step in steps:
+            name = step["target"]
+            step["status"] = _step_status(
+                catalog.get(name), observation, race=race,
+                exact=name == spec.name or name == spec.morph_from,
+            )
+        _with_snapshot_time(result, observation)
+    return result
 
 
 def _require_knowledge_race(race: Any) -> str:
@@ -374,6 +467,47 @@ def query_route(observation: Mapping[str, Any], from_zone: str, to_zone: str) ->
     return {"from_zone": from_zone, "to_zone": to_zone, "error": "no_corridor_path"}
 
 
+def _training_capacity(spec, rows, observation, *, race, larva):
+    """Compatible slots or source units, before resource, supply and tech checks."""
+    if spec.mechanism == "larva":
+        yield dict(target=spec.name, facility="larva", available=larva,
+                   batch_size=spec.production_batch_size)
+        return
+    if spec.mechanism == "merge":
+        free = (observation.get("own_forces") or {}).get("free")
+        sources = unit_source_names(spec, race=race)
+        pairs = sum(free.get(name, 0) for name in sources) // 2 if isinstance(free, Mapping) else None
+        yield dict(target=spec.name, facility="templar pairs", available=pairs)
+        return
+    if spec.mechanism == "unit_morph":
+        row = rows.get(spec.name + "_source", {})
+        yield dict(target=spec.name, facility=spec.produced_at,
+                   available=row.get("source_available", row.get("free_slots")))
+        return
+    # Town halls share one row, but Gateways and Warp Gates have separate queues.
+    producers = (spec.produced_at, "warpgate") if spec.mechanism == "warp" else (spec.produced_at,)
+    for name in producers:
+        row = rows.get(name, {})
+        free, total = row.get("free_slots"), row.get("capacity")
+        if f"{name}_techlab" in spec.prerequisites:
+            free, total = row.get("free_techlab_slots"), row.get("techlab_hosts")
+            name += " + Tech Lab"
+        elif name == "gateway" and row.get("reserved_for_morph"):
+            reserved = row["reserved_for_morph"]
+            waiting = row.get("waiting_for_queue")
+            # A reserved Gateway with an order is already excluded from free slots.
+            total = max(0, total - reserved) if total is not None else None
+            if free == 0 or total == 0:
+                free = 0
+            elif free is None or waiting is None or (waiting and row.get("unpowered")):
+                free = None
+            else:
+                free = max(0, free - reserved + min(waiting, reserved))
+        elif name == "warpgate":
+            free = row.get("ready_to_warp", free)
+        yield dict(target=spec.name, facility=name, free_slots=free, capacity=total)
+
+
 def query_production_state(
     observation: Mapping[str, Any],
     *,
@@ -389,17 +523,32 @@ def query_production_state(
                          if isinstance(row, Mapping) and row.get("id"))
     known_targets.update(str(row.get("target")) for row in observation.get("production_priority") or []
                          if isinstance(row, Mapping) and row.get("target"))
+    specs = []
+    # Include direct dependencies, without pulling the entire tech tree into a queue query.
+    work_targets = set(target_filter)
+    for name in sorted(target_filter & known_targets):
+        spec = get_target(name, race=race)
+        if spec is None:
+            continue
+        specs.append(spec)
+        for req in spec.prerequisites:
+            work_targets.update((req,) if req == spec.morph_from else prerequisite_keys(req, race=race))
+        if spec.mechanism == "larva":
+            work_targets.update(prerequisite_keys(spec.produced_at, race=race))
+        elif spec.produced_at or spec.morph_from:
+            work_targets.add(spec.produced_at or spec.morph_from)
+        work_targets.update(unit_source_names(spec, race=race))
 
     def wanted(action: str, target: str) -> bool:
         return (not action_filter or action in action_filter) and (
-            not target_filter or target in target_filter
+            not target_filter or target in work_targets
         )
 
     priority = [
         dict(row) for row in observation.get("production_priority") or []
         if isinstance(row, Mapping)
         and (wanted(str(row.get("action") or ""), str(row.get("target") or ""))
-             or str(row.get("to") or "") in target_filter
+             or str(row.get("to") or "") in work_targets
              and (not action_filter or row.get("action") in action_filter))
     ]
     detail_targets = set(target_filter)
@@ -409,8 +558,6 @@ def query_production_state(
                           if isinstance(row, Mapping) and row.get("id") in target_filter and row.get("type"))
     related_facilities = set(detail_targets)
     if target_filter:
-        from sc2bench_env.catalog.registry import get_target
-        from sc2bench_env.catalog.prerequisites import prerequisite_keys
         pending = list(detail_targets)
         visited = set()
         while pending:
@@ -423,6 +570,10 @@ def query_production_state(
                     related_facilities.add(equivalent)
                     pending.append(equivalent)
             spec = get_target(target, race=race)
+            if spec is not None and spec.mechanism == "larva":
+                # The town hall queue trains Queens. Its slots do not produce larvae.
+                related_facilities.add("larva")
+                continue
             producer = (spec.produced_at or spec.morph_from) if spec is not None else ""
             if producer:
                 related_facilities.add(producer)
@@ -431,8 +582,6 @@ def query_production_state(
                     pending.append(producer)
             if spec is not None and spec.mechanism in {"unit_morph", "merge"}:
                 related_facilities.add(target + "_source")
-            if spec is not None and spec.mechanism == "larva":
-                related_facilities.add("larva")
     larva_available = None
     for row in observation.get("production") or []:
         if not isinstance(row, Mapping):
@@ -450,7 +599,7 @@ def query_production_state(
     infrastructure = {
         str(name): dict(row) if isinstance(row, Mapping) else row
         for name, row in buildings.items()
-        if not target_filter or str(name) in related_facilities
+        if not target_filter or str(name) in related_facilities or str(name) in work_targets
     } if isinstance(buildings, Mapping) else {}
     capacity = observation.get("production")
     hidden_capacity = {"occupied_slots", "queue_capacity", "queued_orders", "free_queue_positions"}
@@ -460,12 +609,12 @@ def query_production_state(
                 if isinstance(capacity, (list, tuple)) else None)
     training = observation.get("training")
     research = observation.get("research")
-    from sc2bench_env.catalog.registry import get_target
+    work_targets.update(detail_targets)
+
     def construction_wanted(name):
         spec = get_target(name, race=race)
         action = "morph_townhall" if spec is not None and spec.action == "morph_townhall" else "build"
-        return (not action_filter or action in action_filter) and (
-            not target_filter or name in detail_targets)
+        return wanted(action, name)
     observed_work = {
         "construction": {name: row["under_construction"] for name, row in buildings.items()
                          if isinstance(row, Mapping) and type(row.get("under_construction")) is int
@@ -485,8 +634,14 @@ def query_production_state(
         "infrastructure": infrastructure,
         "production_capacity": capacity,
         "observed_work": observed_work,
-        "larva_available": larva_available,
+        "larva_available": larva_available if not target_filter or "larva" in related_facilities else None,
     }
+    rows = {row.get("facility"): row for row in capacity or ()}
+    compatible = [entry for spec in specs if spec.action == "train"
+                  and (not action_filter or "train" in action_filter)
+                  for entry in _training_capacity(spec, rows, observation, race=race, larva=larva_available)]
+    if compatible:
+        result["target_capacity"] = compatible
     unknown = sorted(target_filter - known_targets)
     if unknown:
         result["unknown_targets"] = unknown
@@ -570,7 +725,9 @@ def run_query(
             if name == "query_research_data":
                 return query_research_data(list(arguments.get("names") or []), race=selected)
             if name == "query_prerequisite_path":
-                return query_prerequisite_path(str(arguments.get("target") or ""), race=selected)
+                own_race = (observation.get("game") or {}).get("race") or race
+                return query_prerequisite_path(str(arguments.get("target") or ""), race=selected,
+                                               observation=observation if selected == own_race else None)
             return query_race_data(selected)
     except ValueError as exc:
         return {"error": str(exc)}

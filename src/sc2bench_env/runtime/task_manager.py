@@ -1066,6 +1066,8 @@ class TaskManager:
                 "reason": demand.failure_reason,
                 **({"style": demand.style} if demand.style else {}),
             }
+            if demand.action == "scout" and "scout_progress" in update.details:
+                event["scout_progress"] = update.details["scout_progress"]
             if demand.action == "combat":
                 event["group"] = demand.group
                 event["requested"] = dict(demand.units or {})
@@ -1217,6 +1219,8 @@ class TaskManager:
                 event["to"] = demand.to
             if demand.route:
                 event["route"] = route_payload(demand.route)
+            if demand.action == "scout" and "scout_progress" in update.details:
+                event["scout_progress"] = update.details["scout_progress"]
             self._push_event(event)
             return
         elif demand.action == "combat" and state == DemandState.COMPLETED:

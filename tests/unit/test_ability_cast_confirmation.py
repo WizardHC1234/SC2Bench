@@ -167,4 +167,4 @@ def test_free_tumor_spread_does_not_wait_for_a_queen_or_energy():
 def test_common_observation_guide_explains_actual_record_ambiguities(race):
     guide = default_prompt_parts(race).observation_rules
     assert "supply reserved for units in production" in guide
-    assert "assignment/saturation" in guide and "under construction" in guide
+    assert "Harvesters (current/ideal)" in guide and "under construction" in guide

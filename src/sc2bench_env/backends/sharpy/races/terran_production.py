@@ -86,7 +86,7 @@ def read_production_capacity(ai, adapter):
                    and getattr(s, "build_progress", 0) >= 1]
         grounded = [s for s in parents if getattr(s, "is_flying", None) is False]
         unknown = any(not isinstance(getattr(s, "is_flying", None), bool) for s in parents)
-        capacity = occupied = free = tech_free = tech_hosts = reactor_hosts = 0
+        capacity = occupied = free = tech_free = reactor_free = tech_hosts = reactor_hosts = 0
         queue_capacity = queued_orders = free_queue_positions = 0
         for parent in grounded:
             tag = getattr(parent, "add_on_tag", None)
@@ -106,6 +106,7 @@ def read_production_capacity(ai, adapter):
             queued_orders += min(MAX_TRAIN_QUEUE, len(orders))
             free_queue_positions += max(0, MAX_TRAIN_QUEUE - len(orders))
             tech_free += (slots - busy) if techlab else 0
+            reactor_free += (slots - busy) if reactor else 0
             tech_hosts += int(techlab)
             reactor_hosts += int(reactor)
         row = {"facility": facility, "ready_grounded": len(grounded),
@@ -114,10 +115,23 @@ def read_production_capacity(ai, adapter):
                "free_slots": free, "free_techlab_slots": tech_free,
                "queue_capacity": queue_capacity, "queued_orders": queued_orders,
                "free_queue_positions": free_queue_positions}
+        if facility != "command_center":
+            row["free_reactor_slots"] = reactor_free
         if unknown:
             row.update({key: None for key in row if key != "facility"})
         rows.append(row)
     return rows
+
+
+def mule_mineral_lines(zones):
+    """Eligible lines at this instant. Sampling a mineral is execution-only."""
+    for zone in zones:
+        if not getattr(zone, "is_ours", False) or getattr(zone, "is_under_attack", False):
+            continue
+        fields = getattr(zone, "mineral_fields", None)
+        townhall = getattr(zone, "our_townhall", None)
+        if fields is not None and fields.exists and townhall is not None and townhall.is_ready:
+            yield fields
 
 
 def read_ability_facts(ai, buildings, adapter):
@@ -141,7 +155,9 @@ def read_ability_facts(ai, buildings, adapter):
         if float(getattr(depot, "health", 0.0) or 0.0) > 0
         and BuffId.SUPPLYDROP not in (getattr(depot, "buffs", ()) or ())
     )
+    zones = getattr(getattr(ai, "zone_manager", None), "expansion_zones", None)
     return {"orbital_count": int(buildings.get("orbital_command", 0)),
+            "mule_target_count": None if zones is None else sum(1 for _ in mule_mineral_lines(zones)),
             "orbital_energies": [round(energy, 1) for energy in energies],
             "scan_ready": ready, "mule_ready": ready,
             "supply_drop_ready": min(ready, supply_drop_targets),

@@ -41,7 +41,7 @@ def test_capacity_counts_attached_ready_addons_and_shared_slots():
     assert rows['barracks'] == dict(facility='barracks', ready_grounded=3,
         techlab_hosts=1, reactor_hosts=1, capacity=4, occupied_slots=2,
         free_slots=2, queue_capacity=15, queued_orders=4,
-        free_queue_positions=11, free_techlab_slots=1)
+        free_queue_positions=11, free_techlab_slots=1, free_reactor_slots=1)
     assert rows['factory']['free_slots'] == 0
 
 
@@ -53,6 +53,21 @@ def test_capacity_excludes_unfinished_flying_and_unfinished_addons():
     assert rows['starport']['ready_grounded'] == 1
     assert rows['starport']['capacity'] == 1
     assert rows['starport']['free_slots'] == 0
+
+
+def test_production_query_distinguishes_idle_slots_by_attachment():
+    from sc2bench_env.adapters.llm.tool_results import render_tool_result
+    from sc2bench_env.runtime.query_tools import query_production_state
+
+    rows = capacity(building('factory', 1),
+                    building('factory', 2, addon=12, orders=[1]),
+                    building('factory_techlab', 12),
+                    building('factory', 3, addon=13, orders=[1]),
+                    building('factory_reactor', 13))
+    result = query_production_state({'production': list(rows.values())}, targets=['siege_tank'])
+    text = render_tool_result('query_production_state', result)
+    assert 'factory 3 (free slots 2/4, standard 1/1, Tech Lab 0/1, Reactor 1/2)' in text
+    assert 'barracks' not in text
 
 
 def test_townhall_variants_share_scv_capacity_and_morph_orders_occupy_it():
@@ -129,13 +144,13 @@ def test_context_deduplicates_only_matching_events_and_keeps_raw_inputs():
                     'events': [event, other]}
         originals = copy.deepcopy((obs, feedback))
         user = platform_messages('rules', obs, feedback)[1]['content']
-        assert user.count('train_completed') == 2
-        assert 'Count: 3' in user and 'Count: 4' in user
+        assert user.count('Training completed:') == 2
+        assert 'marine 3' in user and 'marine 4' in user
         assert 'train: accepted' in user
         assert (obs, feedback) == originals
         feedback['events'] = [event, event, event]
         user = platform_messages('rules', obs, feedback)[1]['content']
-        assert user.count('train_completed') == 3  # preserve equal event occurrences
+        assert user.count('Training completed: marine 3') == 3
     finally:
         env.close()
 
@@ -149,7 +164,9 @@ def test_unit_catalog_is_queryable_without_embedding_every_unit_in_the_prompt():
         assert not re.search(
             rf"(?<![a-z0-9_]){re.escape(spec.name)}(?![a-z0-9_])", prompt
         )
-    assert "Knowledge tools for static game data" in prompt
+    assert "If you're unsure about game data" in prompt
+    assert "you can look it up with Knowledge tools" in prompt
+    assert "If you need more detail about the current match, you can use Read tools" in prompt
 
 
 def test_real_snapshot_reader_wires_capacity_and_race_into_environment():

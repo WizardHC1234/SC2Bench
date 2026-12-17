@@ -71,13 +71,15 @@ def consolidated_receipts(adapter: LLMAdapter, entries: Sequence[tuple[ToolCall,
             last = entries[final_queue][1].data["production_tasks"]
             if len(queue) <= len(last) and queue == last[:len(queue)]:
                 data.pop("production_tasks")
-                references.append(f"Queue after this call: first {len(queue)} rows of the final queue below.")
+                references.append(f"Queue: first {len(queue)} row{'s' if len(queue) != 1 else ''} below."
+                                  if queue else "Queue: empty.")
         native = data.get("production_in_progress")
         if (final_native is not None and i < final_native
                 and isinstance(native, dict)
                 and native == entries[final_native][1].data["production_in_progress"]):
             data.pop("production_in_progress")
-            references.append("Native production: same as the final snapshot below.")
+            if any(value is None or value for value in native.values()):
+                references.append("Observed work unchanged.")
         if references:
             short = adapter.render_tool_result(call, ToolResult(
                 status=result.status, data=data, decision_boundary=result.decision_boundary,

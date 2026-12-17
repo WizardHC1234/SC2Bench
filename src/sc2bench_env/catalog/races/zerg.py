@@ -159,8 +159,8 @@ def _combat(name: str, *, description: str) -> TargetSpec:
 
 
 ZERG_TARGETS: Tuple[TargetSpec, ...] = (
-    _building("hatchery", description="Town hall, larva and mining capacity. Does not require creep. A completed Hatchery provides 4 supply. Lair and Hive keep that same 4; morphing does not add more.", minerals=300, seconds=71),
-    _building("extractor", description="Gas mining structure on a geyser. Does not require creep.", minerals=25, seconds=21, prerequisites=("hatchery",)),
+    _building("hatchery", description="Drones deliver resources here. A Hatchery generates larva and can be built off creep. Morphing into a Lair or Hive preserves its supply contribution.", minerals=300, seconds=71),
+    _building("extractor", description="Lets Drones harvest gas from a geyser. Does not require creep.", minerals=25, seconds=21, prerequisites=("hatchery",)),
     _building("spawning_pool", description="Zergling and Queen tech.", minerals=200, seconds=46, prerequisites=("hatchery",)),
     _building("evolution_chamber", description="Ground upgrades.", minerals=75, seconds=25, prerequisites=("hatchery",)),
     _building("spine_crawler", description="Static ground weapon. It roots on creep and is not uprooted.", minerals=100, seconds=36, prerequisites=("spawning_pool",)),
@@ -299,11 +299,11 @@ _TARGET_TABLE_LEGEND = (
 
 _TARGET_NOTES = {
     "build": (
-        "- A completed Hatchery, Lair or Hive provides 4 supply. Morphing among them does not add more. A completed Overlord adds 8 supply and is a train target, not an automatic building.",
+        "- Town hall morphs preserve the supply cap. Use train for Overlords, which provide supply on completion.",
         "- A Drone constructs a separate Lurker Den. Greater Spire morphs a Spire. Creep tumors use spawn_creep_tumor. nydus_network is knowledge only; its exit is not supported.",
     ),
     "train": (
-        "- Drones, Overlords and army units except Queens, morphs and the Queen itself come from larva at a Hatchery, Lair or Hive.",
+        "- Drones, Overlords and most army units hatch from larva. Hatcheries, Lairs and Hives train Queens directly.",
         "- Baneling, Ravager, Lurker, Overseer and Brood Lord morph existing units. They do not train the source unit.",
         "- Two Zerglings or Banelings use 1 supply. The supply column shows 1.",
     ),
@@ -313,7 +313,7 @@ _TARGET_NOTES = {
 }
 
 _PROMPT_DESCRIPTIONS = {
-    "hatchery": "Town hall and larva.",
+    "hatchery": "Resource drop-off point and larva generation.",
     "extractor": "Gas mining structure.",
     "spawning_pool": "Zergling and Queen tech.",
     "evolution_chamber": "Ground upgrades.",

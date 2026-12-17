@@ -33,8 +33,11 @@ def test_prompt_teaches_game_basics_without_preset_strategy_or_duration():
     prompt = render_system_prompt()
     for phrase in (
         "time limit results in a Tie", "total supply is capped at 200",
-        "unfinished ones provide no supply", "can each use one add-on",
-        "compatible producer", "available mineral or gas worker capacity",
+        "supply providers raise the cap on completion", "at most one add-on at a time, either a Reactor or a Tech Lab",
+        "Each Orbital Command has its own energy reserve shared by scans, MULEs and Supply Drops",
+        "compatible producer", "Beyond saturation", "Shifting workers to gas can reduce mineral income",
+        "can resume work when construction finishes", "Harvesters (current/ideal)",
+        "Only completed bases and gas structures contribute to the ideal counts",
     ):
         assert phrase.lower() in prompt.lower()
     for old_contract in ("Strategy.md", "to_count", "set_wake_event", "move_group", "1800-second"):
@@ -43,12 +46,12 @@ def test_prompt_teaches_game_basics_without_preset_strategy_or_duration():
 
 def test_missing_visible_enemies_has_one_search_hint_not_guaranteed_hidden_base():
     prompt = render_system_prompt()
-    hint = "Fog may hide surviving enemies"
+    hint = "Fog may hide surviving enemies, including flying structures"
     assert hint in ROLE_RULES
     assert prompt.count(hint) == 1
     assert hint not in DECISION_REQUEST
-    assert "flying structures" in ROLE_RULES
-    assert "Observation.terminated/result" in ROLE_RULES
+    assert "including flying structures" in ROLE_RULES
+    assert "Observation.terminated/result" not in ROLE_RULES
     for invented_fact in ("there is a base in", "zone_1", "remaining_enemy_count"):
         assert invented_fact not in ROLE_RULES
 

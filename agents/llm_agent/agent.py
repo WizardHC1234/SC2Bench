@@ -3,6 +3,7 @@ from __future__ import annotations
 
 
 import inspect
+from copy import deepcopy
 import json
 import math
 import time
@@ -270,7 +271,7 @@ class LLMAgent:
             error_type = response.get("error")
             status = response.get("http_status")
             failures.append({
-                "messages": self.messages, "tools": list(self._sent_tools),
+                "messages": deepcopy(self.messages), "tools": deepcopy(self._sent_tools),
                 "session_scope": (
                     "decision" if self.conversation_mode == "per_decision" else "episode"
                 ),

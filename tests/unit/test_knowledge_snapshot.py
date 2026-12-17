@@ -16,6 +16,27 @@ from sc2bench_env.runtime.query_tools import (
 )
 
 
+@pytest.mark.parametrize("version, data_version, supply", [
+    ("4.10.0.75689", "B89B5D6FA7CBF6452E721311BFBC6CB2", 6),
+    ("5.0.16.97563", "F364D7C8BB1A0444ABC9BEE547B3FBB3", 4),
+    ("5.0.17.98745", "7360F2797C4A59583C27507DFCCC48C6", 6),
+])
+def test_race_descriptions_agree_with_versioned_tool_results(version, data_version, supply):
+    from sc2bench_env.catalog.knowledge import game_data
+
+    snapshot = require_snapshot_match(game_version=version, data_version=data_version,
+                                      base_build=int(version.split(".")[-1]))
+    with game_data(snapshot):
+        halls = query_building_data(["hatchery", "lair", "hive"], race="zerg")
+        assert [row["food_provided"] for row in halls["results"]] == [supply] * 3
+        text = render_tool_result("query_building_data", halls)
+        assert f"Supply provided when complete: {supply}" in text
+        assert "4 supply" not in text and "6 supply" not in text
+        archon = render_tool_result("query_unit_data", query_unit_data(["archon"], race="protoss"))
+        assert "8.57 seconds" in archon and "group_0" in archon
+        assert "build_time" not in archon and "1766" not in archon
+
+
 def test_linux_profile_uses_its_extracted_snapshot():
     profile = json.loads(Path("data/sc2/profiles/linux_official.json").read_text(encoding="utf-8"))
     assert profile["status"] == "extracted"
@@ -46,6 +67,36 @@ def test_bound_snapshot_is_recorded_and_a_mismatch_is_refused():
     assert fields["knowledge_snapshot_hash"]
     with pytest.raises(RuntimeError, match="no knowledge snapshot"):
         require_snapshot_match(game_version="4.10.0.0", data_version="missing", base_build=1)
+
+
+def test_building_unlocks_separate_host_requirements_from_additional_tech():
+    result = query_building_data(["Barracks", "barracks_techlab", "barracks_reactor", "invalid_name"])
+    host, lab, reactor, unknown = result["results"]
+    assert host["unlocks"]["units"]["marauder"] == ["barracks_techlab"]
+    assert lab["unlocks"]["units"] == {"marauder": [], "ghost": ["ghost_academy"]}
+    assert set(lab["unlocks"]["research"]) == {"stimpack", "combat_shield", "concussive_shells"}
+    assert "unlocks" not in reactor and "unlocks" not in unknown
+    text = render_tool_result("query_building_data", {"results": [lab]})
+    assert "ghost (also requires ghost_academy)" in text
+    assert "Unlocks research: stimpack, combat_shield, concussive_shells" in text
+
+
+def test_building_unlocks_follow_race_dependencies_and_available_research(monkeypatch):
+    from sc2bench_env.catalog import knowledge
+
+    core = query_building_data(["cybernetics_core"], race="protoss")["results"][0]
+    assert core["unlocks"]["units"]["stalker"] == ["gateway"]
+    assert core["unlocks"]["research"]["warp_gate"] == []
+    hatch, pool = query_building_data(["hatchery", "spawning_pool"], race="zerg")["results"]
+    assert "zergling" not in hatch["unlocks"]["units"]
+    assert pool["unlocks"]["units"]["zergling"] == []
+    assert pool["unlocks"]["research"]["adrenal_glands"] == ["hive"]
+    original = knowledge.upgrade_row
+    monkeypatch.setattr(knowledge, "upgrade_row", lambda race, name: (
+        None if name == "stimpack" else original(race, name)
+    ))
+    lab = query_building_data(["barracks_techlab"])["results"][0]
+    assert "stimpack" not in lab["unlocks"]["research"]
 
 
 def test_unit_query_includes_client_combat_and_unknown_proto_gaps():

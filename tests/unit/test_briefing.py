@@ -164,7 +164,7 @@ def test_later_session_turn_keeps_self_contained_game_identity():
         assert "own race terran" in later and "enemy race " in later
         assert "Time 00:05/10:00;" in later
         assert "remaining)" not in later
-        assert "Bank:" in later and "free " in later
+        assert "Current stockpile:" in later and "Available:" in later
         assert "[Decision Request]" not in later
         assert "[Decision]" not in later
     finally:
@@ -199,12 +199,43 @@ def test_public_agent_view_keeps_owned_base_resources_when_rendered_again():
         text = platform_turn_messages(
             public, env.latest_feedback, env.config.race if env.config else "terran",
         )[1]["content"]
-        assert "Base resources:" in text
-        assert "- zone_0: minerals " in text
-        assert "gas structures " in text
-        assert "free geysers " in text
+        economy = text.split("[Economy]", 1)[1].split("[Production]", 1)[0]
+        assert "deposits" not in economy
+        zones = text.split("[Relevant Zones]", 1)[1]
+        assert "Remaining resource deposits: minerals " in zones
+        assert "Free geysers:" in zones
     finally:
         env.close()
+
+
+def test_stockpile_excludes_deposits_and_missing_sight_is_not_depletion():
+    for race, workers, unit in (("terran", "SCVs", "marine"), ("protoss", "Probes", "zealot"),
+                                ("zerg", "Drones", "zergling")):
+        text = render_brief_observation_text({
+            "game": {"race": race},
+            "economy": {"minerals": 66, "vespene": 314, "worker_count": 10, "army_supply": 50,
+                        "mineral_income_per_minute": 0, "vespene_income_per_minute": 313},
+            "zone_state": [{"zone_id": "zone_0", "known_owner": "self"},
+                           {"zone_id": "zone_1", "known_owner": "self"},
+                           {"zone_id": "zone_2", "known_owner": "unconfirmed",
+                            "own_contents": {"units": {unit: 1}}}],
+            "map_control": {"base_resources": [
+                {"zone_id": "zone_2", "resource_visibility": "visible", "minerals_remaining": 4980},
+                {"zone_id": "zone_0", "resource_visibility": "visible",
+                 "minerals_remaining": 0, "vespene_remaining": 1364},
+                {"zone_id": "zone_1", "resource_visibility": "partial", "minerals_remaining": 9000},
+            ]},
+        })
+        economy = text.split("[Economy]")[1].split("[Production]")[0]
+        assert "Current stockpile: 66 minerals, 314 gas" in economy
+        assert "Collection rate: 0 minerals/min, 313 gas/min" in economy
+        assert f"Workers: 10 {workers}" in economy and "Army supply (including production): 50" in economy
+        assert "1364" not in economy and "4980" not in economy
+        zones = text.split("[Relevant Zones]")[1]
+        assert "minerals depleted, gas 1364" in zones.split("- zone_1")[0]
+        assert "Remaining resource deposits: unknown" in zones.split("- zone_1")[1].split("- zone_2")[0]
+        assert "9000" not in zones
+        assert "minerals 4980, gas unknown" in zones.split("owner unconfirmed")[1]
 
 
 def test_brief_observation_marks_blockers_and_omitted_zones_without_duplicate_facilities():
@@ -240,7 +271,7 @@ def test_brief_observation_marks_blockers_and_omitted_zones_without_duplicate_fa
     }
     text = render_brief_observation_text(observation)
     assert "SUPPLY BLOCKED" in text
-    assert "Base resources:" in text and "- zone_0: minerals 6000" in text
+    assert "Remaining resource deposits: minerals 6000" in text
     assert "4 items remaining" in text
     assert "waiting for insufficient available supply" in text or "waiting for supply" in text
     assert (
@@ -252,7 +283,8 @@ def test_brief_observation_marks_blockers_and_omitted_zones_without_duplicate_fa
     )[0]
     assert "supply_depot: ready 1" in infrastructure
     assert "barracks: ready 1" in infrastructure
-    assert "slot" not in text.lower()
+    assert "Free training slots (free/total): barracks 0/1" in text
+    assert "slot" not in infrastructure.lower()
 
 
 def test_zerg_brief_separates_overlords_from_controllable_army():
@@ -290,6 +322,6 @@ def test_brief_production_summarizes_cancellable_and_blocked_work():
 
     text = render_brief_observation_text(observation)
 
-    assert "Not started and cancellable: 7" in text
-    assert "Blocked work: supply 6; resources 1" in text
+    assert "Unstarted and cancellable: 7" in text
+    assert "Blocked items: 6 awaiting supply; 1 awaiting resource budget" in text
     assert "cancellable 6" in text

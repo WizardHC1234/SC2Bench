@@ -5,6 +5,10 @@ from sc2.ids.unit_typeid import UnitTypeId
 from sc2.position import Point2
 
 
+def is_placement_rejection(name: str) -> bool:
+    return name in {"CouldntReachTarget", "CantFindPlacementLocation"} or name.startswith("CantBuild")
+
+
 class BuildLocationRecovery:
     def _remember_build(self, worker, position):
         data = getattr(self.ai, "_game_data", None)
@@ -26,7 +30,7 @@ class BuildLocationRecovery:
                 name = ActionResult(error.result).name
             except ValueError:
                 continue
-            if name not in {"CouldntReachTarget", "CantFindPlacementLocation"} and not name.startswith("CantBuild"):
+            if not is_placement_rejection(name):
                 continue
             rejected = getattr(self.ai, "bench_rejected_build_locations", None)
             if rejected is None:

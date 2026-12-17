@@ -89,7 +89,7 @@ def test_prompt_hides_fake_ability_durations() -> None:
 def test_prompt_explains_completion_and_game_restrictions() -> None:
     prompt = render_system_prompt()
     assert "Tech Lab unlocks advanced units or research" in prompt
-    assert "total supply is capped at 200" in prompt
+    assert "total supply is capped at 200" in prompt.lower()
     from sc2bench_env.interface.platform_rules import ACTION_RULES
     assert "construction or the structure morph starts" in ACTION_RULES["build"]
     assert "count is the minimum number of additional target units" in ACTION_RULES["train"]

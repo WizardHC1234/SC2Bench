@@ -32,7 +32,7 @@ def test_worker_count_names_the_race_specific_worker(race, label):
     assert f"Workers ({label}): 12" in text
     assert "Mineral workers: 9 / saturation 16" in text
     assert "Vespene workers: 3 / saturation 3" in text
-    assert "Other workers: 0" in text
+    assert "Workers not gathering: 0" in text
 
 
 def test_model_input_has_no_serialized_json_and_keeps_unknown_zero_empty_distinct():
@@ -50,8 +50,8 @@ def test_model_input_has_no_serialized_json_and_keeps_unknown_zero_empty_distinc
         original = copy.deepcopy(obs.to_dict())
         user = platform_messages("rules", original, {"receipts": [], "events": []})[1]["content"]
         assert "{" not in user and "}" not in user and '"marine"' not in user
-        assert "Income/min: minerals unknown" in user
-        assert "Nearby enemies: none" in user
+        assert "Collection rate: unknown minerals/min" in user
+        assert "Visible enemies nearby now: none" in user
         assert "Members with active weapon cooldown" not in user
         assert "Peak loaded units" not in user and "Drop unloaded" not in user
         assert "Originally requested" not in user
@@ -160,7 +160,7 @@ def test_groups_sorted_numerically_and_scout_route_remains_ordered():
     assert text.index("group_0:") < text.index("group_2:") < text.index("group_10:")
     assert "group_0: none" in text
     assert "Route: zone_9 -> zone_2 -> zone_5" in text
-    assert "Moving to: zone_2" in text and "Waypoint index: 1" in text
+    assert "Moving to: zone_2" in text and "Zone centers observed: 1/3" in text
 
 
 def test_automatic_attack_to_defend_transition_is_explicit():

@@ -36,9 +36,11 @@ from agents.react_agent.benchmark_runtime import (
     reasoning_options,
 )
 from agents.react_agent.token_counting import ReferenceTokenCounter, DEFAULT_TOKENIZER_DIR
+from agents.react_agent.agent import DEFAULT_TEMPERATURE
+from agents.react_agent.prompts import add_guidance_argument, guidance_settings
 from agents.llm_agent.config import parse_temperature
 from agents.llm_agent.skills import AVAILABLE_SKILLS, load_skill, skill_race
-from agents.react_agent.compacting_agent import SUMMARY_INSTRUCTION
+from agents.react_agent.compacting_agent import SUMMARY_INSTRUCTION, SUMMARY_SYSTEM
 
 
 
@@ -293,7 +295,7 @@ def main(argv=None):
     parser.add_argument("--max-attempts-per-task", type=int, default=10)
     parser.add_argument("--record-dir", type=Path, required=True)
     parser.add_argument("--tokenizer-dir", type=Path, default=DEFAULT_TOKENIZER_DIR)
-    parser.add_argument("--temperature", type=parse_temperature)
+    parser.add_argument("--temperature", type=parse_temperature, default=DEFAULT_TEMPERATURE)
     parser.add_argument("--trigger-tokens", type=int, default=32768)
     parser.add_argument("--keep-recent-decisions", type=int, default=4)
     parser.add_argument("--summary-max-tokens", type=int, default=1600)
@@ -302,6 +304,9 @@ def main(argv=None):
                         help="Use a built-in strategic reference throughout each game")
     parser.add_argument("--pregame-strategy", action="store_true",
                         help="Generate a separate initial strategy with the same model before each game")
+    parser.add_argument("--pregame-thinking", action="store_true",
+                        help="Request thinking during strategy generation only, leaving gameplay settings unchanged")
+    add_guidance_argument(parser)
     parser.add_argument("--api-timeout", type=float, default=600)
     parser.add_argument("--api-attempts", type=int, default=5)
     parser.add_argument("--backend", choices=["sharpy", "fake"], default="sharpy")
@@ -317,6 +322,8 @@ def main(argv=None):
         parser.error("Parallelism and attempt limit must be positive")
     if args.pregame_strategy and args.skill != "none":
         parser.error("--pregame-strategy and --skill cannot be combined")
+    if args.pregame_thinking and not args.pregame_strategy:
+        parser.error("--pregame-thinking requires --pregame-strategy")
     try:
         suite = BenchmarkSuite.load(args.suite).with_overrides(terran_formation=args.terran_formation)
         tasks = make_tasks(suite)
@@ -328,8 +335,7 @@ def main(argv=None):
     if args.model_key is None:
         args.model_key = json.loads(args.config.read_text(encoding="utf-8-sig")).get("default_model_key", "deepseek-v4-flash")
     model = dict(load_model(args.config, args.model_key))
-    if args.temperature is not None:
-        model["temperature"] = args.temperature
+    model["temperature"] = args.temperature
     temperature = model.get("temperature", .2)
     if type(temperature) not in (int, float) or not math.isfinite(temperature) or temperature < 0:
         parser.error("temperature must be a finite nonnegative number")
@@ -354,7 +360,8 @@ def main(argv=None):
     public_maps = {task["config"].map_name for task in tasks}
     formation_modes = sorted({task["config"].terran_formation for task in tasks})
     public_map_name = next(iter(public_maps)) if len(public_maps) == 1 else None
-    skill_settings = {"skill": loaded_skill[0] if loaded_skill else "none"}
+    skill_settings = {"skill": loaded_skill[0] if loaded_skill else "none",
+                      **guidance_settings(args.strategic_guidance)}
     if loaded_skill:
         skill_settings.update(
             skill_sha256=hashlib.sha256(loaded_skill[1].encode("utf-8")).hexdigest(),
@@ -367,14 +374,19 @@ def main(argv=None):
                    api_timeout=args.api_timeout, api_attempts=args.api_attempts,
                    debug_logs=args.debug_logs, debug_requests=args.debug_requests,
                    backend=args.backend, direct_http=args.direct_http, temp_dir=str(ROOT / "temp"),
-                   pregame_strategy=args.pregame_strategy, public_map_name=public_map_name)
+                   pregame_strategy=args.pregame_strategy, pregame_thinking=args.pregame_thinking,
+                   public_map_name=public_map_name,
+                   strategic_guidance=args.strategic_guidance)
     options.update(reasoning)
     options.update(skill_name=skill_settings["skill"], skill_sha256=skill_settings.get("skill_sha256"))
     from agents.react_agent.initialization import metadata as initialization_metadata
-    initialization = initialization_metadata() if args.pregame_strategy else None
+    initialization = (initialization_metadata(strategic_guidance=args.strategic_guidance,
+                                             thinking_requested=args.pregame_thinking or reasoning["thinking_requested"])
+                      if args.pregame_strategy else None)
     if args.dry_run:
         print(json.dumps({"suite_id": suite.to_dict()["suite_id"], "expected_valid_games": len(tasks),
                           "case_count": len(suite.to_dict()["cases"]), "max_parallel": args.max_parallel,
+                          "backend": args.backend,
                           "schedule": "repetition_major; native rolling queue; failed task appended unchanged",
                           "max_attempts_per_task": args.max_attempts_per_task,
                           "model": model["model_name"], "temperature": model.get("temperature", .2),
@@ -391,15 +403,12 @@ def main(argv=None):
 
     HERE.mkdir(parents=True, exist_ok=True)
     import psutil
-    atomic_json(HERE / "process.json", {
-        "coordinator_pid": os.getpid(), "coordinator_create_time": psutil.Process(os.getpid()).create_time(),
-        "started_at": now(), "command": sys.argv, "workspace": str(ROOT),
-    })
 
     matches = HERE / "matches"
     metadata = {"name": "react_agent", "version": "1", "kind": "llm", "model": model["model_name"],
                 "implementation": "agents.react_agent.compacting_agent.CompactingReActAgent",
                 "model_requested": model["model_name"], "settings": {
+                    "backend": args.backend,
                     "temperature": model.get("temperature", .2), "thinking": reasoning["thinking_requested"],
                     "reasoning_effort": reasoning["reasoning_effort"], "direct_http": args.direct_http, "skill": skill_settings["skill"],
                     "conversation_mode": "full_session", "api_timeout": args.api_timeout, "max_api_attempts": args.api_attempts,
@@ -425,16 +434,23 @@ def main(argv=None):
 
 
     with coordinator_lock(HERE / "run.lock"):
+        existing_suite = HERE / "suite.json"
+        if existing_suite.exists() and BenchmarkSuite.load(existing_suite).sha256 != suite.sha256:
+            raise ValueError("Record directory belongs to a different suite")
         metadata["settings"].update(tokenizer_assets=counter.asset_hashes,
                                     debug_logs=args.debug_logs, debug_requests=args.debug_requests)
         ensure_run_identity(matches, suite, metadata, service_url=model["api_url"])
         if loaded_skill:
             save_skill_snapshot(HERE, loaded_skill[1], skill_settings["skill_sha256"])
-        existing_suite = HERE / "suite.json"
-        if existing_suite.exists() and BenchmarkSuite.load(existing_suite).sha256 != suite.sha256:
-            raise ValueError("Record directory belongs to a different suite")
+        attempted, valid = previous_attempts(matches, tasks)
+        atomic_json(HERE / "process.json", {
+            "coordinator_pid": os.getpid(), "coordinator_create_time": psutil.Process(os.getpid()).create_time(),
+            "started_at": now(), "command": sys.argv, "workspace": str(ROOT),
+        })
         atomic_json(existing_suite, suite.to_dict())
         atomic_json(HERE / "protocol.json", {
+            "backend": args.backend, "suite_sha256": suite.sha256,
+            "agent_source_sha256": metadata["agent_source_sha256"],
             "model": model["model_name"], "temperature": model.get("temperature", .2),
             "thinking": reasoning["thinking_requested"], "reasoning_effort": reasoning["reasoning_effort"],
             "direct_http": args.direct_http, "trigger_tokens": TRIGGER_TOKENS,
@@ -443,13 +459,13 @@ def main(argv=None):
             "summary_max_output_tokens": SUMMARY_MAX_TOKENS, "max_parallel": args.max_parallel,
             "tokenizer_assets": counter.asset_hashes, "tokenizer_directory": str(tokenizer_dir),
             "source_fingerprints": __import__("sc2bench_env.recording.trajectory", fromlist=["source_fingerprints"]).source_fingerprints(),
+            "summary_system": SUMMARY_SYSTEM,
             "summary_instruction": SUMMARY_INSTRUCTION.format(max_tokens=SUMMARY_MAX_TOKENS),
             "debug_logs": args.debug_logs, "debug_requests": args.debug_requests,
             "pregame_strategy": args.pregame_strategy, "initialization": initialization,
             **skill_settings,
             "initialization_public_map_name": public_map_name,
         })
-        attempted, valid = previous_attempts(matches, tasks)
         started = datetime.now(timezone.utc)
         batch_id = uuid4().hex
         batch_dir = matches / f"batch_{started.strftime('%y%m%d_%H%M%S')}_{batch_id[:8]}"

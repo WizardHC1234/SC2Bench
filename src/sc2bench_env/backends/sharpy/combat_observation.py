@@ -1,6 +1,60 @@
 """Observable army activity, independent of tactical decisions."""
 
+from collections import Counter
+from statistics import median
+
 GROUP_ENEMY_OBSERVATION_RADIUS = 15.0
+REGROUP_RADIUS = 10.0
+
+
+def member_zones(members, registry):
+    """Count on-map members by nearest expansion, largest count first."""
+    if not registry or not members:
+        return {}
+    centers = [(key, registry.center_for(key)) for key in registry.zone_ids]
+    centers = [(key, xy) for key, xy in centers if xy is not None]
+    if not centers:
+        return {}
+    counts = Counter()
+    for unit in members:
+        x, y = unit.position
+        zone, _ = min(centers, key=lambda item: (item[1][0]-x)**2 + (item[1][1]-y)**2)
+        counts[zone] += 1
+    return dict(sorted(counts.items(), key=lambda item: (-item[1], item[0])))
+
+
+def update_regrouping(joining, members, cargo_tags, unit_name):
+    """Track first physical contact with the existing group's core, including cargo."""
+    if not joining:
+        return {}
+    positions = {u.tag: (u, u.position) for u in members}
+    for u in members:
+        for passenger in getattr(u, "passengers", ()) or ():
+            if passenger.tag in cargo_tags:
+                positions[passenger.tag] = (passenger, u.position)
+    joining.intersection_update(positions)
+    core = [p for tag, (_, p) in positions.items() if tag not in joining]
+    if not core:
+        joining.clear()  # Surviving reinforcements now constitute the group.
+        return {}
+    if not joining:
+        return {}
+    # Anchor on an actual member near the median so a straggler cannot
+    # acknowledge arrival for an entire column moving behind the group.
+    x, y = median(p.x for p in core), median(p.y for p in core)
+    anchor = min(core, key=lambda p: (p.x-x)**2 + (p.y-y)**2)
+    # A wide formation can meet reinforcements along its edge.
+    nearby = [p for p in core if p.distance_to(anchor) <= REGROUP_RADIUS]
+    counts = Counter()
+    for tag in joining.copy():
+        unit, position = positions[tag]
+        if any(position.distance_to(p) <= REGROUP_RADIUS for p in nearby):
+            joining.remove(tag)
+        else:
+            name = unit_name(unit.type_id)
+            if name:
+                counts[name] += 1
+    return dict(sorted(counts.items()))
 
 
 def observe_group_activity(members, enemy_units, enemy_structures):

@@ -39,7 +39,8 @@ def test_decision_process_is_early_and_combat_details_belong_to_the_tool():
     }
     assert "Split the requested units" in descriptions["dispatch_group"]
     assert "does not create a group" in descriptions["attack_group"]
-    assert "does not create a group" in descriptions["defend_group"]
+    assert "Redirect an outbound group" in descriptions["defend_group"]
+    assert "For group_0, use dispatch_group with order=defend" in descriptions["defend_group"]
     for rule in (COMBAT_DISPATCH_RULES, COMBAT_RETARGET_RULES, COMBAT_STYLE_RULES):
         assert rule not in prompt
     assert COMBAT_STYLE_RULES not in catalog.render_action_catalog()

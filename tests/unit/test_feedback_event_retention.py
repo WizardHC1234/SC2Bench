@@ -33,8 +33,9 @@ def test_production_burst_preserves_failure_and_all_completions_in_model_text(ra
     assert all(d.is_active is False for d in manager.demands.values())
     text = platform_messages("", {}, {"events": events})[-1]["content"]
     assert "producer_destroyed" in text
-    for event in events:
-        assert f"[#{event['event_id']} @" in text
+    assert text.count(f"Training completed: {target} 1") == 20
+    assert "[#" not in text
+    assert len({event["event_id"] for event in events}) == 21
 
 
 def test_feedback_survives_savepoint_and_next_boundary_keeps_history_bounded():

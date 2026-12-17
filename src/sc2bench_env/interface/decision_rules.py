@@ -415,7 +415,7 @@ def action_tool_argument_schema(verb: str) -> Tuple[Dict[str, Any], Tuple[str, .
                 # string without consulting oneOf. Keep the equivalent type
                 # union explicit so route arrays survive provider conversion.
                 "type": ["array", "string"],
-                "description": 'ordered zone_id JSON array (pass directly, never encode the array as a string), or the string "all"',
+                "description": 'An ordered array of zone IDs or the string "all".',
                 "oneOf": [
                     {"type": "string", "const": "all"},
                     {"type": "array", "minItems": 1, "items": {"type": "string"}},

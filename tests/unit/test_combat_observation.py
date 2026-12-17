@@ -34,6 +34,55 @@ def test_no_visible_contact_is_zero_not_fighting():
     }
 
 
+def test_split_group_reports_occupied_zones_and_incoming_subset():
+    registry = SimpleNamespace(zone_ids=["zone_0", "zone_1", "zone_2"],
+                               center_for={"zone_0": (0, 0), "zone_1": (40, 0),
+                                           "zone_2": (100, 0)}.get)
+    act = SimpleNamespace(_tags=[1, 2, 3], _bound=True, phase="fight",
+                          alive_counts={"marine": 3}, regrouping_counts={"marine": 1})
+    bot = SimpleNamespace(_macro_tasks=[{"action": "combat", "task_id": "task",
+                                        "_act": act, "target": "zone_0"}],
+                          units=[unit(1), unit(2, 1), unit(3, 100)],
+                          enemy_units=[], enemy_structures=[], zone_registry=registry)
+    progress = BenchBot._collect_combat_progress(bot)
+    assert progress["task"]["nearest_zone"] == "zone_0"
+    demand = SimpleNamespace(action="combat", demand_id="task", group="group_1",
+                             style="attack", target="zone_0", units={"marine": 3})
+    snapshot = SimpleNamespace(game_time_seconds=10, units={"marine": 3},
+                               info={"combat_progress": progress})
+    groups = combat_summary(snapshot, SimpleNamespace(active_demands=lambda: [demand]))
+    assert groups["group_1"]["members_by_zone"] == {"zone_0": 2, "zone_2": 1}
+    assert groups["group_1"]["alive"] == {"marine": 3}
+    for text in (render_brief_observation_text({"combat": groups}),
+                 render_tool_result("query_army_state", {"groups": groups})):
+        assert "zone_0 2, zone_2 1" in text
+        assert text.count("still regrouping: marine 1") == 1
+
+
+def test_regrouping_tracks_survivors_cargo_and_first_arrival():
+    from sc2bench_env.backends.sharpy.combat_observation import update_regrouping
+
+    joining = {4, 5, 6}
+    transport = unit(4, 80, type_id="medivac", passengers=[unit(5, type_id="marine")])
+    members = [unit(1), unit(2, 2), unit(3, 81), transport]
+    assert update_regrouping(joining, members, {5}, str) == {"marine": 1, "medivac": 1}
+    assert joining == {4, 5}
+    transport.position = Point2((3, 0))
+    assert update_regrouping(joining, members, {5}, str) == {}
+    transport.position = Point2((80, 0))
+    assert update_regrouping(joining, members, {5}, str) == {}
+    assert update_regrouping({4, 5}, [transport], {5}, str) == {}
+
+
+def test_regrouping_at_edge_of_main_body_counts_as_arrival():
+    from sc2bench_env.backends.sharpy.combat_observation import update_regrouping
+
+    joining = {4}
+    members = [unit(1, -1), unit(2, 0), unit(3, 9), unit(4, 13, type_id="siege_tank")]
+    assert update_regrouping(joining, members, set(), str) == {}
+    assert not joining
+
+
 @pytest.mark.parametrize("flags", [dict(is_visible=False), dict(is_snapshot=True),
                                   dict(is_memory=True), dict(is_hallucination=True)])
 def test_fog_and_non_genuine_enemies_do_not_count(flags):

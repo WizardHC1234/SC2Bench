@@ -15,7 +15,7 @@ def test_planning_rules_present_once_and_before_execution_details():
     assert prompt.count(PLANNING_RULES) == 1
     assert prompt.index("5. Platform execution model") < prompt.index(PLANNING_RULES)
     assert prompt.index(PLANNING_RULES) < prompt.index("Execution model:")
-    for phrase in ["same continuing match", "persistent accepted work", "continuing income",
+    for phrase in ["current bank", "continuing income",
                    "supply, prerequisites, completion times and existing unfinished work"]:
         assert phrase in PLANNING_RULES
 

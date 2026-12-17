@@ -16,7 +16,12 @@ def groups(phase='engaging'):
 def test_brief_full_and_query_views_separate_rally_from_actual_location():
     data = groups('guarding')
     original = deepcopy(data)
-    for text in ['\n'.join(brief_combat_lines(data)), '\n'.join(combat_lines(data)),
+    brief = '\n'.join(brief_combat_lines(data))
+    assert 'rally target zone_1' in brief
+    assert 'no enemy contact reported' in brief and 'guarding' not in brief
+    assert "Rally target is not the members' current location" not in brief
+    assert 'The rally target is a destination, not proof that its units are there' in render_prompt(default_prompt_parts())
+    for text in ['\n'.join(combat_lines(data)),
                  _render_army_state({'groups': data, 'own_forces': {}, 'outbound_group_count': 0})]:
         assert 'rally target' in text.lower()
         assert 'not' in text and 'location' in text
@@ -39,10 +44,12 @@ def test_support_only_contact_is_not_claimed_to_be_firing_in_model_input():
     assert 'medivac 2' in text
 
 
-def test_tech_only_qualifier_appears_next_to_the_available_list():
+def test_available_targets_explained_once_in_the_system_prompt():
     text = '\n'.join(brief_available_target_lines({'build': ['factory_reactor']}))
-    assert 'Technology checklist only' in text
-    assert 'producer' in text and 'placement' in text
+    prompt = render_prompt(default_prompt_parts())
+    assert 'Technology checklist only' not in text
+    assert prompt.count('Available Targets lists options based on current technology, production facilities and source units') == 1
+    assert 'free production slots or placement' in prompt
     assert 'factory_reactor' in text
 
 
@@ -104,10 +111,10 @@ def test_failed_home_dispatch_does_not_make_existing_group_disappear():
         assert rejected.status == 'rejected'
         assert rejected.data['combat_state']['other_groups'][0]['group'] == group
         text = LLMAdapter().render_tool_result(call, rejected)
-        assert 'not a complete army listing' in text
-        assert 'staged no group changes' in text
+        assert "Status: rejected" in text and "Execution: not staged" in text
+        assert "Unchanged groups:" in text
         assert group + ': defend zone_2; allocated marine 9' in text
-        assert 'Home available after staging: none' in text
+        assert "Available: none" in text or "Home available after staging: none" in text
     finally:
         env.close()
 
@@ -116,7 +123,7 @@ def test_failed_home_dispatch_does_not_make_existing_group_disappear():
 def test_live_system_prompt_explains_control_scope_and_queue_completion(race):
     text = render_prompt(default_prompt_parts(race))
     assert 'Local combat micro executes existing orders' in text
-    assert 'not proof that its units are there' in text
-    assert 'Enemy contact does not establish firing' in text
+    assert 'Order targets are destinations, not current unit locations' in text
+    assert 'Enemy contact does not establish firing, damage or successful defense' in text
     assert 'building can still be unfinished' in text
     assert 'upgrade can still be in progress' in text

@@ -15,18 +15,11 @@ from urllib.request import ProxyHandler, build_opener
 from uuid import uuid4
 
 from agents.llm_agent import client as client_module
-from agents.llm_agent.tools import tool_schemas as native_tool_schemas
-from agents.react_agent import agent as react_module
+from agents.llm_agent.tools import CLEAR_NOTE
 from agents.react_agent.compacting_agent import CompactingReActAgent
 from .token_counting import ReferenceTokenCounter
 
 PROJECT = Path(__file__).resolve().parents[2]
-CLEAR_NOTE = (
-    "Clear mode is intended for finishing the game by searching for surviving "
-    "enemy structures after major known enemy positions have been cleared. "
-    "Use a target zone for an assault on a known enemy position. Judge the "
-    "game stage from your observations."
-)
 API_ROLE = ContextVar("sc2bench_benchmark_api_role", default="main")
 _NATIVE_PAYLOAD = client_module.build_chat_payload
 _NATIVE_CALL = client_module.make_llm_call
@@ -43,29 +36,21 @@ def reasoning_options(model):
     return {"thinking_requested": thinking, "reasoning_effort": effort}
 
 
-def described_tools(specs):
-    tools = native_tool_schemas(specs)
-    for item in tools:
-        if item["function"]["name"] in {"dispatch_group", "attack_group"}:
-            item["function"]["description"] += " " + CLEAR_NOTE
-    return tools
-
-
 def install_worker_hooks(options):
     directory = Path(options["temp_dir"])
     directory.mkdir(parents=True, exist_ok=True)
     os.environ["TMPDIR"] = str(directory)
     tempfile.tempdir = str(directory)
-    react_module.tool_schemas = described_tools
 
     def payload(**kwargs):
-        result = _NATIVE_PAYLOAD(**{**kwargs, "thinking": False})
+        pregame_thinking = API_ROLE.get() == "initialization" and options.get("pregame_thinking", False)
+        result = _NATIVE_PAYLOAD(**{**kwargs, "thinking": pregame_thinking})
         effort = options.get("reasoning_effort")
         if effort is not None:
             result.pop("chat_template_kwargs", None)
             result["reasoning_effort"] = effort
         else:
-            result["thinking"] = {"type": "disabled"}
+            result["thinking"] = {"type": "enabled" if pregame_thinking else "disabled"}
         if API_ROLE.get() == "compaction":
             limit_key = "max_completion_tokens" if effort is not None else "max_tokens"
             result[limit_key] = options["summary_max_tokens"]
@@ -147,6 +132,7 @@ class RecordedCompactingAgent(CompactingReActAgent):
         self._audit_log = audit
         self._debug_requests = options.get("debug_requests", False)
         self._pregame_enabled = bool(options.get("pregame_strategy", False))
+        self._pregame_thinking = bool(options.get("pregame_thinking") or options.get("thinking_requested"))
         skill_name = options.get("skill_name", "none")
         if self._pregame_enabled and skill_name != "none":
             raise ValueError("Pre-game strategy generation and a built-in skill cannot be combined")
@@ -166,7 +152,7 @@ class RecordedCompactingAgent(CompactingReActAgent):
             api_retry_delay_seconds=1, max_consecutive_rejections=3,
             max_tool_rounds=options["max_tool_rounds"],
             verbose=options.get("debug_logs", True), skill_name=skill_name,
-            conversation_mode="full_session",
+            conversation_mode="full_session", strategic_guidance=options.get("strategic_guidance", False),
         )
         if options.get("skill_sha256"):
             actual_sha256 = hashlib.sha256((self.skill_text or "").encode("utf-8")).hexdigest()
@@ -186,7 +172,8 @@ class RecordedCompactingAgent(CompactingReActAgent):
                     request, self._initialization_call, self._initialization_dir,
                     episode_instance=self.episode_instance, api_attempts=self.max_api_attempts,
                     retry_delay=self.api_retry_delay_seconds, verbose=self.verbose,
-                    map_name=self._public_map_name,
+                    map_name=self._public_map_name, strategic_guidance=self.strategic_guidance,
+                    thinking_requested=self._pregame_thinking,
                 )
             except Exception as error:
                 self._audit_log.write("event", {"event": "initialization_failed",
@@ -214,7 +201,7 @@ class RecordedCompactingAgent(CompactingReActAgent):
         fresh = not self.messages
         super()._append_turn_input(request)
         if fresh and self._policy is not None:
-            from .initialization.stage import POLICY_GUIDANCE
+            from .prompts import POLICY_GUIDANCE
             self.messages[0]["content"] += (
                 "\n\n[Pre-game strategy]\n" + POLICY_GUIDANCE + "\n\n"
                 + self._policy["policy"] + "\n[End pre-game strategy]\n"
@@ -230,9 +217,12 @@ def agent_factory(model, options):
     options = {**options, **reasoning_options(model)}
     install_worker_hooks(options)
     audit = EpisodeAudit(options["record_dir"], uuid4().hex)
-    native = _NATIVE_CALL(api_key=model["api_key"], base_url=model["api_url"],
-                          model=model["model_name"], timeout=options["api_timeout"],
-                          temperature=model.get("temperature", .2), thinking=options["thinking_requested"])
+    settings = dict(api_key=model["api_key"], base_url=model["api_url"],
+                    model=model["model_name"], timeout=options["api_timeout"],
+                    temperature=model.get("temperature", .2), preserve_think_tags=True)
+    native = _NATIVE_CALL(**settings, thinking=options["thinking_requested"])
+    pregame_only = options.get("pregame_thinking", False) and not options["thinking_requested"]
+    initialize = _NATIVE_CALL(**settings, thinking=True) if pregame_only else native
     counts = {"main": 0, "compaction": 0, "initialization": 0}
 
     def invoke(role, messages, tools=None):
@@ -243,7 +233,8 @@ def agent_factory(model, options):
         error = None
         token = API_ROLE.set(role)
         try:
-            response = native(messages, tools=tools)
+            callback = initialize if role == "initialization" else native
+            response = callback(messages, tools=tools)
             return response
         except Exception as failure:
             error = type(failure).__name__
@@ -258,7 +249,7 @@ def agent_factory(model, options):
                 "finished_at": datetime.now(timezone.utc).isoformat(),
                 "input_game_time_seconds": 60 * int(match[1]) + int(match[2]) if match else None,
                 "usage": response.get("usage") or {}, "model_reported": response.get("model"),
-                "thinking_requested": options["thinking_requested"],
+                "thinking_requested": options["thinking_requested"] or (role == "initialization" and pregame_only),
                 "reasoning_effort_requested": options.get("reasoning_effort"),
                 "error": error or response.get("error"), "http_status": response.get("http_status"),
                 "wall_time_seconds": round(time.perf_counter() - tick, 6),

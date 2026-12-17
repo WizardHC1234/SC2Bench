@@ -21,6 +21,7 @@ if str(ROOT) not in sys.path:
 
 from agents.react_agent.benchmark import atomic_json, coordinator_lock
 from agents.react_agent.benchmark_runtime import reasoning_options
+from agents.react_agent.prompts import add_guidance_argument, guidance_settings
 from agents.react_agent.token_counting import DEFAULT_TOKENIZER_DIR
 from agents.run_suite import agent_fingerprint, load_model
 from sc2bench_env.benchmark import BenchmarkSuite
@@ -35,13 +36,14 @@ def parser():
     result = argparse.ArgumentParser(description=__doc__)
     result.add_argument("--record-dir", type=Path, required=True)
     result.add_argument("--config", type=Path, default=ROOT / "agents/config.json")
-    result.add_argument("--model-key", default="local-deepseek-server")
+    result.add_argument("--model-key", default="deepseek-v4.1-flash")
     result.add_argument("--suite", type=Path, default=ROOT / "benchmarks/kairos_tvt_200.json")
     result.add_argument("--tokenizer-dir", type=Path, default=DEFAULT_TOKENIZER_DIR)
     result.add_argument("--max-parallel", type=int, default=10)
     result.add_argument("--max-attempts-per-task", type=int, default=10)
     result.add_argument("--temperature", type=float, default=.2)
     result.add_argument("--trigger-tokens", type=int, default=32768)
+    add_guidance_argument(result)
     result.add_argument("--keep-recent-decisions", type=int, default=4)
     result.add_argument("--summary-max-tokens", type=int, default=1600)
     result.add_argument("--max-tool-rounds", type=int, default=200)
@@ -73,6 +75,7 @@ def child_command(args, record_dir, *, pregame):
         command.append("--direct-http")
     if args.debug_requests:
         command.append("--debug-requests")
+    command.append("--strategic-guidance" if args.strategic_guidance else "--no-strategic-guidance")
     if pregame:
         command.append("--pregame-strategy")
     return command
@@ -82,13 +85,13 @@ def source_commit():
     return subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip()
 
 
-def code_fingerprints():
+def code_fingerprints(*, strategic_guidance):
     """Capture relevant file contents, including edits not reflected in HEAD."""
     from agents.react_agent.initialization import metadata
     files = [Path(__file__), ROOT / "agents/run_suite.py", ROOT / "agents/llm_agent/config.py"]
     return {"platform_and_executor": source_fingerprints(),
             "agent": agent_fingerprint("agents.react_agent.compacting_agent.CompactingReActAgent"),
-            "initialization": metadata(),
+            "initialization": metadata(strategic_guidance=strategic_guidance),
             "entrypoints": {path.name: hashlib.sha256(path.read_bytes()).hexdigest() for path in files}}
 
 
@@ -103,7 +106,7 @@ def model_identity(model):
 def validate_stage_inputs(args, state):
     if source_commit() != state["source_commit"]:
         raise RuntimeError("Source commit changed after the comparison was prepared")
-    if code_fingerprints() != state["code_fingerprints"]:
+    if code_fingerprints(strategic_guidance=args.strategic_guidance) != state["code_fingerprints"]:
         raise RuntimeError("Source files changed after the comparison was prepared")
     if model_identity(load_model(args.config, args.model_key)) != state["settings"]["model_configuration"]:
         raise RuntimeError("Selected model configuration changed after the comparison was prepared")
@@ -154,6 +157,7 @@ def run(args, suite, model):
         "model_configuration": model_identity(model),
         "service_url_sha256": hashlib.sha256(model["api_url"].encode()).hexdigest(),
         "temperature": args.temperature, "thinking": False,
+        **guidance_settings(args.strategic_guidance),
         "max_parallel": args.max_parallel, "groups_run_sequentially": True,
         "trigger_tokens": args.trigger_tokens, "keep_recent_decisions": args.keep_recent_decisions,
         "summary_max_tokens": args.summary_max_tokens, "max_tool_rounds": args.max_tool_rounds,
@@ -167,7 +171,7 @@ def run(args, suite, model):
                "command": child_command(args, root / name, pregame=pregame)}
               for name, pregame in [("baseline", False), ("pregame_strategy", True)]]
     state = {"schema_version": "1", "created_at": now(), "source_commit": source_commit(),
-             "code_fingerprints": code_fingerprints(),
+             "code_fingerprints": code_fingerprints(strategic_guidance=args.strategic_guidance),
              "settings": settings, "console_log_directory": str(log_dir), "stages": stages}
     if args.dry_run:
         print(json.dumps(state, indent=2))

@@ -13,11 +13,18 @@ from sc2bench_env.adapters.llm import LLMAdapter
 from sc2bench_env.interface.agent import AgentInput, AgentStopped, AgentTurn
 from sc2bench_env.interface.tools import ToolCall, ToolResult
 
-from .prompts import NO_TOOLS, react_prompt_parts
+from .prompts import NO_TOOLS, POLICY_GUIDANCE, react_prompt_parts
+
+
+DEFAULT_TEMPERATURE = 0.2
 
 
 class ReActAgent(LLMAgent):
     """Reuse transport/recording; allow interleaved tools and advance last."""
+
+    def __init__(self, call_llm, *, strategic_guidance: bool = False, **agent_options):
+        super().__init__(call_llm, **agent_options)
+        self.strategic_guidance = strategic_guidance
 
     def __call__(self, request: AgentInput) -> AgentTurn:
         self._append_turn_input(request)
@@ -139,9 +146,10 @@ class ReActAgent(LLMAgent):
         super()._append_turn_input(request)
         if fresh:
             race = str(request.observation.game.race or "terran").strip().lower()
-            content = LLMAdapter(react_prompt_parts(race), race=race).system_prompt().rstrip()
+            parts = react_prompt_parts(race, strategic_guidance=self.strategic_guidance)
+            content = LLMAdapter(parts, race=race).system_prompt().rstrip()
             if self.skill_text:
-                content += f"\n\n[Agent Skill: {self.skill_name}]\n{self.skill_text}\n"
+                content += f"\n\n{POLICY_GUIDANCE}\n\n[Agent Skill: {self.skill_name}]\n{self.skill_text}\n"
             self.messages[0] = {"role": "system", "content": content}
 
     def _complete_once(self, schemas):
@@ -175,6 +183,7 @@ def create_agent(call_llm=None, **agent_options) -> ReActAgent:
     if call_llm is None:
         call_llm = make_llm_call(
             api_key=llm_api_key(), base_url=llm_base_url(), model=llm_model(),
+            temperature=DEFAULT_TEMPERATURE,
             thinking=bool(agent_options.get("thinking_requested", False)),
             preserve_think_tags=True,
         )

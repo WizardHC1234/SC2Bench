@@ -28,6 +28,116 @@ def _compact_value(value: Any) -> str:
     return str(value)
 
 
+def _queue_state(row, *, added=None):
+    """Report the unfulfilled portion of one request, including split training."""
+    if row.get("submission") == "staged":
+        state = f"Staged (+{added})" if added else "Staged"
+    else:
+        raw = row.get("state") or "unknown"
+        state = {
+            "waiting_to_start": "Submitted, waiting",
+            "worker_en_route": "Worker en route",
+            "under_construction": "Under construction",
+            "in_production": "In production",
+            "in_progress": "In progress",
+        }.get(raw, raw)
+        if row.get("action") == "train":
+            paid, waiting = row.get("in_production"), row.get("waiting_to_produce")
+            if paid is None or waiting is None:
+                state += " (paid/unstarted split unknown)"
+            elif paid and waiting:
+                state = f"{paid} paid, {waiting} waiting"
+            elif paid:
+                state = "In production (paid)"
+            elif waiting:
+                state = "Submitted, waiting"
+    reason = row.get("waiting_for")
+    # A preview can carry the previous blocker after the entire unpaid
+    # remainder has been cancelled. The paid units are still training.
+    if reason and not (row.get("action") == "train" and row.get("waiting_to_produce") == 0):
+        blocker = "producer busy" if reason == "producer_busy" else blocker_text(reason)
+        state = f"{state} | Blocked: {blocker}"
+    cancellable = row.get("cancellable_count")
+    if cancellable:
+        state += f" | Cancellable: {cancellable}"
+    elif "cancellable_count" in row and cancellable is None:
+        state += " | Cancellable: unknown"
+    return state
+
+
+def _production_lines(data, *, added=None):
+    rows = data.get("production_tasks")
+    lines = []
+    paid = {}
+    split_known = isinstance(rows, list)
+    if isinstance(rows, list):
+        request = data.get("request") or {}
+        lines.append("Production queue (execution order):")
+        for index, row in enumerate(rows, 1):
+            action = row.get("action")
+            target = str(row.get("target") or "unknown")
+            # A new request is appended. Earlier staged requests may have the same target.
+            latest = (index == len(rows) and action == data.get("action")
+                      and target == request.get("target"))
+            if action == "train" and row.get("submission") != "staged":
+                count = row.get("in_production")
+                if count is None:
+                    split_known = False
+                elif count:
+                    paid[target] = paid.get(target, 0) + count
+            if row.get("to"):
+                target += f" -> {row['to']}"
+            state = _queue_state(row, added=added if latest else None)
+            lines.append(f"{index}. {action} {target} x{row.get('remaining', '?')} | {state}")
+        if not rows:
+            lines.append("none")
+
+    # Construction and research can outlive their requests. Training is already
+    # visible in the queue when its paid counts exactly match the game snapshot.
+    native = data.get("production_in_progress")
+    if isinstance(native, Mapping):
+        for key in ("construction", "training", "research"):
+            observed = native.get(key)
+            if key == "training":
+                if split_known and observed == paid:
+                    continue
+            elif observed is not None and not observed:
+                continue
+            lines.append(f"- {key.title()}: {_compact_value(observed)}")
+    return lines
+
+
+def _army_counts(items):
+    return _compact_value(dict(sorted((items or {}).items())))
+
+
+def _ability_lines(facts):
+    def shown(key):
+        return _compact_value(facts.get(key))
+
+    if "orbital_casts" in facts:
+        available, requested = facts["orbital_casts"], facts["requested_casts"]
+        line = (f"Orbital casts: {shown('orbital_casts')} from observed energy, "
+                f"{requested} requested this turn ({facts['requested_energy']} energy)")
+        if available is not None:
+            line += (f", {available - requested} more covered" if requested <= available
+                     else f", short by {requested - available} at current energy")
+        yield line
+        if "eligible_depots" in facts:
+            yield (f"Supply Drop: +{facts['supply_per_drop']} capacity per depot, "
+                   f"{shown('eligible_depots')} eligible at decision start, {facts['requested_drops']} requested")
+        if "eligible_mineral_lines" in facts:
+            yield f"Eligible mineral lines: {shown('eligible_mineral_lines')}"
+    elif "chrono_ready" in facts:
+        yield (f"Nexus at decision start: {shown('chrono_ready')} with Chrono energy, "
+               f"main Nexus Recall ready={shown('recall_ready')}")
+        yield f"Requested this turn: Chrono Boost {facts['chrono_requests']}, Recall {facts['recall_requests']}"
+    elif "inject_ready" in facts:
+        yield (f"At decision start: Inject ready={shown('inject_ready')} (targets={shown('inject_targets')}), "
+               f"creep spread sources={shown('creep_ready')} including tumors")
+        yield f"Requested this turn: Inject {facts['inject_requests']}, creep spread {facts['creep_requests']}"
+
+
 def _action_result_text(status: str, data: Mapping[str, Any]) -> str:
     tool = str(data.get("action") or "action")
     arguments = data.get("request") if isinstance(data.get("request"), Mapping) else {}
@@ -39,39 +149,58 @@ def _action_result_text(status: str, data: Mapping[str, Any]) -> str:
     elif tool == "morph_townhall":
         target = f"{target} -> {arguments.get('to')}"
     lines = [f"Status: {status}"]
+    staged_group = status == "staged" and isinstance(data.get("combat_state"), Mapping)
     added = effect.get("added")
     before = effect.get("unfinished_before")
     after = effect.get("unfinished_after")
+    if tool in {"train", "build", "research", "morph_townhall", "cancel"} and target:
+        lines[0] += f" | {tool} {target}"
+        if added is not None:
+            lines[0] += f" x{added}"
     if added is not None:
-        change = f"added {added}"
-        if before is not None:
-            change += f"; unfinished before {before}"
-        if after is not None:
-            change += f"; unfinished after staging {after}"
-        lines.append(f"Change: {change}")
+        if before is not None or after is not None:
+            lines.append(f"Unfinished: {_compact_value(before)} -> {_compact_value(after)}")
     elif effect.get("removed_unstarted") is not None:
-        change = f"removed {effect['removed_unstarted']} matching unstarted work"
-        if effect.get("remaining_unstarted") is not None:
-            change += f"; matching unstarted remaining {effect['remaining_unstarted']}"
+        removed = effect["removed_unstarted"]
+        remaining = effect.get("remaining_unstarted")
+        change = (f"Unstarted: {remaining + removed} -> {remaining} (removed {removed})"
+                  if remaining is not None else f"Removed {removed} unstarted")
         if effect.get("protected_started_or_paid"):
-            change += f"; started or paid retained {effect['protected_started_or_paid']}"
+            change += f" | Started or paid retained: {effect['protected_started_or_paid']}"
         if effect.get("unremoved_count"):
-            change += f"; requested amount unavailable {effect['unremoved_count']}"
-        lines.append(f"Change: {change}")
+            change += f" | Unavailable: {effect['unremoved_count']}"
+        lines.append(change)
     elif effect.get("matched_unstarted") is not None:
         lines.append(f"Change: removed {effect['matched_unstarted']} matching unstarted work")
+    elif staged_group:
+        if tool in {"dispatch_group", "reinforce_group"}:
+            destination = arguments.get("destination") or effect.get("group")
+            lines.append(f"{tool}: {arguments.get('source')} -> {destination}")
+            lines.append(f"Units: {_army_counts(arguments.get('units'))}")
+        else:
+            lines[0] += f" | {tool}"
     elif status == "staged":
         subject = " ".join(str(item) for item in (tool, target) if item not in {None, ""})
         if type(count) is int:
             subject += f" x{count}"
         lines.append(f"Change: staged {subject}".rstrip())
-    if effect.get("group") is not None:
+    if "replaces_scout" in effect:
+        route = arguments.get("route")
+        shown = "automatic expansion sweep" if route == "all" else " -> ".join(route or ())
+        lines.append(f"Route: {shown} | Will replace active scout: {'yes' if effect['replaces_scout'] else 'no'}")
+    if effect.get("ability"):
+        lines.extend(_ability_lines(effect["ability"]))
+    if not staged_group and effect.get("group") is not None:
         lines.append(f"Group: {effect['group']}")
     if isinstance(effect, Mapping):
         for key in ("requested", "available", "missing", "reinforcement", "blocked"):
+            if staged_group and key in {"requested", "reinforcement"}:
+                continue
             value = effect.get(key)
             if value is not None:
-                lines.append(f"{key.title()}: {_compact_value(value)}")
+                shown = (_army_counts(value) if "combat_state" in data and isinstance(value, Mapping)
+                         else _compact_value(value))
+                lines.append(f"{key.title()}: {shown}")
     available = effect.get("available_after_staging")
     if isinstance(available, Mapping) and "combat_state" not in data:
         lines.append(f"Available after staging: {_compact_value(available)}")
@@ -92,64 +221,44 @@ def _action_result_text(status: str, data: Mapping[str, Any]) -> str:
         "no_change": "no change",
     }.get(str(execution), str(execution) if execution else None)
     if execution_text:
+        if effect.get("ability") and status == "staged":
+            execution_text += " (no energy spent yet)"
         lines.append(f"Execution: {execution_text}")
-    production = data.get("production_tasks")
-    if isinstance(production, list):
-        lines.append("Production tasks after staging:")
-        for row in production:
-            target = str(row.get("target") or "unknown")
-            if row.get("to"):
-                target += f" -> {row['to']}"
-            state = "staged" if row.get("submission") == "staged" else row.get("state", "unknown")
-            text = f"- {row.get('action')} {target} x{row.get('remaining')}: {state}"
-            if row.get("in_production") is not None:
-                text += f"; in production {row['in_production']}"
-            if row.get("waiting_to_produce") is not None:
-                text += f"; unstarted {row['waiting_to_produce']}"
-            if row.get("waiting_for"):
-                reason = row["waiting_for"]
-                shown = reason if reason in ("producer_busy", "production_slot") else blocker_text(reason)
-                text += f"; waiting for {shown}"
-            lines.append(text)
-        if not production:
-            lines.append("none")
-    native = data.get("production_in_progress")
-    if isinstance(native, Mapping):
-        lines.append("Native work in progress (current observation):")
-        lines.append(f"- Construction: {_compact_value(native.get('construction'))}")
-        lines.append(f"- Training: {_compact_value(native.get('training'))}")
-        lines.append(f"- Research: {_compact_value(native.get('research'))}")
+    lines.extend(_production_lines(data, added=added if status == "staged" else None))
     combat = data.get("combat_state")
     if isinstance(combat, Mapping):
         before = {r["group"]: r for r in combat.get("before", [])}
-        if status == "rejected":
-            lines.append("This rejected call staged no group changes.")
-        lines.append("Action-related group previews (not a complete army listing):")
         for row in combat.get("after", []):
             group = row["group"]
             old = before.get(group)
             order = army_order_text(row.get("order"), row.get("target"))
             if old and (old.get("order"), old.get("target")) != (row.get("order"), row.get("target")):
                 order = f"{army_order_text(old.get('order'), old.get('target'))} -> {order}"
-            lines.append(f"- {group}: {order}; allocated {_compact_value(row.get('allocated_units') or {})}")
-            if row.get("observed_units") != row.get("allocated_units"):
-                lines.append(f"  Observed units at decision: {_compact_value(row.get('observed_units') or {})}")
+            observed, allocated = row.get("observed_units"), row.get("allocated_units")
+            if staged_group and observed != allocated:
+                lines.append(f"{group}: {order}")
+                lines.append(f"  Current: {_army_counts(observed)}")
+                lines.append(f"  Planned: {_army_counts(allocated)}")
+            else:
+                lines.append(f"- {group}: {order}; allocated {_army_counts(allocated)}")
+                if observed != allocated:
+                    lines.append(f"  Observed units at decision: {_army_counts(observed)}")
             if row.get("method"):
                 lines.append(f"  Return method: {row['method']}; arrival pending")
             if row.get("merge_pending_into"):
                 lines.append(f"  Merge pending into: {row['merge_pending_into']}")
             if row.get("pending_merge_sources"):
                 lines.append(f"  Merge pending from: {_compact_value(row['pending_merge_sources'])}")
-            if row.get("pending_transfers"):
-                lines.append(f"  Pending transfers: {_compact_value(row['pending_transfers'])}")
-        if not combat.get("after"):
-            lines.append("none")
-        if combat.get("other_groups"):
-            lines.append("Other group previews, unchanged by this call:")
+            for transfer in row.get("pending_transfers") or ():
+                lines.append(f"  Transfer pending from {transfer.get('source')}: "
+                             f"{_army_counts(transfer.get('units'))}")
+        if status == "rejected" and combat.get("other_groups"):
+            lines.append("Unchanged groups:")
             for row in combat["other_groups"]:
                 lines.append(f"- {row['group']}: {army_order_text(row.get('order'), row.get('target'))}; "
-                             f"allocated {_compact_value(row.get('allocated_units') or {})}")
-        lines.append(f"Home available after staging: {_compact_value(combat.get('home_available') or {})}")
+                             f"allocated {_army_counts(row.get('allocated_units'))}")
+        if arguments.get("source") != "group_0" or effect.get("available") != combat.get("home_available"):
+            lines.append(f"Home available after staging: {_army_counts(combat.get('home_available'))}")
     normalizations = data.get("normalizations")
     if isinstance(normalizations, Sequence) and not isinstance(normalizations, (str, bytes)):
         for row in normalizations:

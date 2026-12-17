@@ -112,7 +112,7 @@ def test_unknown_race_fields_render_as_unknown_and_legacy_counts_stay_python_onl
                               "scout_progress": {"assigned": None, "waypoint_index": None}})
         observation = env._build_observation(snapshot)
         text = render_observation_text(observation.to_dict())
-        for field in ("Orbitals with scan energy", "Orbitals with MULE energy", "Orbital energies", "Assigned", "Waypoint index"):
+        for field in ("Orbitals with scan energy", "Orbitals with MULE energy", "Orbital energies", "Assigned", "Zone centers observed"):
             assert field + ": unknown" in text
         assert observation.orbital_count is None
         assert "orbital_count" not in observation.to_dict()

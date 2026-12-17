@@ -14,7 +14,7 @@ from sc2bench_env.interface.prompt_fields import COMMAND_TEMPLATES
 
 def test_schema_forms_are_once_and_next_to_their_completion_meaning():
     prompt = render_system_prompt()
-    from agents.llm_agent.tools import tool_schemas
+    from agents.llm_agent.tools import CLEAR_NOTE, tool_schemas
     descriptions = {
         race: {
             row["function"]["name"]: row["function"]["description"]
@@ -36,7 +36,8 @@ def test_schema_forms_are_once_and_next_to_their_completion_meaning():
         # Shared ACTION_RULES remain the source for common verbs; race-local
         # morph/build wording may specialize the schema description.
         if name not in {"morph_townhall", "build", "train", "cancel"}:
-            assert ACTION_RULES[name] == descriptions[owner][name]
+            suffix = f" {CLEAR_NOTE}" if name in {"dispatch_group", "attack_group"} else ""
+            assert ACTION_RULES[name] + suffix == descriptions[owner][name]
     assert "supply_left_at_least" not in prompt
 
 

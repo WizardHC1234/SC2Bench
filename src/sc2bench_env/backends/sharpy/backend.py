@@ -597,7 +597,7 @@ class SharpyBackend(Backend):
                     self._bridge.notify.set()
                 return
             now = self._bridge.snapshot.game_time_seconds
-            self._bridge.zone_registry.enemies.begin_interval()
+            self._bridge.zone_registry.begin_interval()
             self._bridge.active_trigger = trigger
             self._bridge.wait_started_at = now
             self._bridge.target_time = now + float(trigger.interval_seconds)
@@ -611,7 +611,7 @@ class SharpyBackend(Backend):
             if self._bridge.snapshot.terminated or self._bridge.stopped.is_set():
                 return True
             now = self._bridge.snapshot.game_time_seconds
-            self._bridge.zone_registry.enemies.begin_interval()
+            self._bridge.zone_registry.begin_interval()
             self._bridge.active_trigger = trigger
             self._bridge.wait_started_at = now
             self._bridge.target_time = now + float(trigger.interval_seconds)
@@ -636,6 +636,7 @@ class SharpyBackend(Backend):
         """Drain native rejections once per observation, grouped rather than per frame."""
         from sc2.ids.ability_id import AbilityId
         from sc2.data import ActionResult
+        from sharpy.plans.acts.build_location_recovery import is_placement_rejection
 
         def label(enum, value):
             try:
@@ -646,10 +647,21 @@ class SharpyBackend(Backend):
         with self._bridge.lock:
             errors = self._bridge.native_command_errors
             self._bridge.native_command_errors = {}
-            return [dict(type="execution_warning", unit_type=kind,
-                         command=label(AbilityId, ability), reason=label(ActionResult, result),
+        events = []
+        adapter = getattr(self, "_adapter", None)
+        for (kind, ability, result), count in sorted(errors.items()):
+            command = label(AbilityId, ability)
+            event = dict(type="execution_warning", unit_type=kind,
+                         command=command, reason=label(ActionResult, result),
                          count=count, scope="native commands since previous observation")
-                    for (kind, ability, result), count in sorted(errors.items())]
+            # Native attempts are grouped by ability, not by platform request.
+            if adapter and is_placement_rejection(event["reason"]):
+                target = adapter.worker_build_target(kind, command)
+                # Gas structures use a geyser selector, not BuildLocationRecovery.
+                if target and target not in {"refinery", "assimilator", "extractor"}:
+                    event["placement_target"] = target
+            events.append(event)
+        return events
 
     def collect_updates(self) -> List[DemandUpdate]:
         updates: List[DemandUpdate] = []
@@ -764,6 +776,21 @@ class SharpyBackend(Backend):
                 else:
                     state = DemandState.WAITING_TO_START
 
+                details = {}
+                if action == "combat" and transfer_ids:
+                    details["applied_transfer_ids"] = list(transfer_ids)
+                if action == "scout" and state in {DemandState.COMPLETED, DemandState.FAILED}:
+                    # The active scout disappears from the next observation. Preserve
+                    # only the route of this order, including a resolved "all" sweep.
+                    progress = self._bridge.snapshot.info.get("scout_progress") or {}
+                    if progress.get("task_id") == task_id:
+                        route = progress["route"]
+                        index = progress["waypoint_index"]
+                        details["scout_progress"] = {
+                            "reached": list(route[:index]),
+                            "total": len(route),
+                            "moving_to": progress.get("moving_to"),
+                        }
                 updates.append(
                     DemandUpdate(
                         demand_id=task_id,
@@ -774,10 +801,7 @@ class SharpyBackend(Backend):
                         waiting_for=waiting_for,
                         failure_reason=failure,
                         in_progress=assigned_in_prod,
-                        details=(
-                            {"applied_transfer_ids": list(transfer_ids)}
-                            if action == "combat" and transfer_ids else {}
-                        ),
+                        details=details,
                     )
                 )
         return updates

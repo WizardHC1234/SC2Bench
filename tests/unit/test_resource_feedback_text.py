@@ -46,11 +46,10 @@ def test_waiting_reason_is_consistent_in_obs_receipt_and_query(reason, expected)
     for text in (brief, detail):
         assert expected in text
     tool_expected = reason if reason in ("producer_busy", "production_slot") else expected
-    for text in (receipt, query):
-        assert tool_expected in text
+    assert ("producer busy" if reason == "producer_busy" else expected) in receipt
     for text in (brief, detail, receipt, query):
         assert "waiting for waiting for" not in text
-    assert "Change: added 2; unfinished before 3; unfinished after staging 5" in receipt
+    assert "Status: staged | train marine x2\nUnfinished: 3 -> 5" in receipt
     assert "Execution: awaiting advance" in receipt
     assert "blocked=" + tool_expected in query
     assert work == original
@@ -64,7 +63,9 @@ def test_blocked_work_counts_each_budget_reason_once_and_preserves_other_categor
         row("energy", remaining=8),
     ]
     text = "\n".join(observation_text.brief_priority_lines(rows))
-    assert "Blocked work: minerals 2; gas 3; minerals+gas 4; resources 5; supply 6; production 7; energy 8" in text
+    assert ("Blocked items: 2 awaiting mineral budget; 3 awaiting gas budget; "
+            "4 awaiting mineral and gas budget; 5 awaiting resource budget; "
+            "6 awaiting supply; 7 awaiting production capacity; 8 awaiting energy") in text
     assert "35 items remaining" in text
 
 

@@ -38,6 +38,24 @@ def _observed_larva_available(rows: Any) -> Any:
     return None
 
 
+def _brief_production(rows, race):
+    """Expose training slots, keeping waiting queues and morph sources in Read tools."""
+    result = []
+    for row in rows or ():
+        facility = row.get("facility")
+        if not facility or facility == "larva" or facility.endswith("_source"):
+            continue
+        if not (row.get("capacity") or row.get("unpowered") or row.get("ready_grounded")):
+            continue
+        result.append({k: row[k] for k in ("facility", "free_slots", "capacity", "unpowered")
+                       if k in row})
+    if race == "zerg":
+        larva = _observed_larva_available(rows)
+        if larva is not None:
+            result.append({"resource": "larva", "available": larva})
+    return result
+
+
 def render_observation_text(observation: Dict[str, Any], *, previous: Optional[Dict[str, Any]] = None) -> str:
     """Compact turn briefing for agent context.
 
@@ -69,13 +87,18 @@ def render_brief_observation_text(
     from sc2bench_env.runtime.observation_builder import compact_observation
     from sc2bench_env.interface.observation_text import (
         brief_available_target_lines,
-        brief_building_lines,
+        brief_infrastructure,
+        brief_ability_lines,
+        brief_change_lines,
         brief_combat_lines,
         brief_economy_lines,
         brief_forces_lines,
         brief_priority_lines,
         brief_zone_lines,
         section,
+        time_clock,
+        counts,
+        value,
     )
 
     data = compact_observation(observation, previous)
@@ -93,23 +116,27 @@ def render_brief_observation_text(
     add("Game", section("game", data.get("game"), race=race))
     add(
         "Economy",
-        brief_economy_lines(data.get("economy"), data.get("map_control"), race=race),
+        brief_economy_lines(data.get("economy"), race=race),
     )
 
-    # The Agent submits persistent work rather than assigning individual
-    # producer slots. Keep the Brief view centered on that task list; detailed
-    # queue/capacity facts remain internal to execution.
+    prior_time = (previous.get("game") or {}).get("game_time_seconds") if previous else None
+    since = time_clock(prior_time) if prior_time is not None else "last decision"
     work = brief_priority_lines(data.get("production_priority") or [])
-    production_lines: List[str] = ["Ongoing work:", *work]
-    if race == "zerg":
-        larva_available = _observed_larva_available(data.get("production"))
-        if larva_available is not None:
-            production_lines.extend(["", f"Larva available: {larva_available}"])
-    blocks.append("[Production]\n" + "\n".join(production_lines))
-
-    infrastructure: List[str] = [
-        "Buildings:", *brief_building_lines(data.get("building") or {}),
-    ]
+    production_lines = [f"Pending production requests: {work[0]}", *work[1:]]
+    slots = []
+    for row in _brief_production(observation.get("production"), race):
+        if row.get("resource") == "larva":
+            production_lines.append(f"Larva available: {row['available']}")
+            continue
+        name = {"command_center": "town_halls", "hatchery": "queen_training"}.get(
+            row["facility"], row["facility"])
+        detail = f"{name} {value(row.get('free_slots'))}/{value(row.get('capacity'))}"
+        if row.get("unpowered"):
+            detail += f" ({row['unpowered']} unpowered)"
+        slots.append(detail)
+    if slots:
+        production_lines.append("Free training slots (free/total): " + ", ".join(slots))
+    infrastructure, located = brief_infrastructure(data.get("building"), data.get("zone_state"))
     research = data.get("research")
     if isinstance(research, dict):
         # Waiting research is already described with its blocker in Production.
@@ -125,6 +152,11 @@ def render_brief_observation_text(
             target: status for target, status in research.items()
             if (target, status) not in represented
         }
+        active = [name for name, status in research.items() if status == "in_progress"]
+        if active:
+            production_lines.append("Research in progress: " + ", ".join(active))
+            research = {name: status for name, status in research.items() if name not in active}
+    add("Production", production_lines)
     for label_text, lines in (
         ("Research", section("research", research, race=race)),
         ("Targetable structures", section("structures", data.get("structures"), race=race)),
@@ -141,6 +173,8 @@ def render_brief_observation_text(
     forces = brief_forces_lines(forces_data, race=race)
     if useful(forces):
         army.extend(forces)
+    if forces_data.get("losses"):
+        army.append(f"Own losses since {since}: {counts(forces_data['losses'])}")
     combat = dict(data.get("combat") or {})
     home = combat.get("group_0")
     free = forces_data.get("free") if isinstance(forces_data, dict) else None
@@ -164,8 +198,9 @@ def render_brief_observation_text(
         army.extend(["Scouting:", *scouting])
     add("Army", army)
 
-    zone_lines = brief_zone_lines(data.get("zone_state") or [])
     map_control_data = data.get("map_control") or {}
+    zone_lines = brief_zone_lines(data.get("zone_state") or [], map_control_data.get("base_resources"),
+                                  located=located)
     if useful(zone_lines) and isinstance(map_control_data, dict):
         zone_total_parts = [
             map_control_data.get("own_base_count"),
@@ -181,14 +216,10 @@ def render_brief_observation_text(
                 f"unconfirmed {unconfirmed}; relevant shown {shown}/{total}"
             )
     add("Relevant Zones", zone_lines)
-    add(
-        "Abilities",
-        section("abilities", data.get("abilities"), race=race),
-    )
-    add(
-        "Changes",
-        section("recent_events", data.get("recent_events"), race=race),
-    )
+    add("Abilities", brief_ability_lines(data.get("abilities"), race))
+    add(f"Changes since {since}" if prior_time is not None else "Changes",
+        brief_change_lines(data.get("recent_events"), data.get("production_priority"),
+                           forces_data.get("mule_arrivals")))
     return "\n\n".join(blocks)
 
 @dataclass
@@ -273,6 +304,8 @@ class OwnForcesView:
     assigned: Dict[str, int] = field(default_factory=dict)
     free: Dict[str, int] = field(default_factory=dict)
     bunker_garrison: Dict[str, int] = field(default_factory=dict)
+    losses: Dict[str, int] = field(default_factory=dict)
+    mule_arrivals: Dict[str, int] = field(default_factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
         payload = {
@@ -284,6 +317,10 @@ class OwnForcesView:
         }
         if self.bunker_garrison:
             payload["bunker_garrison"] = dict(self.bunker_garrison)
+        if self.losses:
+            payload["losses"] = dict(self.losses)
+        if self.mule_arrivals:
+            payload["mule_arrivals"] = dict(self.mule_arrivals)
         return payload
 
 
@@ -387,14 +424,7 @@ def agent_observation_view(observation: "Observation") -> "Observation":
             key: map_control.get(key, getattr(view.map_control, key))
             for key in ("own_base_count", "known_enemy_base_count", "unconfirmed_expansion_count", "base_resources")
         })
-    # Public structured Brief Observation mirrors the text projection: queue
-    # and slot diagnostics stay in the full platform snapshot. Zerg keeps only
-    # the immediately relevant larva resource count.
-    larva_available = _observed_larva_available(compact.get("production"))
-    view.production = (
-        [{"resource": "larva", "available": larva_available}]
-        if view.game.race == "zerg" and larva_available is not None else []
-    )
+    view.production = _brief_production(observation.production, view.game.race)
     if "production_priority" in compact:
         view.production_priority = list(compact.get("production_priority") or [])
     if isinstance(compact.get("combat"), dict):

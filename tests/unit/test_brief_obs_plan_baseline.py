@@ -34,15 +34,15 @@ BRIEF_CORE_PHRASES = (
     "Time ",
     "own race ",
     "enemy race ",
-    "Bank:",
+    "Current stockpile:",
     "Supply:",
-    "Workers (",
-    "Income/min:",
-    "Base resources:",
+    "Workers:",
+    "Harvesters (current/ideal):",
+    "Collection rate:",
+    "Remaining resource deposits:",
     "Map zones:",
-    "Ongoing work:",
-    "Buildings:",
-    "Available build:",
+    "Pending production requests:",
+    "Build:",
 )
 
 
@@ -56,6 +56,7 @@ def test_stage_samples_render_required_brief_sections(race, stage):
     assert "Staged actions: none" not in text
     for phrase in BRIEF_CORE_PHRASES:
         assert phrase in text, phrase
+    assert "Buildings:" in text or "Completed buildings by zone:" in text
     assert "map_topology" not in text.lower()
     assert "query_" not in text
     # Self-contained Game line each decision.

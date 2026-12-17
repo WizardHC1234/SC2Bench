@@ -18,9 +18,11 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from agents.react_agent import ReActAgent
+from agents.react_agent.agent import DEFAULT_TEMPERATURE
+from agents.react_agent.prompts import add_guidance_argument, guidance_settings
 from agents.llm_agent.agent import CONVERSATION_MODES
 from agents.llm_agent.client import make_llm_call
-from agents.llm_agent.config import positive_float, positive_int
+from agents.llm_agent.config import parse_temperature, positive_float, positive_int
 from agents.llm_agent.prompts import MAX_TOOL_ROUNDS
 from agents.run_suite import (
     LAUNCH_ATTEMPTS,
@@ -43,7 +45,8 @@ DEFAULT_SUITE = ROOT / "benchmarks" / "react_example.json"
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--config", type=Path, default=DEFAULT_CONFIG)
-    parser.add_argument("--model-key", default="deepseek-v4-flash")
+    parser.add_argument("--model-key", default=None)
+    parser.add_argument("--temperature", type=parse_temperature, default=DEFAULT_TEMPERATURE)
     parser.add_argument("--suite", type=Path, default=DEFAULT_SUITE,
                         help="benchmark suite (default: benchmarks/react_example.json)")
     parser.add_argument("--record-dir", type=Path, default=Path("records/react_agent/example"))
@@ -57,17 +60,19 @@ def main(argv=None) -> int:
     parser.add_argument("--conversation-mode", choices=CONVERSATION_MODES, default="full_session")
     parser.add_argument("--backend", choices=("sharpy", "fake"), default="sharpy")
     parser.add_argument("--quiet", action="store_true")
+    add_guidance_argument(parser)
     parser.add_argument("--dry-run", action="store_true")
     args = parser.parse_args(argv)
     try:
+        if args.model_key is None:
+            args.model_key = json.loads(args.config.read_text(encoding="utf-8-sig")).get(
+                "default_model_key", "deepseek-v4-flash")
         model = load_model(args.config, args.model_key)
         suite = BenchmarkSuite.load(args.suite)
     except (OSError, ValueError, TypeError) as error:
         parser.error(str(error))
     thinking = bool(model.get("is_reasoning"))
-    temperature = model.get("temperature", 0.5)
-    if not isinstance(temperature, (int, float)):
-        parser.error("temperature in config.json must be a number")
+    temperature = args.temperature
     root = resolve_record_dir(args.record_dir)
     if args.dry_run:
         print(json.dumps({
@@ -76,6 +81,7 @@ def main(argv=None) -> int:
             "suite_id": suite.to_dict()["suite_id"],
             "episode_count": len(suite.episode_plan()),
             "model_name": model["model_name"],
+            **guidance_settings(args.strategic_guidance),
             "temperature": temperature,
             "thinking": thinking,
             "conversation_mode": args.conversation_mode,
@@ -95,6 +101,7 @@ def main(argv=None) -> int:
             timeout=args.api_timeout,
             temperature=float(temperature),
             thinking=thinking,
+            preserve_think_tags=True,
         )
         return ReActAgent(
             call_llm,
@@ -105,6 +112,7 @@ def main(argv=None) -> int:
             max_tool_rounds=args.max_tool_rounds,
             verbose=not args.quiet,
             skill_name="none",
+            strategic_guidance=args.strategic_guidance,
             conversation_mode=args.conversation_mode,
         )
 
@@ -117,6 +125,7 @@ def main(argv=None) -> int:
         "model_requested": model["model_name"],
         "settings": {
             "skill": "none", "thinking": thinking, "temperature": temperature,
+            **guidance_settings(args.strategic_guidance),
             "conversation_mode": args.conversation_mode,
             "api_timeout": args.api_timeout, "max_api_attempts": args.api_attempts,
             "api_retry_delay_seconds": args.api_retry_delay,

@@ -75,7 +75,7 @@ def test_turn_text_places_execution_changes_once_and_keeps_receipts_separate():
         "events": [accepted, completed],
     }
     text = platform_messages("rules", observation, feedback)[1]["content"]
-    assert text.count("train_completed") == 1
+    assert text.count("Training completed: marine 2") == 1
     assert "[Changes]" in text
     assert "demand_accepted" not in text
     assert "[Previous Feedback]" in text
@@ -94,7 +94,7 @@ def test_immediate_tool_receipts_are_not_repeated_at_next_decision():
         "receipts_delivered": True,
     }
     text = platform_messages("rules", observation, feedback)[1]["content"]
-    assert text.count("train_completed") == 1
+    assert text.count("Training completed: marine 2") == 1
     assert "[Changes]" in text
     assert "[Previous Feedback]" not in text
     assert "additional production registered" not in text

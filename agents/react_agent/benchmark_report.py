@@ -494,9 +494,11 @@ def main(argv=None):
         protocol = json_file(ROOT / "protocol.json", warnings)
         report["runner_status"] = runstate.get("status", "awaiting_start")
         report["run_settings"] = {key: protocol.get(key) for key in (
+            "backend", "skill", "suite_sha256", "agent_source_sha256", "terran_formation_modes",
             "model", "temperature", "thinking", "reasoning_effort", "direct_http", "trigger_tokens",
             "keep_recent_completed_decisions", "summary_max_output_tokens",
             "max_parallel", "game_time_limit_seconds", "source_commit", "pregame_strategy", "initialization",
+            "strategic_guidance", "strategic_guidance_sha256",
         )}
         instances = read_instances(warnings)
         attempts = read_attempts(warnings)

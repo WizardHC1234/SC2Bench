@@ -24,9 +24,9 @@ agents/llm_agent/
 
 其中 32 个 Skill 来自 [Sharpy `develop` 分支的 `dummies`](https://github.com/DrInfy/sharpy-sc2/tree/develop/dummies) 策略脚本，并固定记录了所检查的源提交 `d9577a00ee47634b56ff7ee0740c6ed3043659a2`。文件中的经济、科技、生产、出兵阈值和条件按源代码整理。随机选择器和调试脚本没有转换成策略；代理建筑位置、工人进攻和单位级技能若不能由当前高层动作直接表达，会在对应 Skill 中明确标出，不另行编造替代策略。
 
-另有 `terran/tvt-tank-timing`：当前候选聚焦10分钟前形成30个Marine、额外4个Marauder、6个Tank、3个Medivac并完成步兵一攻；保留30个Marine预算，Marauder单独追加预算及兵营科技实验室。强调明确产线、SCV目标、持续补单及增援。参考本平台胜局与 [Pfoe的TvT运营构筑](https://lotv.spawningtool.com/build/135193/)、[TerranCraft的持续生产说明](https://terrancraft.com/2021/05/17/tvt-all-rounder-ladder-build/)，按平台能力简化。正文沿用当前 `agents/react_agent/initialization/policy.md` 五节结构。旧时间表版本20局为10胜10负，后续24/4集结版本为6胜13负1平；各实验保留冻结原文与哈希，当前十分钟候选尚未实战验证。加载方式为 `--skill terran/tvt-tank-timing`；默认仍为 `none`，无需启用预生成策略。
+另有 `terran/tvt-tank-timing`：当前候选聚焦10分钟前形成30个Marine、额外4个Marauder、6个Tank、3个Medivac并完成步兵一攻；保留30个Marine预算，Marauder单独追加预算及兵营科技实验室。强调明确产线、SCV目标、持续补单及增援。参考本平台胜局与 [Pfoe的TvT运营构筑](https://lotv.spawningtool.com/build/135193/)、[TerranCraft的持续生产说明](https://terrancraft.com/2021/05/17/tvt-all-rounder-ladder-build/)，按平台能力简化。正文保留旧版五节结构。旧时间表版本20局为10胜10负，后续24/4集结版本为6胜13负1平；各实验保留冻结原文与哈希，当前十分钟候选尚未实战验证。加载方式为 `--skill terran/tvt-tank-timing`；默认仍为 `none`，无需启用预生成策略。
 
-`terran/production-efficiency` 当前为三基地持续推进方案，沿用上述五节模板。生产目标为66 SCV＋60 Marine＋10 Marauder＋14 Tank＋6 Medivac，配套5兵营（3反应堆、2科技实验室）、3科技重工、1反应堆星港、6气矿和20补给站，一攻、兴奋剂及战斗盾牌尽早研究。Skill 中将首攻设为最高优先级：满编造齐即攻，最迟游戏11:30用现有主力发动进攻，必须早于12:00；10:30后到首攻前每次最多推进15秒。截止时不等工人、精确配比、升级、归队或更多侦察。临时防守后回收，首攻后新兵持续增援同一队；使用固定敌方基地目标，禁用 clear 分队搜索。加载方式为 `--skill terran/production-efficiency`。上述都是提示词规则，未增加程序控制；每局保留冻结快照，是否达成首攻时限须查实际工具和执行记录。该版本同时改变构筑、兵力规模和进攻规则，不能将结果单独归因于生产效率。
+`terran/production-efficiency` 当前为三基地持续推进方案，采用 [三节策略模板](../react_agent/initialization/policy.md)，将建造顺序和生产优先级放在运营管理中，将侦察、首攻和增援放在军事战略中。生产目标为66 SCV＋60 Marine＋10 Marauder＋14 Tank＋6 Medivac，配套5兵营（3反应堆、2科技实验室）、3科技重工、1反应堆星港、6气矿和20补给站，一攻、兴奋剂及战斗盾牌尽早研究。Skill 中将首攻设为最高优先级：满编造齐即攻，最迟游戏11:30用现有主力发动进攻，必须早于12:00；10:30后到首攻前每次最多推进15秒。截止时不等工人、精确配比、升级、归队或更多侦察。临时防守后回收，首攻后新兵持续增援同一队；使用固定敌方基地目标，禁用 clear 分队搜索。加载方式为 `--skill terran/production-efficiency`。上述都是提示词规则，未增加程序控制；每局保留冻结快照，是否达成首攻时限须查实际工具和执行记录。该版本同时改变构筑、兵力规模和进攻规则，不能将结果单独归因于生产效率。
 
 Agent 默认不加载 Skill。选择 Skill 时使用 `race/strategy` 名称，`--help` 会列出当前全部名称。
 

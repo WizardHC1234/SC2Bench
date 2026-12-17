@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import argparse
+from functools import partial
 import json
 from pathlib import Path
 
@@ -9,7 +10,7 @@ from agents.llm_agent.agent import CONVERSATION_MODES
 from agents.llm_agent.cli import run_episode
 from agents.llm_agent.client import make_llm_call
 from agents.llm_agent.config import (
-    DEFAULT_TEMPERATURE, llm_api_key, llm_base_url, llm_model,
+    llm_api_key, llm_base_url, llm_model,
     parse_temperature, positive_float, positive_int,
 )
 from agents.llm_agent.prompts import MAX_TOOL_ROUNDS
@@ -22,7 +23,10 @@ from sc2bench_env.interface.opponents import (
 from sc2bench_env.interface.races import ENEMY_RACES, SUPPORTED_OWN_RACES
 from sc2bench_env.paths import resolve_record_dir
 
-from .agent import ReActAgent
+from .agent import DEFAULT_TEMPERATURE, ReActAgent
+from .compacting_agent import CompactingReActAgent
+from .prompts import add_guidance_argument, guidance_settings
+from .token_counting import DEFAULT_TOKENIZER_DIR, ReferenceTokenCounter
 
 
 def main(argv=None) -> int:
@@ -43,9 +47,13 @@ def main(argv=None) -> int:
     parser.add_argument("--api-timeout", type=positive_float, default=120)
     parser.add_argument("--api-attempts", type=positive_int, default=3)
     parser.add_argument("--api-retry-delay", type=positive_float, default=1)
-    parser.add_argument("--temperature", type=parse_temperature, default=None)
+    parser.add_argument("--temperature", type=parse_temperature, default=DEFAULT_TEMPERATURE)
     parser.add_argument("--thinking", action=argparse.BooleanOptionalAction, default=None)
+    add_guidance_argument(parser)
     parser.add_argument("--conversation-mode", choices=CONVERSATION_MODES, default="full_session")
+    parser.add_argument("--trigger-tokens", type=positive_int, default=0,
+                        help="Enable history compaction at this token count (e.g. 49152)")
+    parser.add_argument("--tokenizer-dir", type=Path, default=DEFAULT_TOKENIZER_DIR)
     parser.add_argument("--model-key", default=None,
                         help="select an existing entry from agents/config.json")
     parser.add_argument("--config", type=Path,
@@ -55,6 +63,8 @@ def main(argv=None) -> int:
     parser.add_argument("--record-dir", type=Path, default=Path("records/react_agent"))
     parser.add_argument("--dry-run", action="store_true")
     args = parser.parse_args(argv)
+    if args.trigger_tokens and args.conversation_mode != "full_session":
+        parser.error("--trigger-tokens requires --conversation-mode full_session")
     if args.skill != "none" and skill_race(args.skill) != args.race:
         parser.error(f"{args.skill} is a {skill_race(args.skill)} strategy, not {args.race}")
 
@@ -67,13 +77,7 @@ def main(argv=None) -> int:
             parser.error(str(error))
     model_name = model["model_name"] if model else llm_model()
     base_url = model["api_url"] if model else llm_base_url()
-    try:
-        temperature = parse_temperature(str(
-            args.temperature if args.temperature is not None else
-            model.get("temperature", DEFAULT_TEMPERATURE) if model else DEFAULT_TEMPERATURE
-        ))
-    except (ValueError, argparse.ArgumentTypeError) as error:
-        parser.error(str(error))
+    temperature = args.temperature
     thinking = (args.thinking if args.thinking is not None else
                 bool(model.get("is_reasoning", False)) if model else False)
     config = EpisodeConfig(
@@ -82,11 +86,15 @@ def main(argv=None) -> int:
         blocking_decisions=True, game_time_limit_seconds=args.game_time_limit,
         realtime=args.realtime,
     )
+    agent_type = CompactingReActAgent if args.trigger_tokens else ReActAgent
     if args.dry_run:
         print(json.dumps({
-            "agent": "agents.react_agent.ReActAgent",
+            "agent": ("agents.react_agent.compacting_agent.CompactingReActAgent"
+                      if args.trigger_tokens else "agents.react_agent.ReActAgent"),
+            "trigger_tokens": args.trigger_tokens,
             "episode": config.to_dict(), "model": model_name, "base_url": base_url,
             "temperature": temperature, "thinking": thinking, "skill": args.skill,
+            **guidance_settings(args.strategic_guidance),
             "conversation_mode": args.conversation_mode,
             "max_decisions": args.max_decisions, "max_tool_rounds": args.max_tool_rounds,
             "record_dir": str(resolve_record_dir(args.record_dir)),
@@ -100,14 +108,23 @@ def main(argv=None) -> int:
             temperature=temperature, thinking=thinking,
             preserve_think_tags=True,
         )
-    except ValueError as error:
+        compaction = {}
+        if args.trigger_tokens:
+            compaction = dict(
+                trigger_tokens=args.trigger_tokens, keep_recent_decisions=4,
+                token_counter=ReferenceTokenCounter(args.tokenizer_dir), audit_dir=None,
+                summary_max_tokens=1600, summarize_llm=partial(call_llm, max_tokens=1600),
+            )
+    except (OSError, ValueError) as error:
         parser.error(str(error))
-    agent = ReActAgent(
+    agent = agent_type(
         call_llm, max_api_attempts=args.api_attempts,
         api_retry_delay_seconds=args.api_retry_delay,
         max_consecutive_rejections=args.max_rejections,
         thinking_requested=thinking, verbose=not args.quiet, skill_name=args.skill,
+        strategic_guidance=args.strategic_guidance,
         conversation_mode=args.conversation_mode, max_tool_rounds=args.max_tool_rounds,
+        **compaction,
     )
     env = Environment("sharpy", record_dir=args.record_dir)
     try:

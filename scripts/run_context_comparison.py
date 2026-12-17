@@ -12,6 +12,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
 from agents.react_agent.benchmark import atomic_json, coordinator_lock
+from agents.react_agent.prompts import add_guidance_argument, guidance_settings
 from sc2bench_env.benchmark import BenchmarkSuite
 
 VARIANTS = (("24k", 24576), ("32k", 32768), ("48k", 49152), ("full", 0))
@@ -24,13 +25,14 @@ def now():
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--config", type=Path, default=ROOT / "agents/config.json")
-    parser.add_argument("--model-key", default="local-deepseek-server")
+    parser.add_argument("--model-key", default="deepseek-v4.1-flash")
     parser.add_argument("--suite", type=Path, default=ROOT / "benchmarks/kairos_tvt_context_100.json")
     parser.add_argument("--record-dir", type=Path, required=True)
     parser.add_argument("--tokenizer-dir", type=Path, required=True)
     parser.add_argument("--max-parallel", type=int, default=10)
     parser.add_argument("--temperature", type=float, default=0.2)
     parser.add_argument("--summary-max-tokens", type=int, default=1600)
+    add_guidance_argument(parser)
     parser.add_argument("--dry-run", action="store_true")
     args = parser.parse_args(argv)
     suite = BenchmarkSuite.load(args.suite)
@@ -38,6 +40,7 @@ def main(argv=None):
     settings = {
         "workspace": str(ROOT), "suite": str(args.suite.resolve()), "suite_sha256": suite.sha256,
         "model_key": args.model_key, "temperature": args.temperature,
+        **guidance_settings(args.strategic_guidance),
         "max_parallel": args.max_parallel, "configuration_order": [name for name, _ in VARIANTS],
         "variants": dict(VARIANTS), "keep_recent_completed_decisions": 4,
         "summary_max_output_tokens": args.summary_max_tokens,
@@ -59,6 +62,7 @@ def main(argv=None):
             "--max-attempts-per-task", "10", "--api-timeout", "600", "--api-attempts", "5",
             "--direct-http",
         ]
+        commands[name].append("--strategic-guidance" if args.strategic_guidance else "--no-strategic-guidance")
     if args.dry_run:
         print(json.dumps(settings, indent=2))
         for command in commands.values():

@@ -49,7 +49,7 @@ def test_shared_tokenizer_compaction_usage_and_resume_end_to_end(tmp_path, reaso
             data = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
             received.append(data)
             summary = str(data["messages"][-1].get("content", "")).startswith("Summarize the supplied")
-            message = {"role": "assistant", "content": "Earlier actions were submitted." if summary else "historical note " * 80}
+            message = {"role": "assistant", "content": "Earlier actions were submitted." if summary else "<think>" + "historical note " * 80 + "</think>Continue the current plan."}
             if not summary:
                 message["tool_calls"] = [{"id": uuid4().hex, "type": "function", "function": {
                     "name": "advance", "arguments": json.dumps({"seconds": 1}),
@@ -72,7 +72,7 @@ def test_shared_tokenizer_compaction_usage_and_resume_end_to_end(tmp_path, reaso
     config = tmp_path / "model.json"
     model = {
         "api_key": "test-private-key", "api_url": f"http://127.0.0.1:{server.server_port}/v1",
-        "model_name": "mock-model", "temperature": .2,
+        "model_name": "mock-model", "temperature": .7,
     }
     if reasoning_effort is not None:
         model.update(is_reasoning=True, reasoning_effort=reasoning_effort)
@@ -91,6 +91,7 @@ def test_shared_tokenizer_compaction_usage_and_resume_end_to_end(tmp_path, reaso
     try:
         dry = subprocess.run(command + ["--dry-run"], cwd=root, capture_output=True, text=True, timeout=30)
         assert dry.returncode == 0, dry.stderr
+        assert json.loads(dry.stdout)["temperature"] == .2
         assert not record.exists()
         result = subprocess.run(command, cwd=root, capture_output=True, text=True, timeout=90)
         assert result.returncode == 0, result.stdout + result.stderr
@@ -104,13 +105,20 @@ def test_shared_tokenizer_compaction_usage_and_resume_end_to_end(tmp_path, reaso
         limit_key = "max_completion_tokens" if reasoning_effort else "max_tokens"
         summary_calls = [r for r in received if limit_key in r]
         assert summary_calls and all(r[limit_key] == 1600 for r in summary_calls)
+        assert all("tools" not in r and "tool_choice" not in r for r in summary_calls)
+        assert all(r.get("tools") for r in received if limit_key not in r)
         assert report["run_settings"]["thinking"] is bool(reasoning_effort)
+        assert report["run_settings"]["temperature"] == .2
+        assert all(r["temperature"] == .2 for r in received)
         assert report["run_settings"]["reasoning_effort"] == reasoning_effort
         if reasoning_effort:
             assert all(r["reasoning_effort"] == reasoning_effort for r in received)
             assert all("thinking" not in r and "chat_template_kwargs" not in r for r in received)
         else:
             assert all(r["thinking"] == {"type": "disabled"} for r in received)
+            assert any("<think>historical note" in str(m.get("content", ""))
+                       for r in received for m in r["messages"] if m["role"] == "assistant")
+            assert all("reasoning_content" not in m for r in received for m in r["messages"])
         files = [p for p in record.rglob("*") if p.is_file()]
         assert not any(p.suffix == ".py" or p.name in {"tokenizer.json", "analysis.json", "runstate.json"} for p in files)
         logs = list(record.glob("matches/batch_*/episodes/*/log.txt"))

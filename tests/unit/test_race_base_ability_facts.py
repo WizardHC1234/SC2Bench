@@ -1,8 +1,5 @@
 """Base identity and energy observation boundaries; no automatic spending."""
 
-import hashlib
-import json
-from dataclasses import asdict
 from types import SimpleNamespace as NS
 
 import pytest
@@ -12,7 +9,7 @@ from sc2bench_env.backends.sharpy.races.terran import TerranAdapter
 from sc2bench_env.backends.sharpy.state_reader import read_snapshot
 from sc2bench_env.backends.sharpy.structures import StructureRegistry
 from tests.unit.test_platform_information import building
-from tests.unit.test_race_production_orders import Units
+from tests.unit.test_race_production_orders import Units, legacy_snapshot_digest
 
 
 def facts_fixture():
@@ -38,9 +35,40 @@ def test_existing_terran_base_and_energy_snapshot():
     assert len(snapshot.info["structures"]) == 5
 
 
+def test_mule_target_count_matches_execution_and_is_separate_from_energy():
+    from sc2bench_env.backends.base import BackendSnapshot
+    from sc2bench_env.backends.sharpy.acts import ActCallMule
+    from sc2bench_env.runtime.observation_builder import build_terran_view
+    from sc2bench_env.interface.observation_text import section
+
+    class Fields(list):
+        exists = True
+        random = object()
+
+    def zone(ours=True, safe=True, ready=True):
+        return NS(is_ours=ours, is_under_attack=not safe, our_townhall=NS(is_ready=ready),
+                  mineral_fields=Fields([NS(mineral_contents=100)]))
+
+    ai = facts_fixture()
+    mine = zone()
+    empty = zone()
+    empty.mineral_fields.exists = False
+    ai.zone_manager = NS(expansion_zones=[mine, empty, zone(False), zone(safe=False), zone(ready=False)])
+    act = ActCallMule()
+    act.zone_manager = ai.zone_manager
+    for available in (True, False):
+        mine.is_under_attack = not available
+        info = TerranAdapter().read_ability_facts(ai, {})
+        abilities = build_terran_view(snapshot=BackendSnapshot(info=info)).abilities
+        assert abilities['mule_ready'] == 2
+        assert abilities['mule_target_count'] == int(available)
+        assert (act._solve_target() is not None) == available
+        assert f"Eligible mineral lines for MULEs: {int(available)}" in section('abilities', abilities)
+
+
 def test_energy_scene_matches_before_refactor_snapshot():
     snapshot = read_snapshot(facts_fixture(), TerranAdapter())[0]
-    digest = hashlib.sha256(json.dumps(asdict(snapshot), sort_keys=True).encode()).hexdigest()
+    digest = legacy_snapshot_digest(snapshot)
     assert digest == "1d6eb2b9cb19e1fd46cebe64f1931a8fabf5422e8e5933bc651a3f613ff0e93a"
 
 

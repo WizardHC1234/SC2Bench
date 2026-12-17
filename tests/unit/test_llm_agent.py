@@ -4,6 +4,7 @@ from sc2bench_env.adapters.llm import LLMAdapter
 from agents.llm_agent.prompts import platform_turn_messages
 
 import json
+import re
 
 import pytest
 
@@ -80,17 +81,27 @@ def test_default_is_no_skill_and_race_skill_can_be_loaded(tmp_path):
 
 
 def test_all_builtin_skills_are_discovered_and_nonempty():
-    assert sum(skill_race(name) == "terran" for name in AVAILABLE_SKILLS) == 12
-    assert sum(skill_race(name) == "protoss" for name in AVAILABLE_SKILLS) == 11
-    assert sum(skill_race(name) == "zerg" for name in AVAILABLE_SKILLS) == 11
-    assert len(AVAILABLE_SKILLS) == 34
+    # Local generated policies are selectable but not part of the shipped set.
+    builtin = {name for name in AVAILABLE_SKILLS if not re.fullmatch(r"terran/pregame-tvt-\d+", name)}
+    assert sum(skill_race(name) == "terran" for name in builtin) == 12
+    assert sum(skill_race(name) == "protoss" for name in builtin) == 11
+    assert sum(skill_race(name) == "zerg" for name in builtin) == 11
+    assert len(builtin) == 34
     for name in AVAILABLE_SKILLS:
         loaded = load_skill(name)
         assert loaded is not None
         canonical, text = loaded
         assert canonical == name
-        assert f"race: {skill_race(name)}" in text
-        assert "kind: strategy" in text
+        if name not in builtin:
+            assert text.strip()
+            continue
+        if name == "terran/production-efficiency":
+            assert [line for line in text.splitlines() if line.startswith("## ")] == [
+                "## Overall Strategy", "## Macro Management", "## Military Strategy"]
+            assert "**Opening and Build Order**" in text and "**Production Priorities**" in text
+        else:
+            assert f"race: {skill_race(name)}" in text
+            assert "kind: strategy" in text
         assert len(text.splitlines()) >= 10
         assert "# " in text
         assert "## Examples" not in text
@@ -271,7 +282,7 @@ def test_actions_can_be_staged_across_rounds():
         )
         assert any("marine" in message["content"] for message in agent.messages if message.get("role") == "tool")
         assert any(
-            "unfinished after staging 1" in message["content"]
+            "Unfinished: 0 -> 1" in message["content"]
             for message in agent.messages if message.get("role") == "tool"
         )
         assert not any(

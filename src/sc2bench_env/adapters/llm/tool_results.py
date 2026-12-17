@@ -6,6 +6,7 @@ from typing import Any, Mapping, Sequence
 
 from sc2bench_env.interface.observation_text import (
     army_order_text, clear_search_lines, combat_phase_text, blocker_text, recent_contact_text,
+    group_position_lines, time_clock,
 )
 
 def _display_value(value: Any) -> str:
@@ -104,18 +105,25 @@ def _render_catalog_results(result: Mapping[str, Any], *, kind: str) -> str:
             lines.append(f"- {name}: error: {_display_value(row.get('error'))}{extra}")
             continue
         lines.append(f"- {name}")
+        batch = row.get("production_batch_size", 1)
+        morph = row.get("mechanism") in {"unit_morph", "merge", "structure_morph"}
+        cost_label = "Cost per order" if batch > 1 else "Additional cost" if morph else "Cost/time"
         lines.append(
-            "  Cost/time: "
-            f"{_display_value(row.get('minerals'))} minerals, "
-            f"{_display_value(row.get('vespene'))} gas; "
+            f"  {cost_label}: "
+            f"{_display_value(row.get('minerals_per_order', row.get('minerals')))} minerals, "
+            f"{_display_value(row.get('gas_per_order', row.get('vespene')))} gas; "
             f"{_display_value(row.get('time_seconds'))} seconds"
         )
         if kind == "unit":
-            lines.append(
-                f"  Supply: action {_display_value(row.get('supply'))}; "
-                f"alive {_display_value(row.get('client_food_required'))}; "
-                f"Supply provided when complete: {_display_supply_provided(row.get('food_provided'))}"
-            )
+            supply = _display_value(row.get("supply"))
+            alive = _display_value(row.get("client_food_required"))
+            if batch > 1:
+                lines.append(f"  Output per order: {batch} units, {supply} supply total ({alive} per unit)")
+            elif morph:
+                lines.append(f"  Additional supply: {supply}; final supply per unit: {alive}")
+            else:
+                lines.append(f"  Supply per unit: {alive}")
+            lines[-1] += f"; Supply provided when complete: {_display_supply_provided(row.get('food_provided'))}"
             if row.get("source_options"):
                 lines.append(f"  Merge sources: {_display_value(row.get('source_count'))} total from "
                              f"{_display_list(row['source_options'])}; mixed pairs allowed")
@@ -140,16 +148,29 @@ def _render_catalog_results(result: Mapping[str, Any], *, kind: str) -> str:
             lines.append(f"  Facility: {_display_value(row.get('facility'))}")
         if row.get("mechanism"):
             lines.append(f"  Mechanism: {_display_value(row.get('mechanism'))}")
-        if row.get("production_batch_size"):
-            lines.append(f"  Units per order: {_display_value(row.get('production_batch_size'))}")
         if kind == "unit" and "dispatchable" in row:
             lines.append(f"  Dispatchable: {_display_value(row.get('dispatchable'))}")
         if row.get("action") == "morph_townhall":
             lines.append("  Order this with morph_townhall and a townhall_<n> id.")
-        lines.append(
-            f"  Prerequisites: {_display_list(row.get('prerequisites'))}; "
-            f"availability {_display_value(row.get('availability'))}"
-        )
+        prerequisites = row.get("prerequisites")
+        if kind == "research" and isinstance(prerequisites, (list, tuple)):
+            extra = [req for req in prerequisites if req != row.get("facility")]
+            if extra:
+                lines.append(f"  Also requires: {_display_list(extra)}")
+            if row.get("availability") != "controllable":
+                lines.append(f"  Availability: {_display_value(row.get('availability'))}")
+        else:
+            lines.append(
+                f"  Prerequisites: {_display_list(prerequisites)}; "
+                f"availability {_display_value(row.get('availability'))}"
+            )
+        if kind == "building":
+            for category, targets in row.get("unlocks", {}).items():
+                entries = [
+                    f"{target} (also requires {', '.join(extra)})" if extra else target
+                    for target, extra in targets.items()
+                ]
+                lines.append(f"  Unlocks {category}: {', '.join(entries)}")
         if kind == "research":
             lines.append(f"  Effect: {_display_value(row.get('description'))}")
             continue
@@ -172,8 +193,11 @@ def _render_catalog_results(result: Mapping[str, Any], *, kind: str) -> str:
                 f"Armor: {_display_value(row.get('armor'))}"
             )
         if kind == "unit":
+            speed = row.get("movement_speed")
+            if isinstance(speed, float):
+                speed = round(speed, 3)
             lines.append(
-                f"  Movement speed: {_display_value(row.get('movement_speed'))}; "
+                f"  Movement speed: {_display_value(speed)}; "
                 f"Sight: {_display_value(row.get('sight_range'))}; "
                 f"Attributes: {_display_list(row.get('attributes'))}"
             )
@@ -190,14 +214,17 @@ def _render_catalog_results(result: Mapping[str, Any], *, kind: str) -> str:
         if row.get("form_note"):
             lines.append(f"  {_display_value(row.get('form_note'))}")
         forms = row.get("forms")
+        if kind == "building" and attack == "none" and not any(
+            form.get("attack_note") or form.get("weapons") for form in forms or () if isinstance(form, Mapping)
+        ):
+            forms = ()
         if isinstance(forms, Sequence) and not isinstance(forms, (str, bytes)) and forms:
             lines.append("  Forms:")
             for form in forms:
                 if not isinstance(form, Mapping):
                     continue
                 lines.append(
-                    f"  - {_display_value(form.get('proto_name'))} "
-                    f"id {_display_value(form.get('unit_id'))}, "
+                    f"  - {_display_value(form.get('proto_name'))}, "
                     f"movement {_display_value(form.get('movement_layer'))}, "
                     f"can_attack {_display_value(form.get('can_attack'))}"
                 )
@@ -255,7 +282,7 @@ def _render_map_overview(result: Mapping[str, Any]) -> str:
     topology = result.get("map_topology")
     if not isinstance(topology, Mapping) or not topology:
         return "Map overview\nNo map topology is available."
-    lines = [f"Map overview at game time {_display_value(result.get('as_of_game_time'))}"]
+    lines = [f"Map overview at game time {time_clock(result.get('as_of_game_time'))}"]
     lines.append(
         f"Paths: {_display_value(topology.get('distance_basis'))}; "
         f"neighbors: {_display_value(topology.get('neighbor_basis'))}; coverage "
@@ -295,7 +322,7 @@ def _render_zone_state(result: Mapping[str, Any]) -> str:
         for row in result.get("base_resources") or []
         if isinstance(row, Mapping)
     }
-    lines = [f"Zone state at game time {_display_value(result.get('as_of_game_time'))}"]
+    lines = [f"Zone state at game time {time_clock(result.get('as_of_game_time'))}"]
     zones = result.get("zones")
     if not isinstance(zones, Sequence) or isinstance(zones, (str, bytes)) or not zones:
         lines.append("No matching zones were returned.")
@@ -314,26 +341,24 @@ def _render_zone_state(result: Mapping[str, Any]) -> str:
             own = zone.get("own_contents") if isinstance(zone.get("own_contents"), Mapping) else {}
             visible = zone.get("visible_enemy_contents") if isinstance(zone.get("visible_enemy_contents"), Mapping) else {}
             last_seen = zone.get("last_seen_enemy_contents") if isinstance(zone.get("last_seen_enemy_contents"), Mapping) else {}
-            lines.append(
-                f"  Own: units={_display_counts(own.get('units'))}; "
-                f"buildings={_display_counts(own.get('buildings'))}"
-            )
-            lines.append(
-                f"  Visible enemy: units={_display_counts(visible.get('units'))}; "
-                f"buildings={_display_counts(visible.get('buildings'))}"
-            )
-            lines.append(
-                f"  Last seen enemy: units={_display_counts(last_seen.get('units'))}; "
-                f"buildings={_display_counts(last_seen.get('buildings'))}; "
-                f"age={_display_value(zone.get('enemy_information_age_seconds'))}"
-            )
+            for label, contents in (("Own", own), ("Visible enemy", visible), ("Last seen enemy", last_seen)):
+                units, buildings = contents.get("units"), contents.get("buildings")
+                if units == {} and buildings == {}:
+                    if label != "Last seen enemy":
+                        lines.append(f"  {label}: none")
+                    continue
+                line = f"  {label}: units={_display_counts(units)}; buildings={_display_counts(buildings)}"
+                if label == "Last seen enemy":
+                    age = zone.get("enemy_information_age_seconds")
+                    line += f"; age={age}s" if age is not None else "; age=unknown"
+                lines.append(line)
             if zone.get("recent_enemy_contacts"):
                 lines.append("  " + recent_contact_text(zone["recent_enemy_contacts"]))
             lines.extend(_terrain_ramp_lines(zone.get("ramps"), vision=True, indent="  "))
             resource = resources_by_zone.get(zone_id)
             if isinstance(resource, Mapping):
                 lines.append(
-                    "  Resources: "
+                    "  Local deposits (remaining/initial): "
                     f"minerals={_display_resource_ratio(resource.get('minerals_remaining'), resource.get('minerals_initial'))}; "
                     f"gas={_display_resource_ratio(resource.get('vespene_remaining'), resource.get('vespene_initial'))}; "
                     f"own gas structures={_display_value(resource.get('owned_gas_structure_count'))}; "
@@ -348,7 +373,7 @@ def _render_zone_state(result: Mapping[str, Any]) -> str:
 
 
 def _render_production_state(result: Mapping[str, Any]) -> str:
-    lines = [f"Production state at game time {_display_value(result.get('as_of_game_time'))}"]
+    lines = [f"Production state at game time {time_clock(result.get('as_of_game_time'))}"]
     filters = result.get("filters") or {}
     if filters.get("actions"):
         lines.append("Actions: " + _display_list(filters["actions"]))
@@ -357,7 +382,7 @@ def _render_production_state(result: Mapping[str, Any]) -> str:
     if result.get("unknown_targets"):
         lines.append("Unknown production targets: " + _display_list(result["unknown_targets"]))
     work = result.get("persistent_work") or []
-    lines.append("Persistent work in execution order:")
+    lines.append("Queue at decision start, before staged changes (execution order):")
     if not work:
         lines.append("- none")
     for index, row in enumerate(work, 1):
@@ -390,7 +415,21 @@ def _render_production_state(result: Mapping[str, Any]) -> str:
             lines.append(
                 f"{index}. {_display_value(row.get('action'))} {target}{suffix}"
             )
-    if result.get("larva_available") is not None:
+    compatible = result.get("target_capacity") or []
+    if compatible:
+        lines.append("Compatible training capacity (before resource, supply and tech checks):")
+        for row in compatible:
+            if "available" in row:
+                detail = f"{_display_value(row['available'])} available"
+                if row.get("batch_size", 1) > 1:
+                    detail += f", {row['batch_size']} units per larva"
+            else:
+                free, total = row.get("free_slots"), row.get("capacity")
+                detail = f"free slots {_display_value(free)}"
+                if total is not None:
+                    detail += f"/{_display_value(total)}"
+            lines.append(f"- {row['target']} via {row['facility']}: {detail}")
+    if result.get("larva_available") is not None and not any(row["facility"] == "larva" for row in compatible):
         lines.append(f"Larva available: {_display_value(result.get('larva_available'))}")
     if "production_capacity" in result:
         from sc2bench_env.interface.observation_text import brief_facility_lines
@@ -418,7 +457,7 @@ def _render_production_state(result: Mapping[str, Any]) -> str:
 
 
 def _render_army_state(result: Mapping[str, Any]) -> str:
-    lines = [f"Army state at game time {_display_value(result.get('as_of_game_time'))}"]
+    lines = [f"Army at decision start ({time_clock(result.get('as_of_game_time'))})"]
     own = result.get("own_forces") if isinstance(result.get("own_forces"), Mapping) else {}
     lines.append(f"Total army: {_display_counts(own.get('army'))}")
     if own.get("support"):
@@ -429,13 +468,10 @@ def _render_army_state(result: Mapping[str, Any]) -> str:
     ))
     if "bunker_garrison" in own:
         lines.append(f"Bunker garrison: {_display_counts(own.get('bunker_garrison'))}")
-    lines.append("Groups:")
     raw_groups = result.get("groups")
     groups = raw_groups if isinstance(raw_groups, Mapping) else {}
-    lines.insert(
-        len(lines) - 1,
-        f"Outbound groups: {_display_value(result.get('outbound_group_count'))}",
-    )
+    lines.append(f"Outbound groups: {_display_value(result.get('outbound_group_count'))}")
+    lines.append("Groups:")
     if not groups:
         lines.append("- none" if isinstance(raw_groups, Mapping) else "- unknown")
     for name, row in groups.items():
@@ -449,8 +485,13 @@ def _render_army_state(result: Mapping[str, Any]) -> str:
             and transition.get("to") == "defend"
             and transition.get("reason") == "target_confirmed_clear"
         )
-        lines.append(f"- {name}: {_display_counts(row.get('alive'))}")
-        lines.append(f"  Nearest zone: {_display_value(row.get('nearest_zone'))}")
+        if name == "group_0" and own.get("free") is not None and own["free"] == row.get("alive"):
+            lines.append("- group_0 (home pool)")
+        else:
+            lines.append(f"- {name}: {_display_counts(row.get('alive'))}")
+        lines.extend(group_position_lines(row))
+        if row.get("auto_defense_units"):
+            lines.append(f"  Auto-defending: {_display_counts(row['auto_defense_units'])}")
         if name == "group_0":
             lines.append(f"  Home rally target: {_display_value(row.get('target'))}; not an observed unit location")
             lines.append(f"  Contact: {combat_phase_text(row.get('phase'))}")
@@ -475,17 +516,18 @@ def _render_army_state(result: Mapping[str, Any]) -> str:
                 lines.append(
                     f"  Current order duration: {_display_value(row.get('order_seconds'))} s"
                 )
-        if "requested" in row:
-            lines.append(f"  Requested total: {_display_counts(row.get('requested'))}")
         lines.extend(clear_search_lines(row))
-        reinforcements = row.get("reinforcements")
-        if isinstance(reinforcements, Sequence) and not isinstance(reinforcements, (str, bytes)):
-            for index, reinforcement in enumerate(reinforcements, 1):
-                lines.append(f"  Reinforcement {index}: {_display_counts(reinforcement)}")
+        # Historical requests can include casualties. Only display live transfers.
+        for transfer in row.get("pending_transfers") or ():
+            lines.append(f"  Transfer pending from {_display_value(transfer.get('source'))}: "
+                         f"{_display_counts(transfer.get('units'))}")
+        transport = row.get("transport") or {}
+        if transport.get("loaded_units") or transport.get("activity") not in (None, "support"):
+            lines.append(f"  Transport: {_display_value(transport.get('activity'))}, "
+                         f"loaded {_display_counts(transport.get('loaded_units'))}")
         for key in (
             "visible_enemy_nearby", "merged_from",
             "merge_pending_into", "pending_merge_sources",
-            "pending_transfers", "transport",
         ):
             if key in row:
                 labels = {
@@ -493,8 +535,6 @@ def _render_army_state(result: Mapping[str, Any]) -> str:
                     "merged_from": "Merged from",
                     "merge_pending_into": "Pending merge into",
                     "pending_merge_sources": "Pending merge sources",
-                    "pending_transfers": "Pending transfers",
-                    "transport": "Transport",
                 }
                 lines.append(f"  {labels[key]}: {_display_value(row.get(key))}")
         if isinstance(transition, Mapping) and not holding_after_attack:
@@ -528,7 +568,7 @@ def render_tool_result(name: str, result: Any) -> str:
                     f"({_display_distance(segment.get('distance'))})"
                 )
         return "\n".join((
-            f"Route at game time {_display_value(result.get('as_of_game_time'))}",
+            f"Route at game time {time_clock(result.get('as_of_game_time'))}",
             f"From {_display_value(result.get('from_zone'))} to {_display_value(result.get('to_zone'))}",
             f"Path: {' -> '.join(str(item) for item in result.get('path') or []) or 'none'}",
             f"Segments: {'; '.join(segments) if segments else 'none'}",
@@ -554,15 +594,21 @@ def render_tool_result(name: str, result: Any) -> str:
             if result.get("candidates"):
                 lines.append(f"Close candidates: {_display_list(result.get('candidates'))}")
             return "\n".join(lines)
-        lines.append("Step | Type | Target | Minerals | Gas | Time | Requires")
+        live = "as_of_game_time" in result
+        status_header = f" | Status at {time_clock(result['as_of_game_time'])}" if live else ""
+        lines.append("Step | Type | Target | Minerals | Gas | Time | Requires" + status_header)
         for step in result.get("steps") or []:
             if not isinstance(step, Mapping):
                 continue
+            target = _display_value(step.get("target"))
+            if step.get("units_per_order"):
+                target += f" x{step['units_per_order']} per order"
             lines.append(
                 f"{_display_value(step.get('step'))} | {_display_value(step.get('type'))} | "
-                f"{_display_value(step.get('target'))} | {_display_value(step.get('minerals'))} | "
+                f"{target} | {_display_value(step.get('minerals'))} | "
                 f"{_display_value(step.get('gas'))} | {_display_value(step.get('time_seconds'))} | "
                 f"{_display_list(step.get('requires'))}"
+                + (f" | {_display_value(step.get('status'))}" if live else "")
             )
         return "\n".join(lines)
     if name == "query_race_data":

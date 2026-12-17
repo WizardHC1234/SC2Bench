@@ -453,6 +453,14 @@ def read_snapshot(
         observed_zones, zones, own_entities, membership_attribute="our_units"
     )
     _place_loaded_passengers_with_transport(own_by_zone)
+    mule_tags = set(ready_unit_tags.get("mule", ()))
+    registry.observe_units(
+        {tag: name for name, tags in ready_unit_tags.items()
+         if name not in {"scv", "probe", "drone", "mule"} for tag in tags},
+        getattr(getattr(ai, "state", None), "dead_units", ()) or (),
+        {unit.tag: zone for zone, entities in own_by_zone.items() for unit in entities
+         if getattr(unit, "tag", None) in mule_tags} if mule_tags else {},
+    )
     all_enemy_entities = getattr(ai, "all_enemy_units", None)
     if all_enemy_entities is None:
         all_enemy_entities = list(getattr(ai, "enemy_units", None) or []) + list(
@@ -583,6 +591,10 @@ def read_snapshot(
             "map_topology": map_topology,
         },
     )
+    if registry.army_losses:
+        snapshot.info["army_losses"] = dict(registry.army_losses)
+    if registry.mule_arrivals:
+        snapshot.info["mule_arrivals"] = dict(registry.mule_arrivals)
     return snapshot, in_production_units, in_progress_buildings, in_progress_research
 
 

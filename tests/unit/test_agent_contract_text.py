@@ -116,7 +116,7 @@ def test_observation_context_and_section_lines_use_one_complete_view():
         assert "remaining)" not in text
         assert "Mineral workers: 12 / saturation 16" in text
         assert "Vespene workers: 0 / saturation 0" in text
-        assert "Other workers: 0" in text
+        assert "Workers not gathering: 0" in text
         assert "mining worker capacity" not in text.lower()
         assert "Income per minute: minerals 1234.5" in text
         assert "group_1: marine 5" in text

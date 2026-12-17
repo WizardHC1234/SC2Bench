@@ -1,12 +1,17 @@
 """Read, Knowledge and Action tools: query current facts, never advance the game."""
+from copy import deepcopy
+from itertools import product
+import json
+
+import pytest
+
 from tests.helpers.drive import query
-from sc2bench_env.interface.tools import ToolCall
 
 from sc2bench_env import Environment
 from sc2bench_env.backends.fake import FakeBackend
 from sc2bench_env.interface.config import EpisodeConfig
 from agents.llm_agent.tools import tool_schemas
-from sc2bench_env.interface.tools import ACTION_TOOLS, KNOWLEDGE_TOOLS, READ_TOOLS, ToolCall
+from sc2bench_env.interface.tools import ACTION_TOOLS, KNOWLEDGE_TOOLS, READ_TOOLS, ToolCall, ToolSpec, tool_specs
 from sc2bench_env.runtime.query_tools import run_query as execute_tool
 
 
@@ -18,6 +23,53 @@ def test_tool_schemas_are_compact_and_cover_all_tools():
     assert "siege_tank" not in encoded
     assert "stimpack" not in encoded
     assert "marine" not in encoded
+
+
+@pytest.mark.parametrize("race", ["terran", "protoss", "zerg"])
+def test_tool_descriptions_distinguish_lookups_and_home_group_orders(race):
+    descriptions = {x["function"]["name"]: x["function"]["description"] for x in tool_schemas(race)}
+    assert "exact platform names" in descriptions["query_race_data"]
+    assert "indirect dependencies" in descriptions["query_prerequisite_path"]
+    assert "free production slots" in descriptions["query_production_state"]
+    assert "group_0" in descriptions["defend_group"] and "dispatch_group" in descriptions["defend_group"]
+    assert "group_0" in descriptions["merge_groups"] and "reinforce_group" in descriptions["merge_groups"]
+
+
+@pytest.mark.parametrize("race", ["terran", "protoss", "zerg"])
+def test_model_army_schemas_preserve_platform_constraints(race):
+    validator = pytest.importorskip("jsonschema").Draft7Validator
+    specs = tool_specs(race)
+    before = deepcopy(specs)
+    sent = {item["function"]["name"]: item["function"] for item in tool_schemas(specs)}
+    assert specs == before
+    assert list(sent) == [spec.name for spec in specs]
+    for spec in specs:
+        schema = sent[spec.name]["parameters"]
+        if spec.name not in {"dispatch_group", "attack_group"}:
+            assert schema == spec.parameters
+            continue
+        assert len(json.dumps(schema)) < len(json.dumps(spec.parameters))
+        validator.check_schema(schema)
+        original, compact = validator(spec.parameters), validator(schema)
+        if spec.name == "dispatch_group":
+            bases = [{"source": "group_0", "units": {"unit": 1}, "order": order}
+                     for order in ("attack", "defend", "invalid")]
+        else:
+            bases = [{"group": group} for group in ("group_1", "group_0")]
+        for base, target, mode in product(bases, (None, "zone_1", "bad"), (None, "clear", "bad")):
+            args = dict(base)
+            if target is not None:
+                args["target"] = target
+            if mode is not None:
+                args["mode"] = mode
+            assert compact.is_valid(args) == original.is_valid(args), args
+            assert not compact.is_valid({**args, "extra": True})
+
+
+def test_custom_order_parameters_are_preserved():
+    params = {"type": "object", "properties": {"group": {"type": "string"}}, "required": ["group"]}
+    custom = ToolSpec(name="attack_group", kind="action", description="custom", parameters=params)
+    assert tool_schemas([custom])[0]["function"]["parameters"] == params
 
 
 def test_knowledge_tools_use_catalog_and_do_not_move_time():

@@ -22,6 +22,7 @@ logger = logging.getLogger("sc2bench_env.backends.sharpy.bot")
 
 
 FRAMES_PER_SECOND = 22.4
+GROUND_TARGET_RETRY_SECONDS = 1.5
 
 
 def realtime_sleep_seconds(frames: int, elapsed: float) -> float:
@@ -344,7 +345,7 @@ class BenchBot(KnowledgeBot):
                         now=float(getattr(self,'time',0))
                         rejected={tag:until for tag,until in getattr(
                             self,'_bench_ground_attack_rejections',{}).items() if until>now}
-                        rejected[int(command.target_unit_tag)]=now+1.5
+                        rejected[int(command.target_unit_tag)]=now+GROUND_TARGET_RETRY_SECONDS
                         self._bench_ground_attack_rejections=rejected
                     self._pending_submission_errors.extend(
                         SimpleNamespace(unit_tag=int(tag), ability_id=int(command.ability_id), result=int(result))
@@ -354,8 +355,27 @@ class BenchBot(KnowledgeBot):
         self.client._execute = execute
         self.client._bench_action_results = True
 
+    def _guard_landing_vikings(self):
+        """A visible form change can precede native ground targetability."""
+        from sc2.ids.unit_typeid import UnitTypeId
+
+        previous = getattr(self, "_enemy_units_previous_map", {})
+        blocked = getattr(self, "_bench_ground_attack_rejections", {})
+        if not previous and not blocked:
+            return
+        now = self.time
+        blocked = {tag: until for tag, until in blocked.items() if until > now}
+        for enemy in self.enemy_units:
+            if enemy.type_id != UnitTypeId.VIKINGASSAULT or not enemy.is_visible:
+                continue
+            prior = previous.get(enemy.tag)
+            if prior and prior.type_id == UnitTypeId.VIKINGFIGHTER and prior.is_visible:
+                blocked[enemy.tag] = now + GROUND_TARGET_RETRY_SECONDS
+        self._bench_ground_attack_rejections = blocked
+
     def _prepare_step(self, state, proto_game_info):
         super()._prepare_step(state, proto_game_info)
+        self._guard_landing_vikings()
         dead = set(getattr(state, 'dead_units', ()) or ())
         if dead:
             for tag in dead:
@@ -989,6 +1009,7 @@ class BenchBot(KnowledgeBot):
             index = int(getattr(act, "_index", 0) or 0)
             assigned = getattr(act, "_scout_tag", None) is not None
             row = {
+                "task_id": task["task_id"],
                 "route": route,
                 "moving_to": str(moving_to) if moving_to else None,
                 "waypoint_index": index,
@@ -1023,7 +1044,7 @@ class BenchBot(KnowledgeBot):
             if applied_transfers:
                 row["applied_transfer_ids"] = sorted(str(item) for item in applied_transfers)
             if act is not None:
-                from sc2bench_env.backends.sharpy.combat_observation import observe_group_activity
+                from sc2bench_env.backends.sharpy.combat_observation import member_zones, observe_group_activity
 
                 member_tags = set(getattr(act, "_tags", []))
                 row["member_tags"] = sorted(int(tag) for tag in member_tags)
@@ -1040,15 +1061,13 @@ class BenchBot(KnowledgeBot):
                 if auto_defense_units:
                     row["auto_defense_units"] = auto_defense_units
                 row.update(observe_group_activity(members, self.enemy_units, self.enemy_structures))
-                positions = [u.position for u in members]
-                if positions:
-                    from sc2.position import Point2
-                    center = Point2((sum(p.x for p in positions) / len(positions),
-                                     sum(p.y for p in positions) / len(positions)))
-                    registry = getattr(self, "zone_registry", None)
-                    candidates = [(z, registry.center_for(z)) for z in registry.zone_ids] if registry else []
-                    candidates = [(z, Point2(p)) for z, p in candidates if p is not None]
-                    row["nearest_zone"] = min(candidates, key=lambda item: center.distance_to(item[1]))[0] if candidates else None
+                zones = member_zones(members, getattr(self, "zone_registry", None))
+                if zones:
+                    row["nearest_zone"] = next(iter(zones))
+                    if len(zones) > 1:
+                        row["members_by_zone"] = zones
+                if getattr(act, "regrouping_counts", None):
+                    row["regrouping"] = dict(act.regrouping_counts)
                 phase = getattr(act, "phase", None)
                 if phase:
                     # Internal fight is a control branch, not observed contact.

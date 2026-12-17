@@ -8,7 +8,7 @@ import pytest
 
 from agents.llm_agent.tools import tool_schemas
 from agents.react_agent import ReActAgent
-from agents.react_agent.compacting_agent import CompactingReActAgent
+from agents.react_agent.compacting_agent import CompactingReActAgent, SUMMARY_SYSTEM
 from sc2bench_env import Environment
 from sc2bench_env.interface.agent import AgentInput
 from sc2bench_env.interface.config import EpisodeConfig
@@ -165,7 +165,11 @@ def test_threshold_includes_current_observation_and_tools_and_fires_at_equality(
     if expected:
         assert _tokens(**seen[1]) < boundary
         source = summaries.seen[0]
-        assert source["tools"] == baseline_seen[1]["tools"]
+        assert source["tools"] == []
+        assert source["messages"][0] == {"role": "system", "content": SUMMARY_SYSTEM}
+        assert source["messages"][0] != baseline_seen[0]["messages"][0]
+        assert "Aim for 1000–1400 tokens when needed" in source["messages"][-1]["content"]
+        assert "without tools" not in source["messages"][-1]["content"]
         assert _observations(source["messages"]) == _observations(baseline_seen[0]["messages"])
         assert "FIRST_DECISION" not in json.dumps(seen[1]["messages"])
     else:
@@ -389,6 +393,8 @@ def test_every_effective_request_and_summary_is_auditable_and_retry_does_not_res
     assert len(completed) == 1
     event = completed[0]
     assert event["summary_request_sha256"] == _digest(summaries.seen[0]["messages"])
+    assert event["tools_sha256"] == _digest([])
+    assert event["summary_request_tokens"] == _tokens(summaries.seen[0]["messages"], [])
     assert event["summary_text"] == "SUMMARY_OLD"
     assert event["new_summary_version"] == 1 and event["old_summary_version"] == 0
     assert event["after_tokens"] < event["before_tokens"]

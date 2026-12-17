@@ -1,4 +1,4 @@
-"""Built-in skills reach the unchanged ReAct prompt and run provenance."""
+"""Built-in skill guidance and run provenance."""
 from copy import deepcopy
 from hashlib import sha256
 import json
@@ -8,6 +8,7 @@ import pytest
 
 from agents.llm_agent.skills import load_skill
 from agents.react_agent import benchmark, benchmark_runtime, benchmark_report
+from agents.react_agent.prompts import POLICY_GUIDANCE, STRATEGIC_GUIDANCE
 from tests.unit.test_compacting_react_agent import _advance, _play, _tokens
 
 
@@ -21,8 +22,9 @@ def options(tmp_path, **overrides):
             **overrides}
 
 
+@pytest.mark.parametrize("guidance", [False, True])
 @pytest.mark.parametrize("skill", ["none", SKILL, "terran/tvt-tank-timing", "terran/production-efficiency"])
-def test_native_skill_system_injection_survives_compaction(tmp_path, monkeypatch, skill):
+def test_native_skill_system_injection_survives_compaction(tmp_path, monkeypatch, skill, guidance):
     monkeypatch.setattr(benchmark_runtime, "ReferenceTokenCounter", lambda _: _tokens)
     seen = []
 
@@ -34,11 +36,13 @@ def test_native_skill_system_injection_survives_compaction(tmp_path, monkeypatch
     loaded = load_skill(skill)
     expected = sha256(loaded[1].encode("utf-8")).hexdigest() if loaded else None
     agent = benchmark_runtime.RecordedCompactingAgent(
-        call, options(tmp_path, skill_name=skill, skill_sha256=expected),
+        call, options(tmp_path, skill_name=skill, skill_sha256=expected, strategic_guidance=guidance),
         benchmark_runtime.EpisodeAudit(tmp_path, "skill-test"))
     _play(agent, 8, record_dir=tmp_path / "game")
     assert agent._summary_version > 0
     assert all(len([m for m in messages if m["role"] == "system"]) == 1 for messages in seen)
+    assert all(messages[0]["content"].count(POLICY_GUIDANCE) == int(bool(loaded)) for messages in seen)
+    assert all(messages[0]["content"].count(STRATEGIC_GUIDANCE) == int(guidance) for messages in seen)
     if loaded:
         assert all(f"[Agent Skill: {skill}]\n{loaded[1]}" in messages[0]["content"] for messages in seen)
         assert agent.skill_name == skill and agent.skill_text == loaded[1]
@@ -79,8 +83,36 @@ def cli_args(tmp_path, monkeypatch, *, race="terran"):
             "--skill", SKILL]
 
 
-def test_cli_skill_provenance_dry_run_and_saved_metadata(tmp_path, monkeypatch, capsys):
+def test_second_coordinator_cannot_replace_owner_metadata(tmp_path, monkeypatch):
     argv = cli_args(tmp_path, monkeypatch)
+    run = tmp_path / "run"
+    run.mkdir()
+    original = b'{"coordinator_pid":123}'
+    (run / "process.json").write_bytes(original)
+    with benchmark.coordinator_lock(run / "run.lock"):
+        with pytest.raises(RuntimeError, match="already running"):
+            benchmark.main(argv)
+        assert (run / "process.json").read_bytes() == original
+
+
+def test_cannot_resume_fake_records_with_live_backend(tmp_path, monkeypatch):
+    argv = cli_args(tmp_path, monkeypatch)
+    monkeypatch.setattr(benchmark, "run_parallel", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(benchmark, "serialize_factories", lambda *_args: None)
+    monkeypatch.setattr(benchmark_report, "main", lambda _argv: 0)
+    assert benchmark.main([*argv, "--backend", "fake"]) == 130
+    run = tmp_path / "run"
+    before = {p.name: p.read_bytes() for p in run.glob("*.json")}
+    with pytest.raises(ValueError, match="different experiment"):
+        benchmark.main([*argv, "--backend", "sharpy"])
+    assert before == {p.name: p.read_bytes() for p in run.glob("*.json")}
+
+
+@pytest.mark.parametrize("guidance", [True, False])
+def test_cli_skill_provenance_dry_run_and_saved_metadata(tmp_path, monkeypatch, capsys, guidance):
+    argv = cli_args(tmp_path, monkeypatch)
+    if guidance:
+        argv.append("--strategic-guidance")
     assert benchmark.main([*argv, "--dry-run"]) == 0
     dry = json.loads(capsys.readouterr().out)
     text = load_skill(SKILL)[1]
@@ -97,7 +129,9 @@ def test_cli_skill_provenance_dry_run_and_saved_metadata(tmp_path, monkeypatch, 
     protocol = json.loads((run / "protocol.json").read_text(encoding="utf-8"))
     identity = json.loads((run / "matches/run_identity.json").read_text(encoding="utf-8"))
     batch = json.loads(next(run.glob("matches/batch_*/batch.json")).read_text(encoding="utf-8"))
-    for settings in [protocol, identity["agent"]["settings"], batch["agent_metadata"]["settings"]]:
+    for settings in [dry, protocol, identity["agent"]["settings"], batch["agent_metadata"]["settings"]]:
+        assert settings["strategic_guidance"] is guidance
+        assert settings["strategic_guidance_sha256"] == (sha256(STRATEGIC_GUIDANCE.encode()).hexdigest() if guidance else None)
         assert settings["skill"] == SKILL and settings["skill_sha256"] == digest
         assert settings["skill_snapshot"] == "skill.md"
         assert "never-record-this-key" not in json.dumps(settings)

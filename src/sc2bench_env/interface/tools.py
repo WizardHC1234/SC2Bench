@@ -97,11 +97,13 @@ def validate_tool_arguments(spec: ToolSpec, arguments: Mapping[str, Any]) -> Opt
         return "; ".join(errors)
     properties = parameters.get("properties") or {}
     required = list(parameters.get("required") or [])
+    missing = [name for name in required if name not in arguments]
     if parameters.get("additionalProperties") is False:
         extra = sorted(str(key) for key in arguments if key not in properties)
         if extra:
-            return f"unexpected fields: {extra}"
-    missing = [name for name in required if name not in arguments]
+            hint = (f"Required arguments: {', '.join(required)}" if missing else
+                    f"Allowed arguments: {', '.join(properties) or 'none'}")
+            return f"unexpected fields: {extra}. {hint}"
     if missing:
         return f"missing fields: {missing}"
     for key, value in arguments.items():
@@ -245,96 +247,62 @@ def action_tool_names(race: str = "terran") -> Tuple[str, ...]:
 
 
 def _action_description(name: str, race: str) -> str:
-    if race == "terran" and name == "build":
-        return (
-            "Request one additional building or add-on. After advance, the request remains active "
-            "until construction starts. The platform chooses a legal placement or add-on host; "
-            "Command Centers use expansion sites and Refineries require a free geyser at a ready "
-            "owned town hall; Command Center upgrades use morph_townhall. Missing resources, "
-            "prerequisites, a host, a free geyser or a legal "
-            "placement leaves the request waiting and is reported in Changes."
-        )
-    if race == "protoss" and name == "build":
-        return (
-            "Request one additional structure or form. After advance, the request remains active "
-            "until construction or conversion starts. The platform chooses a legal placement or "
-            "source; Nexus uses an expansion site, Assimilator requires a free geyser at a ready "
-            "owned town hall, and warpgate converts a completed Gateway after research. Missing "
-            "resources, prerequisites, a source, a free geyser or a legal placement leaves the "
-            "request waiting and is reported in Changes."
-        )
-    if race == "protoss" and name == "scout":
-        return ACTION_RULES["scout"].replace("one SCV", "one Probe")
-    if race == "zerg" and name == "build":
-        return (
-            "Request one additional structure or form. After advance, the request remains active "
-            "until construction or morphing starts. The platform chooses a legal placement or "
-            "source; Hatchery uses an expansion site, Extractor requires a free geyser at a ready "
-            "owned town hall, and structure morphs consume their source. Missing resources, "
-            "prerequisites, a Drone, a source, a free geyser or a legal placement leaves the "
-            "request waiting and is reported in Changes. Overlords use train."
-        )
-    if name == "train":
-        mechanism = {
-            "terran": "The platform queues them at compatible producers.",
+    if name == "build":
+        return {
+            "terran": (
+                "Request one building or add-on. The platform picks the site or host. "
+                "Command Centers use expansion sites. Refineries need a free geyser at a ready owned base. "
+                "Command Center upgrades use morph_townhall."
+            ),
             "protoss": (
-                "The platform trains, warps in or merges them as required by the target. "
-                "Merges use eligible Templars from group_0; outbound units are unavailable."
+                "Request one structure or conversion. A Nexus uses an expansion site. "
+                "An Assimilator needs a free geyser at a ready owned base. "
+                "After research, warpgate converts one completed Gateway."
             ),
             "zerg": (
-                "The platform trains, hatches or morphs them as required by the target. "
-                "Army morphs use eligible source units from group_0; outbound units are unavailable."
+                "Request one structure or morph. Hatcheries use expansion sites. "
+                "Extractors need a free geyser at a ready owned base. "
+                "Structure morphs consume their source. Use train for Overlords."
             ),
         }[race]
-        blockers = {
-            "terran": "resources, supply, prerequisites or production capacity",
-            "protoss": "resources, supply, prerequisites, source units or production capacity",
-            "zerg": "resources, supply, prerequisites, source units or larva",
+    if name == "train":
+        production = {
+            "terran": "",
+            "protoss": (
+                "The platform trains, warps in or merges units. "
+                "Merges use eligible Templars from group_0 only."
+            ),
+            "zerg": (
+                "The platform trains, hatches or morphs units. "
+                "Army morphs use eligible source units from group_0 only. "
+                "A hatch may produce more than requested."
+            ),
         }[race]
         return (
-            "Request at least count additional target units. After advance, the request remains "
-            "active until that minimum has been produced. " + mechanism + f" Missing {blockers} "
-            "may leave part of the request waiting; Changes reports the observed blocker. Batch or "
-            "morph mechanics may complete "
-            "more than requested; later losses do not reopen completed production."
+            "Request `count` additional target units. "
+            + (production + " " if production else "")
+            + "Later losses do not reopen completed requests."
         )
     if name == "cancel":
-        kinds = "build, train and research"
-        if "morph_townhall" in action_tool_names(race):
-            kinds = "build, train, research and morph_townhall"
         return (
-            f"Remove matching unstarted {kinds} work from the persistent task queue. Optional "
-            "count removes up to that quantity from the newest matching requests first; omit "
-            "count to remove all matching unstarted work. Started or paid work remains."
+            "Cancel up to `count` matching unstarted items, newest first. "
+            "Omit `count` to cancel all unstarted matches. Paid or started work remains."
         )
-    if race == "zerg" and name == "scout":
-        return ACTION_RULES["scout"].replace("one SCV", "one Drone")
-    if race == "protoss" and name == "retreat_group":
+    if name == "scout":
+        worker = {"terran": "SCV", "protoss": "Probe", "zerg": "Drone"}[race]
+        return ACTION_RULES["scout"].replace("one SCV", f"one {worker}")
+    if name == "retreat_group" and race == "protoss":
         return (
-            "Return an outbound group home. Survivors join group_0 only after arrival. Optional "
-            "recall uses the main Nexus for nearby members; others walk. If recall is unavailable, "
-            "the order fails and the current mission continues."
+            "Return an outbound group home. Optional recall uses the main Nexus for nearby units. "
+            "Others walk. If recall is unavailable, the current order continues. "
+            "Survivors join group_0 on arrival."
         )
-    if name in {"dispatch_group", "attack_group", "defend_group"}:
-        return ACTION_RULES[name]
-    if name == "reinforce_group":
-        return ACTION_RULES[name]
-    if name == "merge_groups":
-        return ACTION_RULES[name]
-    if name == "retreat_group":
-        return ACTION_RULES[name]
-    if race == "terran" and name == "morph_townhall":
-        return (
-            "Morph the selected Command Center, identified by a townhall ID from Structures, into "
-            "an Orbital Command or Planetary Fortress. A native morph order or target form confirms start; "
-            "the new form's readiness is reported separately."
-        )
-    if race == "zerg" and name == "morph_townhall":
-        return (
-            "Morph the selected Hatchery or Lair, identified by a townhall ID from Structures, "
-            "into a Lair or Hive respectively. A native morph order or target form confirms start; "
-            "the new form's readiness is reported separately."
-        )
+    if name == "morph_townhall":
+        forms = {
+            "terran": "Morph a Command Center into an Orbital Command or Planetary Fortress.",
+            "zerg": "Morph a Hatchery into a Lair or a Lair into a Hive.",
+        }[race]
+        return f"{forms} Use the town hall ID. The request completes when morphing starts."
     return ACTION_RULES[name]
 
 
@@ -416,12 +384,12 @@ def tool_specs(race: str = "terran") -> Tuple[ToolSpec, ...]:
     return (
         _spec(
             "query_map_overview",
-            "Read known zone topology, corridor distances and terrain ramps with lower/upper zone candidates. Does not scout or reveal enemies.",
+            "Read zone connections, corridor distances and terrain ramps with lower/upper zone candidates. Does not reveal enemies.",
             {},
         ),
         _spec(
             "query_zone_state",
-            "Read current or last-seen state, known resources and related ramp-top vision for named zones, or all zones when zone_ids is omitted. Center vision refers to the zone center; upper vision covers sampled ramp-top points only. Does not scout.",
+            "Read current or last-seen state, remaining resource deposits and vision for selected zones (default all). Center vision refers to the zone center. Upper vision covers sampled ramp-top points only. Does not scout.",
             {"zone_ids": {"type": "array", "minItems": 1, "items": {"type": "string"}}},
         ),
         _spec(
@@ -432,7 +400,7 @@ def tool_specs(race: str = "terran") -> Tuple[ToolSpec, ...]:
         ),
         _spec(
             "query_production_state",
-            "Read persistent requests, observed production, usable facility slots and infrastructure, optionally filtered.",
+            "Check free production slots, facilities, work and blockers by action or target. Unit targets show compatible slots or sources and related work.",
             {
                 "actions": {"type": "array", "minItems": 1, "items": {"type": "string", "enum": ["build", "train", "research", "morph_townhall"]}},
                 "targets": {"type": "array", "minItems": 1, "items": {"type": "string"}},
@@ -440,36 +408,36 @@ def tool_specs(race: str = "terran") -> Tuple[ToolSpec, ...]:
         ),
         _spec(
             "query_army_state",
-            "Read detailed membership, activity and transport state for selected or all groups.",
+            "Check units available in group_0, living group members, locations, orders, regrouping and transport status at decision start (default all groups).",
             {"groups": {"type": "array", "minItems": 1, "items": {"type": "string"}}},
         ),
         _spec(
             "query_unit_data",
-            "Get costs, supply, production, prerequisites, roles, movement, durability and weapons for units.",
+            "Get unit costs, training time, supply, producers, prerequisites, movement, durability, attack targets and damage by form.",
             {"race": _RACE_PROPERTY, "names": {"type": "array", "minItems": 1, "items": {"type": "string"}}},
             ("race", "names"),
         ),
         _spec(
             "query_building_data",
-            "Get costs, time, builder, prerequisites, supply, roles and weapons for buildings.",
+            "Get building costs, construction time, builder or morph source, prerequisites, unit and research unlocks, supply provided and combat stats.",
             {"race": _RACE_PROPERTY, "names": {"type": "array", "minItems": 1, "items": {"type": "string"}}},
             ("race", "names"),
         ),
         _spec(
             "query_research_data",
-            "Get cost, duration, facility, prerequisites and effects for research.",
+            "Get upgrade costs, research time, facility, prerequisites and effects.",
             {"race": _RACE_PROPERTY, "names": {"type": "array", "minItems": 1, "items": {"type": "string"}}},
             ("race", "names"),
         ),
         _spec(
             "query_prerequisite_path",
-            "Get one target's static technology dependency path, not a match build order.",
+            "Trace prerequisites, including indirect dependencies, costs and times. During a match, your own race also shows current progress.",
             {"race": _RACE_PROPERTY, "target": {"type": "string"}},
             ("race", "target"),
         ),
         _spec(
             "query_race_data",
-            "List a race's units, buildings, research, structure morphs and platform abilities.",
+            "Find exact platform names for units, buildings, upgrades, town hall morphs and abilities by race. Flags observable-only entries.",
             {"race": _RACE_PROPERTY},
             ("race",),
         ),

@@ -1,28 +1,21 @@
 # <Short Strategy Name>
 
-## Overall Game Plan
-<Describe the intended playstyle and main way to win.
-State the planned number of bases and key production buildings.
-Give the main army composition and approximate unit counts, specifying
-the stage or operation these targets are intended for.>
+## Overall Strategy
 
-## Opening and Build Order
-<Describe the opening route and key development milestones that establish
-the strategy. Explain the important choices between growing the economy,
-developing technology and committing forces early.>
+- <Summarize the playstyle and how the strategy aims to win.>
+- At 200 supply — <count> workers, <count> <unit>, <count> <unit>, ...
 
-## Economy, Production and Technology
-<State the spending priorities that support the planned army and playstyle.
-Describe the conditions for expanding, adding production or changing technology,
-including the trade-offs when resources are limited.>
+## Macro Management
 
-## Army Use and Engagements
-<Describe when to commit the army, the intended targets and the forces
-to keep for defense. Give the priorities for continuing the attack,
-reinforcing or withdrawing as the situation changes.>
+**Opening and Build Order**
 
-## Scouting and Adaptation
-<State which enemy expansions, technology or army movements to scout
-and when that information is needed.
-Describe how relevant enemy activity or major losses would change
-the strategy's priorities or use of forces.>
+<Number the stages. Give each stage's timing or trigger and target counts by unit type, including support. Show what runs in parallel and what must finish first. Update cumulative counts for workers, bases, gas structures, production facilities and add-ons as they change.>
+
+**Production Priorities**
+
+- <State what to keep producing, how to use spare resources or capacity, and what to defer under pressure.>
+
+## Military Strategy
+
+- <Describe what to scout and how to counter likely threats.>
+- <Give conditions for attacking, defending, reinforcing and withdrawing based on both armies and timing.>

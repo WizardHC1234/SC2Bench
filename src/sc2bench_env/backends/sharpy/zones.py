@@ -28,6 +28,10 @@ class ZoneRegistry:
     _roles: Dict[Tuple[float, float], str] = field(default_factory=dict)
     resources: ZoneResourceTracker = field(default_factory=ZoneResourceTracker)
     enemies: ZoneEnemyTracker = field(default_factory=ZoneEnemyTracker)
+    _army_tags: Dict[int, str] = field(default_factory=dict)
+    _mule_tags: Optional[set] = None
+    army_losses: Dict[str, int] = field(default_factory=dict)
+    mule_arrivals: Dict[str, int] = field(default_factory=dict)
     _topology_paths: Dict[Tuple[str, str], Any] = field(default_factory=dict)
     _topology_links: Dict[str, Any] = field(default_factory=dict)
     _topology_signature: Any = None
@@ -39,9 +43,31 @@ class ZoneRegistry:
         self._roles.clear()
         self.resources.reset()
         self.enemies.reset()
+        self._army_tags.clear()
+        self._mule_tags = None
+        self.army_losses.clear()
+        self.mule_arrivals.clear()
         self._topology_paths.clear()
         self._topology_links.clear()
         self._topology_signature = None
+
+    def begin_interval(self) -> None:
+        self.enemies.begin_interval()
+        self.army_losses.clear()
+        self.mule_arrivals.clear()
+
+    def observe_units(self, army_tags, dead_tags, mule_zones) -> None:
+        """Use native deaths, never a change in group size. Keep tags private."""
+        for tag in dead_tags:
+            name = self._army_tags.pop(tag, None)
+            if name:
+                self.army_losses[name] = self.army_losses.get(name, 0) + 1
+        self._army_tags = army_tags
+        if self._mule_tags is not None:
+            for tag, zone in mule_zones.items():
+                if tag not in self._mule_tags:
+                    self.mule_arrivals[zone] = self.mule_arrivals.get(zone, 0) + 1
+        self._mule_tags = set(mule_zones)
 
     def sync_roles(self, ai: Any, zone_manager: Any, zones: List[Any]) -> None:
         """Assign topology roles by coordinates, never by mutable list index.

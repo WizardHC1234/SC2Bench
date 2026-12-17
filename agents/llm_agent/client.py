@@ -123,11 +123,14 @@ def make_llm_call(
         raise ValueError(
             "API gateway must not contain URL credentials, query or fragment")
 
-    def call(messages: list[dict[str, Any]], tools: Optional[list] = None, **_ignored: Any) -> dict[str, Any]:
+    def call(messages: list[dict[str, Any]], tools: Optional[list] = None, *,
+             max_tokens: Optional[int] = None, **_ignored: Any) -> dict[str, Any]:
         payload = build_chat_payload(
             model=model, messages=messages, temperature=temperature,
             thinking=thinking, tools=tools,
         )
+        if max_tokens is not None:
+            payload["max_tokens"] = max_tokens
         request = Request(
             endpoint, data=json.dumps(
                 payload, ensure_ascii=False).encode("utf-8"),

@@ -62,13 +62,12 @@ def test_patch_5016_catalog_and_fake_supply():
     assert get_target("adept", race="protoss").base_time_seconds == 33
     hatchery = get_target("hatchery", race="zerg")
     nexus = get_target("nexus", race="protoss")
-    assert "4 supply" in hatchery.description
-    assert "6 supply" not in hatchery.description
+    assert "preserves its supply contribution" in hatchery.description
     assert "chrono_boost" in nexus.description
     assert "not an action" not in nexus.description
     assert query_building_data(["hatchery"], race="zerg")["results"][0]["food_provided"] == 4
     assert "provides 4 supply" not in ZERG_GAME_RULES
-    assert "exact amount" in ZERG_GAME_RULES
+    assert "provide the same supply" in ZERG_GAME_RULES
     assert "adds 6 supply" not in ZERG_GAME_RULES
 
     backend = FakeBackend()

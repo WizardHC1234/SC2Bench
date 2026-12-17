@@ -5,6 +5,10 @@ from sc2.position import Point2
 from types import SimpleNamespace
 
 
+# Preferred space for a compact group plus a worker passing beside it.
+RAMP_LANE_CLEARANCE = 5.5
+
+
 def overlaps_townhall_site(position, center, radius=0):
     """A ground unit's disk intersects the common 5x5 townhall footprint."""
     dx = max(abs(position.x-center.x)-2.5, 0)
@@ -187,19 +191,27 @@ def ramp_slots(ai, zone, fallback):
         if any(point.distance_to(r.top_center)<3 for r in ramps):continue
         if callable(pathable) and not all(pathable(point.offset(offset)) for offset in ((0,0),(.75,0),(-.75,0),(0,.75),(0,-.75))):continue
         if any(point.distance_to(b.position)<float(getattr(b,"radius",1.5))+2 for b in structures):continue
+        lane_penalty = 0.0
         if len(ramps)==1:
             top,bottom=ramps[0].top_center,ramps[0].bottom_center
             length=top.distance_to(bottom);dx,dy=(top.x-bottom.x)/length,(top.y-bottom.y)/length
             depth=(point.x-top.x)*dx+(point.y-top.y)*dy
             side=-(point.x-top.x)*dy+(point.y-top.y)*dx
             if not (1.5<=depth<=7 and 2<=abs(side)<=8):continue
+            # The path from the base can enter the ramp at an angle. Prefer
+            # room on both axes, keeping narrow sites as fallbacks.
+            base = getattr(zone, "center_location", None) or fallback
+            approach = base - top
+            cross = (point.x - top.x) * approach.y - (point.y - top.y) * approach.x
+            clearance = abs(cross) / max(1, base.distance_to(top))
+            lane_penalty = 3 * max(0, RAMP_LANE_CLEARANCE - min(abs(side), clearance))
         # Favor an open patch without moving the station deep into the base.
         blocked=0
         for offset in ((3,0),(-3,0),(0,3),(0,-3)):
             p=point.offset(offset)
             if callable(pathable) and not pathable(p):blocked+=1
             if any(p.distance_to(b.position)<float(getattr(b,"radius",1.5))+1 for b in structures):blocked+=1
-        candidates.append((point.distance_to(desired)+blocked*2,point))
+        candidates.append((point.distance_to(desired)+blocked*2+lane_penalty,point))
     return [p for _,p in sorted(candidates,key=lambda item:(item[0],item[1].x,item[1].y))]
 
 

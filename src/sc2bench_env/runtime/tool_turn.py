@@ -25,6 +25,48 @@ from sc2bench_env.interface.tools import (
 )
 
 
+_ORBITAL_ACTIONS = {"scan", "call_mule", "supply_drop"}
+
+
+def _ability_preview(action, staged, abilities, race):
+    """Report requests against decision-start facts. Actual casts happen in the backend."""
+    name = action.action
+    if name not in _ORBITAL_ACTIONS and name not in {"chrono_boost", "inject_larva", "spawn_creep_tumor"} and action.method != "recall":
+        return None
+    from sc2bench_env.catalog.knowledge import food_provided
+    from sc2bench_env.catalog.registry import get_target
+
+    requests = [item.action for item in (*staged, action)]
+    if name in _ORBITAL_ACTIONS:
+        costs = [get_target(item, race=race).energy for item in requests if item in _ORBITAL_ACTIONS]
+        energies = abilities.get("orbital_energies")
+        available = None
+        if energies is not None and all(isinstance(value, (int, float)) for value in energies):
+            # Energy cannot be pooled across Orbitals. One Orbital can cast on successive frames.
+            if len(set(costs)) == 1 and costs[0] > 0:
+                # The displayed energy is rounded. The backend's first-cast count is exact.
+                ready = abilities.get("scan_ready")
+                first = ready if ready is not None else sum(value >= costs[0] for value in energies)
+                available = first + sum(max(0, int(value // costs[0]) - 1) for value in energies)
+        facts = dict(orbital_casts=available, requested_casts=len(costs), requested_energy=sum(costs))
+        if name == "supply_drop":
+            facts.update(supply_per_drop=food_provided(race, "supply_depot"),
+                         eligible_depots=abilities.get("supply_drop_targets"),
+                         requested_drops=requests.count(name))
+        if name == "call_mule":
+            facts["eligible_mineral_lines"] = abilities.get("mule_target_count")
+        return facts
+    if name == "chrono_boost" or action.method == "recall":
+        return dict(chrono_ready=abilities.get("chrono_ready"), recall_ready=abilities.get("recall_ready"),
+                    chrono_requests=requests.count("chrono_boost"),
+                    recall_requests=sum(item.method == "recall" for item in (*staged, action)))
+    if name in {"inject_larva", "spawn_creep_tumor"}:
+        return dict(inject_ready=abilities.get("inject_ready"), inject_targets=abilities.get("inject_targets"),
+                    creep_ready=abilities.get("spawn_creep_tumor_ready"),
+                    inject_requests=requests.count("inject_larva"), creep_requests=requests.count("spawn_creep_tumor"))
+    return None
+
+
 class ToolTurnError(RuntimeError):
     """Agent protocol failure for this decision. Not a game-action rejection."""
 
@@ -171,6 +213,10 @@ class ToolTurn:
         except ActionValidationError as exc:
             return self._reject("invalid_arguments", str(exc), tool_call)
 
+        abilities = self._observation.get("abilities") or {}
+        if action.action == "call_mule" and abilities.get("mule_target_count") == 0:
+            return self._reject("action_rejected", "No eligible mineral line for MULE deployment.", tool_call)
+
         preview: Mapping[str, Any] = {}
         if self._preview_actions is not None:
             preview = self._preview_actions((*self._staged, action))
@@ -208,6 +254,13 @@ class ToolTurn:
             self._record_call("action", tool_call, result)
             return result
 
+        if action.action == "scout":
+            data["effect"]["replaces_scout"] = bool(self._observation.get("scouting")) or any(
+                previous.action == "scout" for previous in self._staged
+            )
+        ability = _ability_preview(action, self._staged, abilities, self.race)
+        if ability is not None:
+            data["effect"]["ability"] = ability
         self._normalizations.extend(changes)
         self._staged.append(action)
         self._staged_calls.append(tool_call.to_dict())

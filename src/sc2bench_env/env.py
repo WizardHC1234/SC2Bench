@@ -365,8 +365,8 @@ class Environment:
         original = {d.demand_id: d for d in preview_base.active_demands()}
         original_groups = {d.group: dict(d.units or {}) for d in original.values()
                            if d.action == "combat" and d.group}
-        home_target = (self._last_observation.get("combat", {}).get("group_0", {})
-                       .get("target"))
+        observed_combat = self._last_observation.get("combat", {})
+        home_target = observed_combat.get("group_0", {}).get("target")
 
         def command_state(manager):
             """Public task state projected on the frozen frame, never execution progress."""
@@ -391,9 +391,17 @@ class Environment:
                 }
                 returning = demand.withdrawing or demand.return_to_group0
                 recalling = demand.recall_status == "pending"
+                order = demand.style
+                previous = original.get(demand.demand_id)
+                observed_group = observed_combat.get(demand.group, {})
+                # An attack can become a hold without a new agent command.
+                # A new order staged this turn takes precedence over that snapshot.
+                if (previous and demand.command_revision == previous.command_revision
+                        and observed_group.get("phase") == "holding_after_attack"):
+                    order = "defend"
                 row = {
                     "group": demand.group,
-                    "order": "retreat" if returning or recalling else demand.style,
+                    "order": "retreat" if returning or recalling else order,
                     "target": home_target if returning or recalling else demand.target,
                     "observed_units": dict(observed),
                     "allocated_units": {k: v for k, v in allocated.items() if v > 0},

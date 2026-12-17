@@ -16,9 +16,9 @@ def setup_run(tmp_path, monkeypatch):
     project.mkdir()
     monkeypatch.setattr(comparison, "ROOT", project)
     monkeypatch.setattr(comparison, "source_commit", lambda: "test-source-commit")
-    monkeypatch.setattr(comparison, "code_fingerprints", lambda: {"source": "test-content-hash"})
+    monkeypatch.setattr(comparison, "code_fingerprints", lambda **kwargs: {"source": "test-content-hash", **kwargs})
     config = tmp_path / "model.json"
-    config.write_text(json.dumps({"llm_agents_pool": {"local-deepseek-server": {
+    config.write_text(json.dumps({"llm_agents_pool": {"deepseek-v4.1-flash": {
         "api_url": "http://localhost:12325/v1", "api_key": "NEVER-SERIALIZE-THIS-SECRET",
         "model_name": "deepseek-v4.1-flash", "is_reasoning": False, "temperature": .2,
     }}}), encoding="utf-8")
@@ -79,8 +79,11 @@ def test_suite_has_200_matched_case_seed_configurations():
                and row["config"].game_time_limit_seconds == 1800 for row in plan)
 
 
-def test_two_groups_use_existing_benchmark_identically_and_run_sequentially(tmp_path, monkeypatch):
+@pytest.mark.parametrize("guidance", [True, False])
+def test_two_groups_use_existing_benchmark_identically_and_run_sequentially(tmp_path, monkeypatch, guidance):
     argv, root = setup_run(tmp_path, monkeypatch)
+    if guidance:
+        argv.append("--strategic-guidance")
     commands, events = fake_children(monkeypatch)
     assert comparison.main(argv) == 0
     assert events == [("start", "baseline"), ("wait", "baseline"),
@@ -90,6 +93,8 @@ def test_two_groups_use_existing_benchmark_identically_and_run_sequentially(tmp_
     assert "--pregame-strategy" not in baseline
     assert strategy[-1] == "--pregame-strategy"
     for command in commands:
+        assert ("--strategic-guidance" in command) == guidance
+        assert ("--no-strategic-guidance" in command) == (not guidance)
         expected = {"--temperature": "0.2", "--max-parallel": "10", "--trigger-tokens": "32768",
                     "--keep-recent-decisions": "4", "--summary-max-tokens": "1600",
                     "--max-tool-rounds": "200", "--api-timeout": "600", "--api-attempts": "5"}
@@ -101,6 +106,8 @@ def test_two_groups_use_existing_benchmark_identically_and_run_sequentially(tmp_
     assert state["status"] == "completed"
     assert state["source_commit"] == "test-source-commit"
     assert state["settings"]["thinking"] is False
+    assert state["settings"]["strategic_guidance"] is guidance
+    assert bool(state["settings"]["strategic_guidance_sha256"]) is guidance
     assert [stage["child_pid"] for stage in state["stages"]] == [900000, 900001]
     assert [stage["exit_status"] for stage in state["stages"]] == [0, 0]
     assert "NEVER-SERIALIZE-THIS-SECRET" not in (root / "comparison.json").read_text()
@@ -152,7 +159,7 @@ def test_thinking_config_is_rejected_before_start(tmp_path, monkeypatch):
     argv, root = setup_run(tmp_path, monkeypatch)
     config = Path(argv[argv.index("--config") + 1])
     model = json.loads(config.read_text())
-    model["llm_agents_pool"]["local-deepseek-server"].update(is_reasoning=True, reasoning_effort="medium")
+    model["llm_agents_pool"]["deepseek-v4.1-flash"].update(is_reasoning=True, reasoning_effort="medium")
     config.write_text(json.dumps(model))
     commands, _ = fake_children(monkeypatch)
     with pytest.raises(SystemExit):
@@ -188,13 +195,13 @@ def test_inputs_changed_between_groups_prevent_strategy_launch(tmp_path, monkeyp
             if change == "commit":
                 monkeypatch.setattr(comparison, "source_commit", lambda: "different-commit")
             elif change == "uncommitted_code":
-                monkeypatch.setattr(comparison, "code_fingerprints", lambda: {"source": "changed-file-content"})
+                monkeypatch.setattr(comparison, "code_fingerprints", lambda **kwargs: {"source": "changed-file-content"})
             else:
                 config = Path(argv[argv.index("--config") + 1])
                 data = json.loads(config.read_text())
                 values = {"model_name": "changed-model", "api_url": "http://changed.invalid/v1",
                           "is_reasoning": True, "reasoning_effort": "medium"}
-                data["llm_agents_pool"]["local-deepseek-server"][change] = values[change]
+                data["llm_agents_pool"]["deepseek-v4.1-flash"][change] = values[change]
                 config.write_text(json.dumps(data))
         return result
 

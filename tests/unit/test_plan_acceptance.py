@@ -137,9 +137,9 @@ def test_merge_invalid_group_is_atomic():
 
 def test_prompt_and_tool_schema_keep_contract_without_per_turn_tutorial():
     prompt = LLMAdapter(race="terran").system_prompt()
-    assert "Observation contract:" in prompt
+    assert "3. Reading Observation" in prompt
     assert "Call advance exactly once as the final tool call" in prompt
-    assert "Brief Observation covers ordinary economy" in prompt
+    assert "The latest Brief Observation supersedes earlier values" in prompt
     names = {spec.name for spec in tool_specs("terran")}
     assert {
         "query_production_state", "query_army_state", "merge_groups",

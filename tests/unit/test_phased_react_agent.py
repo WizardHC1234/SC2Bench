@@ -86,8 +86,8 @@ def test_grouped_queries_actions_and_review_use_unchanged_native_tools(race, wor
             assert [r.status for r in state.results[-2:]] == ["staged", "staged"]
             texts = _tool_texts(messages)[-2:]
             assert len(texts) == 2 and all("Status: staged" in t for t in texts)
-            assert sum(t.count("Production tasks after staging:") for t in texts) == 1
-            assert sum(t.count("Native work in progress (current observation):") for t in texts) == 1
+            assert sum(t.count("Production queue (execution order):") for t in texts) == 1
+            assert f"1. train {worker} x1 | Staged" in texts[1] and "2. build" in texts[1]
             return _reply(("advance", {"seconds": 5}))
 
         model, seen = _script(
@@ -120,7 +120,7 @@ def test_query_and_action_phases_can_be_skipped_for_plain_waiting():
 def test_queries_and_corrections_remain_available_after_action_feedback():
     with _decision() as state:
         def correct(messages, _schemas):
-            assert "unfinished after staging 3" in _tool_texts(messages)[-1]
+            assert "Unfinished: 0 -> 3" in _tool_texts(messages)[-1]
             return _reply(("query_production_state", {}))
 
         model, seen = _script(
@@ -261,7 +261,7 @@ def test_feedback_consolidation_keeps_distinct_snapshots_after_cancellation():
         originals = deepcopy(entries)
         texts = consolidated_receipts(LLMAdapter(), entries)
         assert entries == originals
-        assert sum(t.count("Production tasks after staging:") for t in texts) == 2
+        assert sum(t.count("Production queue (execution order):") for t in texts) == 2
         assert "marine x5" in texts[0] and "marine x3" in texts[1]
         assert "removed 2" in texts[1]
 
@@ -278,8 +278,8 @@ def test_feedback_consolidation_keeps_distinct_native_production():
         })),
     ]
     texts = consolidated_receipts(LLMAdapter(), entries)
-    assert all("Native work in progress (current observation):" in t for t in texts)
-    assert "Construction: none" in texts[0]
+    assert all("Training: scv 1" in t for t in texts)
+    assert "Construction:" not in texts[0]
     assert "Construction: supply_depot 1" in texts[1]
 
 

@@ -30,7 +30,14 @@ def test_queue_includes_prior_staged_work_and_cancel_without_advancing(tmp_path,
         assert env.task_manager.active_demands() == []
         assert env.backend.snapshot().game_time_seconds == 0
         text = LLMAdapter(race=race).render_tool_result(ToolCall("train", {"target": worker, "count": 2}), result)
-        assert "Production tasks after staging:" in text and "staged" in text
+        assert f"Status: staged | train {worker} x2" in text
+        assert "Unfinished: 3 -> 5" in text
+        assert f"1. train {worker} x3 | Staged | Cancellable: 3" in text
+        assert f"2. train {worker} x2 | Staged (+2) | Cancellable: 2" in text
+        cancel_text = LLMAdapter(race=race).render_tool_result(ToolCall("cancel", {}), cancelled)
+        assert f"cancel train {worker}" in cancel_text
+        assert "Unstarted: 5 -> 3 (removed 2)" in cancel_text
+        assert f"1. train {worker} x3 | Staged" in cancel_text and "(+" not in cancel_text
     finally:
         env.close()
 
@@ -44,6 +51,9 @@ def test_validation_rejection_preserves_current_staged_queue(tmp_path):
         result = call(turn, "train", target="marine", count=-1)
         assert result.status == "rejected"
         assert [(r["target"], r["remaining"]) for r in result.data["production_tasks"]] == [("supply_depot", 1)]
+        text = LLMAdapter().render_tool_result(ToolCall("train", {}), result)
+        assert "Status: rejected" in text and "Reason:" in text
+        assert "1. build supply_depot x1 | Staged" in text and "(+" not in text
         assert env.task_manager.active_demands() == []
     finally:
         env.close()
@@ -62,8 +72,61 @@ def test_previous_paid_work_is_not_reported_as_newly_staged(tmp_path):
         new = next(r for r in result.data["production_tasks"] if r["target"] == "supply_depot")
         assert old["submission"] == "committed" and old["in_production"] == 1
         assert new["submission"] == "staged"
+        text = LLMAdapter().render_tool_result(ToolCall("build", {"target": "supply_depot"}), result)
+        assert "1. train scv x1 | In production (paid)" in text
+        assert "2. build supply_depot x1 | Staged (+1)" in text
+        assert "Training: scv 1" not in text
     finally:
         env.close()
+
+
+def test_cancel_removes_only_the_blocked_remainder_and_keeps_frozen_query_distinct(tmp_path):
+    env = Environment("fake", record_dir=tmp_path)
+    try:
+        env.reset()
+        turn = env.begin_tool_turn()
+        call(turn, "train", target="scv", count=3)
+        commit(env, turn)
+        turn = env.begin_tool_turn()
+        call(turn, "build", target="supply_depot")
+        call(turn, "train", target="scv", count=2)
+        result = call(turn, "cancel", target_action="train", target="scv", count=4)
+        text = LLMAdapter().render_tool_result(ToolCall("cancel", {}), result)
+        assert "Unstarted: 4 -> 0 (removed 4)" in text
+        assert "Started or paid retained: 1" in text
+        assert "1. train scv x1 | In production (paid)\n2. build supply_depot x1 | Staged" in text
+        assert "Blocked:" not in text
+        query = call(turn, "query_production_state")
+        frozen = LLMAdapter().render_tool_result(ToolCall("query_production_state", {}), query)
+        assert "Queue at decision start, before staged changes" in frozen
+        assert "remaining=3" in frozen
+    finally:
+        env.close()
+
+
+def test_mixed_production_receipt_preserves_blockers_and_unmatched_observations():
+    from sc2bench_env.interface.tools import ToolResult
+
+    result = ToolResult("staged", {
+        "action": "train", "request": {"target": "marine", "count": 4},
+        "effect": {"added": 4, "unfinished_before": 2, "unfinished_after": 6},
+        "production_tasks": [
+            {"action": "train", "target": "marine", "remaining": 2, "submission": "committed",
+             "in_production": 1, "waiting_to_produce": 1, "waiting_for": "producer_busy",
+             "cancellable_count": 1},
+            {"action": "build", "target": "factory", "remaining": 1, "submission": "committed",
+             "state": "waiting_to_start", "waiting_for": "vespene"},
+            {"action": "train", "target": "marine", "remaining": 4, "submission": "staged"},
+        ],
+        "production_in_progress": {"construction": {}, "training": {"marine": 2}, "research": ["stimpack"]},
+    })
+    text = LLMAdapter().render_tool_result(ToolCall("train", result.data["request"]), result)
+    assert "Unfinished: 2 -> 6" in text
+    assert "1. train marine x2 | 1 paid, 1 waiting | Blocked: producer busy | Cancellable: 1" in text
+    assert "2. build factory x1 | Submitted, waiting | Blocked: gas budget" in text
+    assert "3. train marine x4 | Staged (+4)" in text
+    assert "Training: marine 2" in text and "Research: stimpack" in text
+    assert "Construction:" not in text
 
 
 @pytest.mark.parametrize("race,unit", [("terran", "marine"), ("protoss", "zealot"), ("zerg", "zergling")])
@@ -85,8 +148,32 @@ def test_dispatch_split_and_reinforcement_preserve_home_counts(tmp_path, race, u
         third = call(turn, "reinforce_group", source="group_0", destination="group_1", units={unit: 2})
         assert third.data["combat_state"]["home_available"] == {unit: 8}
         assert third.data["effect"]["available_after_staging"] == {unit: 8}
+        text = LLMAdapter(race=race).render_tool_result(ToolCall("reinforce_group", {}), third)
+        assert "group_0 -> group_1" in text and f"Units: {unit} 2" in text
+        assert "Current: none" in text and f"Planned: {unit} 9" in text
+        assert "group_2" not in text
+        assert f"Home available after staging: {unit} 8" in text
         assert env.task_manager.active_demands() == []
         assert env.backend.snapshot().game_time_seconds == 0
+    finally:
+        env.close()
+
+
+def test_preview_starts_from_observed_hold_until_new_order_is_staged(tmp_path):
+    env = Environment("fake", record_dir=tmp_path)
+    try:
+        env.reset()
+        env.backend.units["marine"] = 10
+        turn = env.begin_tool_turn()
+        call(turn, "dispatch_group", source="group_0", order="attack", target="zone_3", units={"marine": 6})
+        commit(env, turn)
+        env._last_observation["combat"]["group_1"].update(style="defend", phase="holding_after_attack")
+        turn = env.begin_tool_turn()
+        changed = call(turn, "attack_group", group="group_1", target="zone_5")
+        assert changed.data["combat_state"]["before"][0]["order"] == "defend"
+        assert changed.data["combat_state"]["after"][0]["order"] == "attack"
+        extra = call(turn, "reinforce_group", source="group_0", destination="group_1", units={"marine": 2})
+        assert extra.data["combat_state"]["after"][0]["order"] == "attack"
     finally:
         env.close()
 
@@ -172,7 +259,7 @@ def test_noop_and_empty_cancel_queue_are_explicit(tmp_path):
         cancelled = call(turn, "cancel", target_action="research", target="stimpack")
         assert cancelled.data["production_tasks"] == []
         text = LLMAdapter().render_tool_result(ToolCall("cancel", {"target_action": "research", "target": "stimpack"}), cancelled)
-        assert "Production tasks after staging:\nnone" in text
+        assert "Production queue (execution order):\nnone" in text
     finally:
         env.close()
 
@@ -190,6 +277,7 @@ def test_started_building_remains_visible_after_its_request_completes(tmp_path):
         result = call(turn, "train", target="scv", count=1)
         assert not any(r["target"] == "supply_depot" for r in result.data["production_tasks"])
         assert result.data["production_in_progress"]["construction"]["supply_depot"] == 1
+        assert "Construction: supply_depot 1" in LLMAdapter().render_tool_result(ToolCall("train", {}), result)
     finally:
         env.close()
 

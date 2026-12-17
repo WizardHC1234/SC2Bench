@@ -49,9 +49,20 @@ def test_terran_snapshot_preserves_counts_and_worker_dispatch():
     assert snapshot.info["under_construction"] == build
 
 
+def legacy_snapshot_digest(snapshot):
+    """Check new observations separately and keep the original fingerprint intact."""
+    data = asdict(snapshot)
+    # Neither historical fixture has a zone manager or any reactors.
+    assert data["info"].pop("mule_target_count") is None
+    for row in data["info"]["production"]:
+        if row["facility"] in {"barracks", "factory", "starport"}:
+            assert row.pop("free_reactor_slots") == 0
+    return hashlib.sha256(json.dumps(data, sort_keys=True).encode()).hexdigest()
+
+
 def test_terran_snapshot_matches_before_refactor_fingerprint():
     snapshot = read_snapshot(snapshot_fixture(), TerranAdapter())[0]
-    digest = hashlib.sha256(json.dumps(asdict(snapshot), sort_keys=True).encode()).hexdigest()
+    digest = legacy_snapshot_digest(snapshot)
     assert digest == "e9933752ab98f0ca42f539729cc40a71b7ab63dd52865c0f710d3764146d2651"
 
 

@@ -486,10 +486,14 @@ def _weapon_text(weapon: Mapping[str, Any]) -> str:
     ) or "none"
     return (
         f"targets {weapon.get('targets')}, damage {weapon.get('damage')}, "
-        f"attacks {weapon.get('attacks')}, range {weapon.get('range')}, "
-        f"period {weapon.get('speed')}, bonus {bonus_text}, "
+        f"attacks {weapon.get('attacks')}, range {_weapon_number(weapon.get('range'))}, "
+        f"period {_weapon_number(weapon.get('speed'))}, bonus {bonus_text}, "
         f"base_dps {dps} (no armor, upgrades, splash or spells)"
     )
+
+
+def _weapon_number(value):
+    return round(value, 3) if isinstance(value, float) else value
 
 
 def _can_attack(weapons: Sequence[Mapping[str, Any]]) -> str:

@@ -98,6 +98,36 @@ def test_focus_fire_selects_a_legal_ground_enemy_before_command_submission(melee
     assert result.target.tag==expected
 
 
+def test_observed_viking_landing_blocks_first_ground_focus_only_temporarily():
+    def viking(tag, form, visible=True):
+        return NS(tag=tag, type_id=form, is_visible=visible, is_flying=False)
+
+    bot = object.__new__(BenchBot)
+    bot.state = NS(game_loop=224)
+    bot._enemy_units_previous_map = {
+        1: viking(1, U.VIKINGFIGHTER), 2: viking(2, U.VIKINGASSAULT),
+        3: viking(3, U.VIKINGFIGHTER, False), 4: viking(4, U.VIKINGFIGHTER),
+    }
+    bot.enemy_units = [viking(i, U.VIKINGASSAULT, i != 4) for i in range(1, 6)]
+    bot._guard_landing_vikings()
+    assert bot._bench_ground_attack_rejections == {1: 11.5}
+    combat = GroupCombatManager()
+    combat.ai = bot
+    tank = NS(type_id=U.SIEGETANK, position=Point2((0, 0)))
+    combat.unit_values = NS(can_shoot_air=lambda _: False)
+    attack = Action(bot.enemy_units[0], True)
+    point = Point2((20, 20))
+    assert combat.legal_attack_action(tank, attack, point).target == point
+    combat.unit_values = NS(can_shoot_air=lambda _: True)
+    assert combat.legal_attack_action(NS(type_id=U.MARINE), attack, point) is attack
+    bot._enemy_units_previous_map = {u.tag: u for u in bot.enemy_units}
+    bot.state = NS(game_loop=264)
+    bot._guard_landing_vikings()
+    assert not bot._bench_ground_attack_rejections
+    combat.unit_values = NS(can_shoot_air=lambda _: False)
+    assert combat.legal_attack_action(tank, attack, point) is attack
+
+
 def test_native_ground_target_rejection_marks_only_the_actual_target():
     from s2clientprotocol import sc2api_pb2 as api,raw_pb2 as raw
     bot=object.__new__(BenchBot)

@@ -130,7 +130,7 @@ def _combat(name: str, *, description: str) -> TargetSpec:
 PROTOSS_TARGETS: Tuple[TargetSpec, ...] = (
     _building(
         "nexus",
-        description="Expands to a legal resource site, adds mining capacity and trains Probes. It generates energy. chrono_boost spends that energy and is not cast automatically.",
+        description="Probes deliver resources here. A Nexus can train Probes and generates energy for manually requested chrono_boost casts.",
         minerals=400,
         seconds=71,
     ),
@@ -142,7 +142,7 @@ PROTOSS_TARGETS: Tuple[TargetSpec, ...] = (
     ),
     _building(
         "assimilator",
-        description="Gas mining structure on a free geyser at a ready owned Nexus.",
+        description="Lets Probes harvest gas from a geyser. The platform requires a free geyser near a completed friendly Nexus.",
         minerals=75,
         seconds=21,
         prerequisites=("nexus",),
@@ -254,7 +254,7 @@ PROTOSS_TARGETS: Tuple[TargetSpec, ...] = (
     _unit("adept", description="Ground ranged fighter. Shade is backend-controlled. The time is the Gateway train time, not warp-in time.", minerals=100, vespene=25, supply=2, seconds=33, producer="gateway", prerequisites=("cybernetics_core",)),
     _unit("high_templar", description="Ground caster. Feedback and Psionic Storm are backend-controlled after research. Two free templar can train one archon.", minerals=50, vespene=150, supply=2, seconds=39, producer="gateway", prerequisites=("templar_archives",)),
     _unit("dark_templar", description="Permanent cloak melee fighter. Two free templar can train one archon.", minerals=125, vespene=125, supply=2, seconds=39, producer="gateway", prerequisites=("dark_shrine",)),
-    _unit("archon", description="Merges two free High Templar or Dark Templar from group_0. The merge spends those units. It does not spend minerals, gas or extra supply. Both snapshots leave Archon build_time at 0; ability 1766 is the shared merge.", minerals=0, vespene=0, supply=0, seconds=8.57, producer="high_templar"),
+    _unit("archon", description="Consumes two available Templars from group_0 in any combination of High and Dark Templars.", minerals=0, vespene=0, supply=0, seconds=8.57, producer="high_templar"),
     _unit("observer", description="Flying detector. Surveillance mode is backend-controlled and shares this identity.", minerals=25, vespene=75, supply=1, seconds=18, producer="robotics_facility"),
     _unit("warp_prism", description="Flying transport. Phasing mode is backend-controlled and shares this identity.", minerals=250, supply=2, seconds=36, producer="robotics_facility"),
     _unit("immortal", description="Armored ground attacker.", minerals=250, vespene=100, supply=4, seconds=39, producer="robotics_facility"),
@@ -374,7 +374,7 @@ _TARGET_NOTES = {
 }
 
 _PROMPT_DESCRIPTIONS = {
-    "nexus": "Expansion, Probe production and mining capacity.",
+    "nexus": "Resource drop-off point and Probe production.",
     "chrono_boost": "Chrono Boost. Backend chooses the structure. Not automatic.",
     "pylon": "Adds 8 supply and powers buildings.",
     "assimilator": "Gas mining structure.",

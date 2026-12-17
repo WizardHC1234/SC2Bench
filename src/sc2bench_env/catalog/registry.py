@@ -352,15 +352,15 @@ def render_decision_guide(*, race: str = "terran") -> str:
 
 def render_observation_guide() -> str:
     return "\n".join([
-        "Observation contract:",
-        "- The latest Brief Observation is the self-contained snapshot for this decision. It replaces older changing values; earlier observations are history.",
-        "- Brief Observation covers ordinary economy, production, army, threats and feedback. Use Read tools for omitted match-state detail and Knowledge tools for static game data when needed.",
-        "- Available Targets is a technology checklist; current resource, supply and production blockers are shown under Production.",
-        "- Army order targets are destinations, not current unit locations. Enemy contact does not establish firing, damage or successful defense; support-only groups can also have contact.",
+        "- The latest Brief Observation supersedes earlier values.",
+        "- If you're unsure about game data such as costs, production times, prerequisites or unit stats, you can look it up with Knowledge tools.",
+        "- If you need more detail about the current match, you can use Read tools to inspect production, army groups or map zones.",
+        "- Available Targets lists options based on current technology, production facilities and source units. Resources, supply, free production slots or placement may still delay execution.",
+        "- Army Total counts living units. Free is the subset available for orders. Enemy contact does not establish firing, damage or successful defense.",
         "- unknown means that information is unavailable, while none means that the observed value is empty.",
-        "- Supply used includes supply reserved for units in production; it is not a count of completed units.",
-        "- Worker assignment/saturation pairs show current assignments and capacity, not two worker totals. Gas worker capacity counts completed gas structures, not unbuilt geysers.",
-        "- Zone vision refers to its center. Zone inventories may include structures under construction; check readiness before treating them as usable.",
+        "- Supply used includes supply reserved for units in production. In a train request, paid is the portion already in Training. Unstarted units reserve neither resources nor supply.",
+        "- Harvesters (current/ideal) shows the current and ideal worker counts for each resource across all bases. Only completed bases and gas structures contribute to the ideal counts.",
+        "- Zone vision refers to the center. Zone inventories can include structures under construction. Order targets are destinations, not current unit locations.",
         "- Names and IDs keep their exact platform spelling. Copy zone_id and group_id from Observation.",
     ]) + "\n"
 

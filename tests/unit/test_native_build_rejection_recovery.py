@@ -4,13 +4,89 @@ from types import SimpleNamespace as NS
 from unittest.mock import AsyncMock, MagicMock
 import pytest
 
-from sc2bench_env.backends.sharpy.backend import _ensure_runtime_paths
+from sc2bench_env.backends.sharpy.backend import SharpyBackend, _ensure_runtime_paths
 _ensure_runtime_paths()
 from sc2.data import ActionResult, Race
 from sc2.ids.ability_id import AbilityId as A
 from sc2.ids.unit_typeid import UnitTypeId as U
 from sc2.position import Point2
 from sharpy.plans.acts import GridBuilding, Expand
+from sc2bench_env.adapters.llm.observation import platform_messages
+from sc2bench_env.backends.sharpy.races import get_adapter
+from sc2bench_env.interface.actions import AdvanceAction, DecisionBatch, GameAction
+from sc2bench_env.interface.observation_text import render_feedback_text
+from sc2bench_env.interface.observations import render_observation_text
+from sc2bench_env.runtime.task import DemandState
+from sc2bench_env.runtime.task_manager import DemandUpdate, TaskManager
+
+
+@pytest.mark.parametrize("race,worker,ability,target", [
+    ("terran", "scv", A.TERRANBUILD_COMMANDCENTER, "command_center"),
+    ("protoss", "probe", A.PROTOSSBUILD_NEXUS, "nexus"),
+    ("zerg", "drone", A.ZERGBUILD_HATCHERY, "hatchery"),
+])
+def test_native_rejection_does_not_end_a_pending_expansion(race, worker, ability, target):
+    backend = SharpyBackend()
+    backend._adapter = get_adapter(race)
+    manager = TaskManager(race=race)
+    manager.submit_decision(DecisionBatch(
+        actions=(GameAction("build", target, 1),), advance=AdvanceAction(25)), game_time=352)
+    demand = manager.active_demands()[0]
+    manager.begin_decision_step(game_time=377)
+    manager.apply_updates([DemandUpdate(demand_id=demand.demand_id,
+                                        state=DemandState.WORKER_EN_ROUTE)], game_time=377)
+    backend._bridge.native_command_errors[(worker, ability.value, ActionResult.CouldntReachTarget.value)] = 2
+    manager.record_execution_events(backend.collect_execution_events())
+    events = manager.events_since_boundary()
+    assert not backend.collect_execution_events()
+    assert events[-1]["command"] == ability.name and events[-1]["count"] == 2
+    assert events[-1]["reason"] == "CouldntReachTarget"
+    assert demand.is_active
+    obs = {"game": {"race": race}, "production_priority": manager.production_priority_summary(),
+           "recent_events": events}
+    for text in (platform_messages("", obs, {"events": events})[-1]["content"],
+                 render_observation_text(obs)):
+        assert "CouldntReachTarget" not in text
+        assert "worker travelling" in text and text.count("build_status") == 1
+        assert f"{target} x1 is still active" in text
+        assert f"A new build would request another {target}" in text
+        assert "demand_failed" not in text
+    assert "CouldntReachTarget" in render_feedback_text({"events": events})
+
+
+@pytest.mark.parametrize("outcome", ["build_started", "demand_failed"])
+def test_build_warning_reports_only_current_outstanding_work(outcome):
+    warning = dict(type="execution_warning", unit_type="scv", placement_target="command_center",
+                   command="TERRANBUILD_COMMANDCENTER", reason="CouldntReachTarget", count=1)
+    event = dict(type=outcome, target="command_center")
+    if outcome == "demand_failed":
+        event.update(action="build", reason="placement_failed")
+    feedback = {"events": [event, warning]}
+    rows = [dict(action="build", target="barracks", remaining=1, state="waiting_to_start")]
+    obs = {"production_priority": rows}
+    text = platform_messages("", obs, feedback)[-1]["content"]
+    label = "Construction started: command_center" if outcome == "build_started" else outcome
+    assert label in text and "still active" not in text
+    if outcome == "demand_failed":
+        assert "placement_failed" in text
+    # A separate order for the same building may still be pending.
+    rows.append(dict(action="build", target="command_center", remaining=2, state="waiting_to_start"))
+    text = platform_messages("", obs, feedback)[-1]["content"]
+    assert label in text and "command_center x2 is still active" in text
+
+
+@pytest.mark.parametrize("ability,reason", [
+    (A.TERRANBUILD_COMMANDCENTER, ActionResult.NotEnoughMinerals),
+    (A.TERRANBUILD_REFINERY, ActionResult.CouldntReachTarget),
+    (A.MOVE, ActionResult.CouldntReachTarget),
+])
+def test_unrelated_warnings_keep_the_native_diagnostic(ability, reason):
+    backend = SharpyBackend()
+    backend._adapter = get_adapter("terran")
+    backend._bridge.native_command_errors[("scv", ability.value, reason.value)] = 1
+    warning, = backend.collect_execution_events()
+    assert "placement_target" not in warning
+    assert warning["reason"] == reason.name
 
 
 def fixture():

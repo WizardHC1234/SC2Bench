@@ -178,12 +178,15 @@ def assigned_army_counts(snapshot, task_manager, *, combat=None, include_morph_r
     return bound
 
 def own_forces_view(snapshot, task_manager, *, combat=None):
-    return split_own_forces(
+    forces = split_own_forces(
         snapshot.units,
         assigned=assigned_army_counts(snapshot, task_manager, combat=combat),
         bunker_garrison=snapshot.info.get("bunker_garrison"),
         race=getattr(task_manager, "race", None),
     )
+    forces.losses = dict(snapshot.info.get("army_losses") or {})
+    forces.mule_arrivals = dict(snapshot.info.get("mule_arrivals") or {})
+    return forces
 
 def idle_army_counts(snapshot, task_manager, *, combat=None, include_morph_reservations=True) -> dict[str, int]:
     army = dict(split_own_forces(
@@ -296,6 +299,9 @@ def combat_summary(snapshot, task_manager) -> dict[str, dict]:
             if holding_after_attack and summary[label]["phase"] == "executing":
                 summary[label]["phase"] = "holding_after_attack"
         summary[label]["visible_enemy_nearby"] = row.get("visible_enemy_nearby")
+        for key in ("members_by_zone", "regrouping"):
+            if row.get(key):
+                summary[label][key] = dict(row[key])
         summary[label]["weapon_cooldown_active_count"] = row.get("weapon_cooldown_active_count")
         if "cloaked" in row:
             summary[label]["cloaked"] = dict(row["cloaked"])
@@ -385,7 +391,7 @@ def build_terran_view(*, snapshot, scout_demand=None) -> RaceObservationView:
         'mule_ready': mule_ready,
         'orbital_energies': None if energies is None else list(energies),
     }
-    for key in ('supply_drop_ready', 'supply_drop_targets'):
+    for key in ('mule_target_count', 'supply_drop_ready', 'supply_drop_targets'):
         if key in info:
             abilities[key] = _known_int(info[key])
     return RaceObservationView(
@@ -666,7 +672,7 @@ def compact_production(rows: Optional[Sequence[Mapping[str, Any]]]) -> Optional[
     standard = {
         "facility", "ready_grounded", "techlab_hosts", "reactor_hosts",
         "capacity", "occupied_slots", "free_slots", "queue_capacity",
-        "queued_orders", "free_queue_positions", "free_techlab_slots",
+        "queued_orders", "free_queue_positions", "free_techlab_slots", "free_reactor_slots",
     }
 
     def meaningful(row: Mapping[str, Any]) -> bool:
@@ -734,6 +740,7 @@ def compact_observation(
             "status", "style", "target", "phase", "alive", "nearest_zone",
             "visible_enemy_nearby", "order_transition", "attack_result", "holding_seconds",
             "order_seconds", "search", "auto_defense_units",
+            "members_by_zone", "regrouping", "pending_transfers",
         }
         combat = {
             name: ({key: value for key, value in row.items() if key in brief_group_fields}

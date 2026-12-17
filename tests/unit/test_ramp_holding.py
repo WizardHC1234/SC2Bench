@@ -19,6 +19,25 @@ def test_slots_leave_center_lane_open_and_use_high_ground():
     assert all(high_ground_side(ai,zone,zone.center_location,p) for p in slots)
 
 
+def test_station_leaves_space_for_workers_approaching_a_diagonal_ramp():
+    ai, zone = fixture()
+    zone.center_location = Point2((7, -14))
+    zone.ramp.bottom_center = Point2((0.5, 0.5))
+    ai.in_pathing_grid = lambda p: p.x + p.y <= 0
+    ai.get_terrain_height = lambda p: 10 if ai.in_pathing_grid(p) else 0
+    station = ramp_slots(ai, zone, zone.center_location)[0]
+    # The formation needs room beside both the ramp and the route from the base.
+    assert abs(station.x - station.y) / (2 ** 0.5) >= 4.5
+    assert abs(2 * station.x + station.y) / (5 ** 0.5) >= 4.5
+
+
+def test_narrow_ramp_keeps_an_available_station():
+    ai, zone = fixture()
+    ai.in_pathing_grid = lambda p: p.y <= 0 and abs(p.x) < 4
+    station = ramp_slots(ai, zone, zone.center_location)[0]
+    assert 2 <= abs(station.x) < 4
+
+
 def test_slots_avoid_structures_and_unpathable_ground():
     ai,zone=fixture();ai.structures=[NS(position=Point2((5,-7)),radius=2)]
     ai.in_pathing_grid=lambda p:p.x>=0

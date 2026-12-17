@@ -13,6 +13,7 @@ from sc2.position import Point2
 from sharpy.plans.acts import ActBase
 
 from sc2bench_env.backends.sharpy.combat_styles import unit_available_for_background
+from sc2bench_env.backends.sharpy.races.terran_production import mule_mineral_lines
 from sc2bench_env.backends.sharpy.worker_scout import ScoutApproach
 from sc2bench_env.catalog.registry import get_target
 from sc2bench_env.interface.actions import ScoutRoute
@@ -319,18 +320,8 @@ class ActCallMule(_ObservedAbilityAct):
     def _solve_target(self):
         best = None
         best_score = -1.0
-        zones = list(getattr(self.zone_manager, "expansion_zones", None) or [])
-        for zone in zones:
-            if not getattr(zone, "is_ours", False):
-                continue
-            if getattr(zone, "is_under_attack", False):
-                continue
-            fields = getattr(zone, "mineral_fields", None)
-            if fields is None or not fields.exists:
-                continue
-            townhall = getattr(zone, "our_townhall", None)
-            if townhall is None or not townhall.is_ready:
-                continue
+        zones = getattr(self.zone_manager, "expansion_zones", None) or []
+        for fields in mule_mineral_lines(zones):
             remaining = 0.0
             for mineral in fields:
                 remaining += float(getattr(mineral, "mineral_contents", 0) or 0)
@@ -822,6 +813,8 @@ class ActCombatMission(ActBase):
         self.zone_id = str(zone_id)
         self.units = {str(name): int(count) for name, count in dict(units or {}).items()}
         self._tags: List[int] = []
+        self._joining_tags = set()
+        self.regrouping_counts = {}
         self._bound = False
         self.end_reason: Optional[str] = None
         self.failure_reason: Optional[str] = None
@@ -1428,6 +1421,7 @@ class ActCombatMission(ActBase):
         if error:
             self.membership_error = error
             return
+        self._joining_tags.update(selected)
         self._tags.extend(tag for tag in selected if tag not in self._tags)
         self._reserved_tags().update(selected)
         getattr(self.ai, "bench_group0_tags", set()).difference_update(selected)
@@ -1479,6 +1473,9 @@ class ActCombatMission(ActBase):
             return False
         selected_set = set(selected)
         source._tags = [tag for tag in source._tags if tag not in selected_set]
+        source._joining_tags.difference_update(selected_set)
+        if self._tags:
+            self._joining_tags.update(selected_set)
         self._tags.extend(tag for tag in selected if tag not in self._tags)
         self._reserved_tags().update(selected)
         self._bound = True
@@ -1506,6 +1503,8 @@ class ActCombatMission(ActBase):
             if int(count) > 0
         }
         transferred = [tag for tag in source._tags if tag not in self._tags]
+        if self._tags:
+            self._joining_tags.update(transferred)
         self._tags.extend(transferred)
         self._reserved_tags().update(transferred)
         for name, count in source.units.items():
@@ -1596,6 +1595,11 @@ class ActCombatMission(ActBase):
         return Units(free, self.ai), cargo_tags
 
     def _refresh_alive_counts(self, free_units, cargo_tags: set) -> None:
+        from sc2bench_env.backends.sharpy.combat_observation import update_regrouping
+
+        self.regrouping_counts = update_regrouping(
+            self._joining_tags, free_units, cargo_tags, self._platform_name,
+        )
         counts = {name: 0 for name in self.units}
         cloaked_counts: Dict[str, int] = {}
         form_counts: Dict[str, int] = {}

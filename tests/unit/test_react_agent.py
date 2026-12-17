@@ -7,6 +7,7 @@ import pytest
 from agents.llm_agent import LLMAgent
 from agents.llm_agent.cli import run_episode
 from agents.react_agent import ReActAgent, create_agent
+from agents.react_agent.prompts import STRATEGIC_GUIDANCE
 from sc2bench_env import Environment
 from sc2bench_env.interface.agent import AgentInput
 from sc2bench_env.interface.config import EpisodeConfig
@@ -25,6 +26,35 @@ def test_feedback_loop_full_session_and_saved_analysis(tmp_path, capsys, race, w
     def call(messages, tools=None):
         seen.append(deepcopy(messages))
         if len(seen) == 1:
+            system = messages[0]["content"]
+            assert f"You are an expert StarCraft II player controlling {race} through SC2Bench." in system
+            assert "autonomous StarCraft II agent" not in system
+            assert "New bases provide access to additional mineral fields and geysers" in system
+            assert "Gas extraction requires a gas structure and workers" in system
+            assert system.count("up to three workers per completed gas structure") == 1
+            assert "at most half the gathering workforce" not in system
+            assert "mineral and gas demand" in system
+            assert "available production capacity" in system
+            assert "Completed upgrades affect existing and future eligible units" in system
+            assert system.count("Request additional workers through train") == 1
+            assert system.count("The platform assigns existing workers automatically") == 1
+            assert "Workers and troops share the supply cap" in system
+            assert "Compatible facilities can produce in parallel" in system
+            assert {"terran": "only at its host", "protoss": "Pylons power nearby Gateways",
+                    "zerg": "Drones, Overlords and most army units compete for larva"}[race] in system
+            assert "submit build and train requests in advance" in system
+            assert "subtract living units, units in production and unstarted requests before setting count" in system
+            assert "before acting" in system and "or act directly" in system
+            assert "<think> and </think>" in system
+            assert "Fog may hide surviving enemies" in system
+            assert "One train call" not in system
+            assert "Decision timing." not in system
+            assert "Shorter intervals near contact" not in system
+            assert "[Agent Skill:" not in system and "[Pre-game strategy]" not in system
+            specs = {tool["function"]["name"]: tool["function"] for tool in tools}
+            assert "additional target units" in specs["train"]["description"]
+            assert specs["train"]["parameters"]["properties"]["count"]["minimum"] == 1
+            assert "active work continues" in specs["advance"]["description"]
             return reply("query_unit_data", {"race": race, "names": [worker]}, "Check the worker cost.")
         if len(seen) == 2:
             assert seen[-1][-1]["role"] == "tool"
@@ -42,6 +72,8 @@ def test_feedback_loop_full_session_and_saved_analysis(tmp_path, capsys, race, w
     assert len(seen) == 4
     assert len([m for m in agent.messages if m["role"] == "system"]) == 1
     assert "Reason about the current observation" in seen[0][0]["content"]
+    assert all(STRATEGIC_GUIDANCE not in messages[0]["content"] for messages in seen)
+    assert all('Strategic guidance' not in messages[0]['content'] for messages in seen)
     assert f"controlling {race}" in seen[0][0]["content"]
     assert "Train one worker" in json.dumps(seen[-1])
     assert "Train one worker" in capsys.readouterr().out
@@ -93,6 +125,29 @@ def test_api_failure_is_interruption_not_result(tmp_path):
     assert info.get("result") is None
 
 
+def test_retried_api_failure_keeps_its_original_context():
+    replies = iter([
+        {"model": "mock", "error": "TimeoutError", "retryable": True},
+        reply(note="RECOVERED_REPLY"),
+    ])
+    agent = create_agent(call_llm=lambda messages, **_: next(replies),
+                         max_api_attempts=2, api_retry_delay_seconds=0, verbose=False)
+    env = Environment("fake")
+    try:
+        observation = env.reset(EpisodeConfig())
+        tools = env.begin_tool_turn()
+        turn = agent(AgentInput(observation, None, tuple(env.tool_specs()), tools.call))
+        failure = turn.call_failures[0]
+        assert "RECOVERED_REPLY" in json.dumps(turn.agent_context["messages"])
+        assert "RECOVERED_REPLY" not in json.dumps(failure["messages"])
+        snapshot = deepcopy(failure["tools"])
+        agent._sent_tools[0]["function"]["description"] = "Later tool description"
+        assert failure["tools"] == snapshot
+        tools.abort()
+    finally:
+        env.close()
+
+
 def test_factory_and_original_agent_are_separate():
     a = create_agent(call_llm=lambda messages, **_: reply())
     b = create_agent(call_llm=lambda messages, **_: reply())
@@ -102,18 +157,19 @@ def test_factory_and_original_agent_are_separate():
     assert LLMAgent._append_turn_input is not ReActAgent._append_turn_input
 
 
-def test_cli_selects_model_without_printing_secret(tmp_path, capsys):
+@pytest.mark.parametrize("temperature_args,expected_temperature", [([], 0.2), (["--temperature", "0.4"], 0.4)])
+def test_cli_selects_model_without_printing_secret(tmp_path, capsys, temperature_args, expected_temperature):
     from agents.react_agent.cli import main
     config = tmp_path / "models.json"
     config.write_text(json.dumps({"llm_agents_pool": {"test": {
         "model_name": "mock-model", "api_url": "http://localhost:1/v1",
         "api_key": "private-test-value", "temperature": 0.7, "is_reasoning": True,
     }}}), encoding="utf8")
-    assert main(["--config", str(config), "--model-key", "test", "--no-thinking", "--dry-run"]) == 0
+    assert main(["--config", str(config), "--model-key", "test", "--no-thinking", "--dry-run", *temperature_args]) == 0
     text = capsys.readouterr().out
     data = json.loads(text)
     assert "private-test-value" not in text
-    assert data["temperature"] == 0.7 and data["thinking"] is False
+    assert data["temperature"] == expected_temperature and data["thinking"] is False
     assert data["agent"] == "agents.react_agent.ReActAgent"
     assert data["conversation_mode"] == "full_session"
 
@@ -156,6 +212,7 @@ def test_factory_passes_native_thinking_setting(monkeypatch):
     monkeypatch.setattr(module, "make_llm_call", make)
     module.create_agent(thinking_requested=True)
     assert options["thinking"] is True
+    assert options["temperature"] == 0.2
 
 
 def test_prompted_analysis_survives_transport_history_and_recording_without_native_thinking(
@@ -209,6 +266,46 @@ def test_cli_runs_and_records_direct_episode(tmp_path, monkeypatch):
     session = json.loads(paths[0].read_text(encoding="utf8"))
     assert "Reason about the current observation" in session["messages"][0]["content"]
     assert (paths[0].parent / "log.txt").is_file()
+
+
+def test_single_game_compaction_keeps_full_record_without_batch_files(tmp_path, monkeypatch):
+    from io import BytesIO
+    import agents.react_agent.cli as cli
+    import agents.llm_agent.client as client
+    from agents.react_agent.compacting_agent import SUMMARY_PREFIX
+
+    payloads = []
+
+    def serve(request, **kwargs):
+        payload = json.loads(request.data)
+        payloads.append(payload)
+        message = {"role": "assistant", "content": "Opening complete."}
+        if "max_tokens" not in payload:
+            message["tool_calls"] = [{
+                "id": f"advance_{len(payloads)}", "type": "function",
+                "function": {"name": "advance", "arguments": '{"seconds": 5}'},
+            }]
+        return BytesIO(json.dumps({"choices": [{"message": message}]}).encode())
+
+    monkeypatch.setattr(cli, "Environment", lambda backend, **kwargs: Environment("fake", **kwargs))
+    monkeypatch.setattr(cli, "ReferenceTokenCounter", lambda _: lambda messages, tools: len(json.dumps(messages)))
+    monkeypatch.setattr(cli, "llm_api_key", lambda: "test-key")
+    monkeypatch.setattr(cli, "llm_base_url", lambda: "http://example.invalid/v1")
+    monkeypatch.setattr(client, "urlopen", serve)
+    assert cli.main(["--record-dir", str(tmp_path), "--game-time-limit", "30",
+                     "--trigger-tokens", "1", "--quiet"]) == 0
+    assert [p["max_tokens"] for p in payloads if "max_tokens" in p] == [1600]
+    assert payloads[-1]["messages"][1]["content"].startswith(SUMMARY_PREFIX)
+    path, = tmp_path.rglob("session.json")
+    messages = json.loads(path.read_text(encoding="utf8"))["messages"]
+    assert sum(m["role"] == "user" and m["content"].startswith("[Current Observation]") for m in messages) == 6
+    assert "Reason about the current observation, interaction history and tool results" in messages[0]["content"]
+    assert "Request appropriate quantities of units" not in messages[0]["content"]
+    assert "batch requests" not in messages[0]["content"].lower()
+    assert not {p.name for p in tmp_path.rglob("*")} & {
+        "audits", "matches", "process.json", "progress.json", "protocol.json",
+        "run.lock", "suite.json", "events.jsonl", "requests.jsonl",
+    }
 
 
 @pytest.mark.parametrize("race,worker", [("terran", "scv"), ("protoss", "probe"), ("zerg", "drone")])

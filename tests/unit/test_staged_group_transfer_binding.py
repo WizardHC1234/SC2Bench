@@ -126,6 +126,25 @@ def test_home_reinforcement_then_outgoing_transfer_binds_both_in_the_same_frame(
     h.assert_ownership({"group_1": 3, "group_2": 3})
 
 
+def test_reinforcement_is_counted_once_while_travelling_and_after_meeting():
+    h = NativeGroupHarness(6)
+    h.submit(dispatch(4))
+    h.frame()
+    group = h.acts["group_1"]
+    for unit in h.ai.units:
+        if unit.tag in group._tags:
+            unit.position = Point2((40, 40))
+    h.submit({"name": "combat", "arguments": {"group": "group_1", "units": {"marine": 2}}})
+    h.frame()
+    assert group.alive_counts == {"marine": 6}
+    assert group.regrouping_counts == {"marine": 2}
+    for unit in h.ai.units:
+        unit.position = Point2((41, 41))
+    h.frame()
+    assert group.alive_counts == {"marine": 6}
+    assert not group.regrouping_counts
+
+
 def test_failed_full_stock_selection_does_not_partially_bind_or_transfer():
     h = NativeGroupHarness(3)
     h.submit(dispatch(4), dispatch(2, "zone_6", "group_1"), advertised_idle=4)

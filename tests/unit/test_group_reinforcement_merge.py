@@ -38,8 +38,8 @@ def test_reinforce_existing_group_without_creating_another_group():
         assert env.task_manager.group_counter == 1
         call = ToolCall("query_army_state", {"groups": ["group_1"]})
         text = LLMAdapter().render_tool_result(call, query(env, call))
-        assert "Requested total: marine x7" in text
-        assert "Reinforcement 1: marine x3" in text
+        assert "group_1: marine x7" in text
+        assert "Requested total" not in text and "Reinforcement 1" not in text
         assert "{'marine':" not in text
     finally:
         env.close()

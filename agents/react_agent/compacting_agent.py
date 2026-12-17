@@ -20,13 +20,18 @@ from .agent import ReActAgent
 
 
 SUMMARY_PREFIX = "[Earlier game history]\n"
-SUMMARY_INSTRUCTION = """Summarize the supplied earlier StarCraft II history for continuation. State the last supplied Observation's game time as the history cutoff. The current Observation and any retained recent decisions are supplied separately. Newer observations override this history.
+SUMMARY_SYSTEM = (
+    "You maintain a factual record of a StarCraft II match for the player continuing the game. "
+    "Base the summary on the supplied history, distinguishing observations and tool results "
+    "from the player's stated intentions and hypotheses."
+)
+SUMMARY_INSTRUCTION = """Summarize the supplied match history in English. Begin with the game time of the last observation in this history. The player receives more recent decisions and the current observation separately.
 
-Preserve the latest stated plan, consequential actions and outcomes, important enemy sightings with times, and unresolved work. Use observations and tool results for facts; label the agent's plans and hypotheses. Keep staged, started, and completed work distinct. Keep ready and under-construction counts separate. Preserve quantity scope, locations, identifiers, and units; do not add totals and their subsets.
+Keep consequential actions and outcomes, unresolved requests, and relevant enemy sightings with their times and locations. Include the player's stated plans only where still relevant. Distinguish staged, started and completed work, ready and unfinished buildings, and totals and their subsets. Retain the identifiers and quantities needed to follow ongoing work.
 
-Update earlier summaries with newer evidence, removing outdated claims and resolved tasks. Omit routine opening/build history, repeated inventories and obsolete resource snapshots. Add no new tactical advice or unsupported causes.
+Update any earlier summary with newer evidence. Leave out obsolete snapshots, repeated inventories and resolved tasks that no longer affect the game.
 
-Write concise English Markdown under Strategic intent, Important observations and outcomes, Actions and unresolved work, and Uncertainty. Aim for 1000–1400 tokens when needed, using fewer when sufficient; finish within {max_tokens} output tokens. Return only the summary, without tools.
+Use concise Markdown with the headings Strategic intent, Important observations and outcomes, Actions and unresolved work, and Uncertainty. Aim for 1000–1400 tokens when needed, using fewer when sufficient. Finish within {max_tokens} output tokens.
 """
 
 
@@ -42,17 +47,16 @@ class CompactingReActAgent(ReActAgent):
 
     ``token_counter(messages, tools)`` counts the actual outgoing request format.
     ``summarize_llm`` has the same messages/tools signature as ``call_llm``.
-    Its transport should enforce ``summary_max_tokens``. Keeping the same tool
-    template can preserve cache prefixes while this callback remains isolated.
-    This class never executes tools returned by the summarizer.
+    Its transport should enforce ``summary_max_tokens``. The summarizer sees
+    historical tool calls and results without any callable tools.
 
-    ``audit_dir`` is the exact per-instance output directory. Every log row
-    carries ``episode_instance`` so raw transport logs can be joined to it.
+    Pass ``audit_dir=None`` for single games without separate audit files.
+    Each audit row otherwise carries ``episode_instance`` for joining logs.
     """
 
     def __init__(
         self, call_llm: Callable[..., dict[str, Any]], *, trigger_tokens: int,
-        token_counter: Callable[[list[dict], list[dict]], int], audit_dir: Path,
+        token_counter: Callable[[list[dict], list[dict]], int], audit_dir: Optional[Path],
         summarize_llm: Optional[Callable[..., dict[str, Any]]] = None,
         keep_recent_decisions: int = 10, summary_max_tokens: int = 1600,
         episode_instance: Optional[str] = None, **agent_options: Any,
@@ -76,8 +80,9 @@ class CompactingReActAgent(ReActAgent):
         self.token_counter = token_counter
         self.summarize_llm = summarize_llm if summarize_llm is not None else self.call_llm
         self.episode_instance = episode_instance or uuid4().hex
-        self.audit_dir = Path(audit_dir)
-        self.audit_dir.mkdir(parents=True, exist_ok=True)
+        self.audit_dir = Path(audit_dir) if audit_dir is not None else None
+        if self.audit_dir is not None:
+            self.audit_dir.mkdir(parents=True, exist_ok=True)
         self._active_start = 1
         self._summary = ""
         self._summary_version = 0
@@ -94,6 +99,8 @@ class CompactingReActAgent(ReActAgent):
         })
 
     def _write_audit(self, filename: str, values: dict[str, Any]) -> None:
+        if self.audit_dir is None:
+            return
         row = {
             "recorded_at": datetime.now(timezone.utc).isoformat(),
             "episode_instance": self.episode_instance, **values,
@@ -160,18 +167,19 @@ class CompactingReActAgent(ReActAgent):
             return
         instruction = SUMMARY_INSTRUCTION.format(max_tokens=self.summary_max_tokens)
         request_messages = self._context_messages(end=cut)
+        request_messages[0] = {"role": "system", "content": SUMMARY_SYSTEM}
         request_messages.append({"role": "user", "content": instruction})
         event.update(
-            requested_active_start=cut, summary_instruction=instruction,
+            requested_active_start=cut, summary_system=SUMMARY_SYSTEM, summary_instruction=instruction,
             summary_request_sha256=_fingerprint(request_messages),
-            tools_sha256=_fingerprint(schemas), summary_call_attempted=False,
+            tools_sha256=_fingerprint([]), summary_call_attempted=False,
         )
         try:
-            event["summary_request_tokens"] = self._count(request_messages, schemas)
+            event["summary_request_tokens"] = self._count(request_messages, [])
             self._summary_attempt_index += 1
             event["summary_call_attempted"] = True
             event["summary_attempt_index"] = self._summary_attempt_index
-            response = self.summarize_llm(request_messages, tools=schemas)
+            response = self.summarize_llm(request_messages, tools=[])
         except (OSError, HTTPException, ValueError, TypeError, KeyError, IndexError, RuntimeError) as error:
             response = {"error": type(error).__name__}
         if not isinstance(response, dict):

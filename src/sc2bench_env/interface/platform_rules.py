@@ -1,90 +1,84 @@
 """Model-facing contract text; each rule has one presentation owner."""
 
-GAME_BACKGROUND = """StarCraft II is a real-time strategy game. As game time advances, both sides can gather resources, expand, produce units, research upgrades and move their armies. Enemy activity continues outside your vision.
+GAME_BACKGROUND = """StarCraft II is a real-time strategy game. Both sides act concurrently under fog of war.
+- Economy. Mineral and gas income depends on how many workers gather each resource. Additional workers increase income until saturation, with diminishing returns beyond saturation. New bases provide access to additional mineral fields and geysers. Gas extraction requires a gas structure and workers. Shifting workers to gas can reduce mineral income. Income falls as deposits run out.
+- Production. Army composition determines mineral and gas demand. Sustained production depends on income of each resource and available production capacity.
+- Technology. Starting production requires a compatible producer and completed prerequisites. Completed upgrades affect existing and future eligible units.
+- Supply. Workers and troops share the supply cap. Supply providers raise the cap on completion. Total supply is capped at 200.
+- Time. Construction, training and research take time and can overlap with mining and combat. Compatible facilities can produce in parallel, each with its own queue or cooldown.
+- Combat. Matchups depend on attack range, armor, damage bonuses and whether units can target ground or air. Cloaked or burrowed targets require detection.
 """
 
-ROLE_RULES = """Your objective is to destroy enemy structures before the time limit. Fog may hide surviving enemies, including flying structures, so an empty visible-enemy list is not proof of victory. If play continues with no enemy structures visible, use last-seen information, scouting or scans to search unconfirmed areas. Only Observation.terminated/result establishes the outcome, and reaching the time limit results in a Tie.
+ROLE_RULES = """Destroy all enemy structures before the time limit. Fog may hide surviving enemies, including flying structures. Reaching the time limit results in a Tie.
 """
 
 CONTROL_RULES = """Control boundary:
-- You make the strategic decisions for construction, production, research, town-hall morphs, scouting, scan and MULE use, and army orders.
-- The backend handles building placement, worker assignment, pathfinding, mining, repair, interrupted-construction continuation and local combat micro.
-- Completed gas structures receive up to three workers each; gas staffing uses at most half the available gathering workforce.
-- Supply Depots, MULEs, Supply Drops, town-hall morphs, strategic scans and reinforcements require explicit actions. The backend does not automatically replace destroyed production, add technology, train units or reinforce an outbound group.
+- You make the strategic decisions for construction, production, research, scouting and army orders. Supply Depots, MULEs, Supply Drops, town-hall morphs and scans require explicit actions.
+- The backend handles building placement, mining, pathfinding, local combat and repairs. It resumes interrupted construction.
+- The platform assigns existing workers automatically. Request additional workers through train.
+- The platform adjusts gas staffing based on available workers, safe mining sites and resource stocks, with up to three workers per completed gas structure.
+- The backend does not automatically replace destroyed production. Production buildings add capacity; units and research still require explicit requests.
 """
 
-INTERACTION_RULES = """- Query and Action calls made before advance use the same frozen decision snapshot. Queries do not advance time. Each Action immediately returns whether it was staged, rejected or a no-op, together with its effect on unfinished work when relevant. Staged actions are stored for this decision only; they are not paid for, started or completed yet.
-- Actions and advance may share a reply if advance is last; use a separate reply when you need to inspect results or make corrections first. Call advance exactly once as the final tool call to submit staged actions and continue the game. With no new action, call advance by itself.
+INTERACTION_RULES = """- Query and Action calls made before advance use the same frozen decision snapshot. Actions report staged, rejected or no-op. Staged actions await submission and have spent no resources. Rejections leave other staged actions intact.
+- Actions and advance may share a reply if advance is last. Use separate replies to inspect results or make corrections first. Call advance exactly once as the final tool call to submit and advance time. With no new actions, call advance by itself.
 """
 
 PLANNING_RULES = """Planning context:
-- Treat each decision as part of the same continuing match. Use the current Observation, the previous Feedback and persistent accepted work rather than planning from the current resource bank alone.
-- Mining, construction, unit production, research, scouting and combat can progress concurrently as game time advances. Different production facilities can work in parallel; each facility follows its own queue or cooldown.
-- Order new requests according to resource needs, continuing income, supply, prerequisites, completion times and existing unfinished work.
+- Use the latest observation and feedback to track persistent accepted work. Plan spending around the current bank, continuing income, supply, prerequisites, completion times and existing unfinished work.
 """
 
 EXECUTION_RULES = """Execution model:
-- Accepted build and train requests persist across decisions until completed, cancelled or failed. A build request completes when construction or its structure morph starts; the building can still be unfinished. A research request completes on native queue entry; its upgrade can still be in progress. Train requests complete after the requested production finishes. Repeating one requests additional work. Check existing persistent work before adding more; cancel edits the queue by removing matching unstarted work.
-- Runnable requests use resources in submission order. Requests blocked by prerequisites, supply, production capacity or an unusable location do not reserve resources, and waiting_for reports observed blockers.
-- Actions that fail tool validation are rejected without being staged; actions already staged in this decision remain. Valid production requests can wait for resources, supply, prerequisites or production capacity. After advance, Changes reports execution progress, blockers, completion and failure since the previous decision.
-- Production buildings add capacity; units and research still require explicit train or research actions.
-- The backend may cancel an unfinished building when it is low on health and still taking damage.
+- You can submit build and train requests in advance, even while waiting for resources, supply, prerequisites or production capacity.
+- Accepted build and train requests persist across decisions until completed, cancelled or failed. Repeating one requests additional work. Calling cancel edits the queue by removing matching unstarted work.
+- For a target unit total, subtract living units, units in production and unstarted requests before setting count.
+- A build request completes when construction or morphing starts. The building can still be unfinished. Research requests complete on queue entry, so the upgrade can still be in progress. Training requests complete when units finish.
+- Runnable requests spend resources in submission order. Work blocked by prerequisites, supply, capacity or placement reserves no resources. After advance, Changes reports execution progress, blockers and failures.
+- The platform may cancel a damaged unfinished building under sustained attack.
 """
 
 ARMY_RULES = """Army groups:
-- Local combat micro executes existing orders; it does not decide strategic attacks, retreats or reinforcements. Training units creates no new army order.
-- group_0 is the permanent home pool. Eligible new army units gather at a completed natural base when available, otherwise at the main. Use its available counts for dispatch or reinforcement; units performing another platform-managed role, scouting, transporting or assigned to an outbound group are unavailable. A returned group joins it only after arriving home.
-- group_0 automatically handles local contacts and home defense. Its displayed rally target is a destination, not proof that its units are there; members can still be travelling or fighting elsewhere. Use a defend order to choose a persistent defense position.
-- Automatic base defense can temporarily recall suitable troops from group_0 and outbound groups when an owned base faces a visible combat threat. Auto-defending lists recalled members within their original group; their membership and living counts remain unchanged, and they resume the group's current order when released.
-- New units do not automatically reinforce outbound groups.
-- Army orders persist until changed. Reassess existing groups as objectives, positions and threats change, and issue new orders when appropriate.
-- A fixed-target attack group holds at its target after arrival when the target is visible and no visible enemies remain nearby. A new attack_group or defend_group order redirects it.
-- Zone numbers do not imply adjacency; query routes when path choice matters.
+- Local combat micro executes existing orders. You decide attacks, retreats and reinforcements. New units do not automatically reinforce outbound groups.
+- group_0 is the permanent home pool. Use its available counts for dispatch or reinforcement. Returning units rejoin upon arrival. New troops rally at the completed natural base or otherwise at the main. The rally target is a destination, not proof that its units are there.
+- group_0 handles local contacts. Visible threats to owned bases can temporarily draw troops from home or outbound groups. Auto-defending units remain in their original groups and resume their current orders after release.
+- Orders persist until changed. Defenders hold their assigned position. A fixed-target attack group holds at its destination once the target is visible and no enemies are visible nearby.
+- Zone numbers do not imply adjacency. Use query_route for paths.
 """
 
-GAME_RULES = """- Minerals and gas pay for buildings, units and research. SCVs harvest gas through Refineries built on geysers; a new Command Center does not include Refineries. Completed SCVs generate income while gathering resources; SCVs occupied by other work are not gathering. Additional eligible gathering SCVs increase income until the available mineral or gas worker capacity is reached.
-- Units queued in the game commit resources and supply; unstarted platform training requests have not paid those costs. Completed supply-providing structures increase the supply cap, unfinished ones provide no supply, and total supply is capped at 200. A unit cannot begin production while its required supply is unavailable. Query the relevant building data when the exact amount is needed.
-- Buildings and research require completed prerequisites. Unit production also requires a completed compatible producer; accepted work waits while its compatible production lanes are occupied.
-- Barracks, Factories and Starports can each use one add-on. A Reactor lets its host train two compatible units in parallel, while a Tech Lab unlocks advanced units or research. An add-on cannot produce anything independently of its host building.
-- Town halls train SCVs, and morphing a town hall prevents it from training them until the morph completes. SCVs construct buildings and gather resources.
-- Cloaked or burrowed enemies require detection before they can be targeted.
+GAME_RULES = """- Terran town halls train SCVs except while morphing. An SCV stops gathering while constructing a building and can resume work when construction finishes. SCVs harvest gas from Refineries built separately on geysers.
+- Each Barracks, Factory or Starport can have at most one add-on at a time, either a Reactor or a Tech Lab. A Reactor lets its host train two compatible units at once. A Tech Lab unlocks advanced units or research only at its host.
+- Each Orbital Command has its own energy reserve shared by scans, MULEs and Supply Drops.
 """
 
-PROTOSS_ROLE_RULES = """Your objective is to destroy enemy structures before the time limit. Fog may hide surviving enemies, including flying structures, so an empty visible-enemy list is not proof of victory. If play continues with no enemy structures visible, use last-seen information or scouting to search unconfirmed areas. Only Observation.terminated/result establishes the outcome, and reaching the time limit results in a Tie.
-"""
+PROTOSS_ROLE_RULES = ROLE_RULES
 
 PROTOSS_CONTROL_RULES = """Control boundary:
-- You make the strategic decisions for construction, production, research, scouting and army orders.
-- The backend handles building placement, worker assignment, pathfinding, mining and local combat micro. warp_gate research does not morph Gateways.
-- Completed gas structures receive up to three workers each; gas staffing uses at most half the available gathering workforce.
-- Pylons, chrono_boost and reinforcements require explicit actions. The backend does not automatically replace destroyed production, add technology, train units or reinforce an outbound group.
+- You make the strategic decisions for construction, production, research, scouting and army orders. Pylons, Gateway conversions and chrono_boost require explicit actions.
+- The backend handles building placement, mining, pathfinding and local combat.
+- The platform assigns existing workers automatically. Request additional workers through train.
+- The platform adjusts gas staffing based on available workers, safe mining sites and resource stocks, with up to three workers per completed gas structure.
+- The backend does not automatically replace destroyed production. Production buildings add capacity; units and research still require explicit requests.
 """
 
-PROTOSS_GAME_RULES = """- Minerals and gas pay for buildings, units and research. Probes harvest gas through Assimilators built on geysers; a new Nexus does not include Assimilators. Completed Probes generate income while gathering resources; Probes occupied by other work are not gathering. Additional eligible gathering Probes increase income until the available mineral or gas worker capacity is reached.
-- Units queued in the game commit resources and supply; unstarted platform training requests have not paid those costs. Completed supply-providing structures increase the supply cap, unfinished ones provide no supply, and total supply is capped at 200. A unit cannot begin production while its required supply is unavailable. Query the relevant building data when the exact amount is needed.
-- Buildings and research require completed prerequisites. Gateways, Warp Gates, Robotics Facilities and Stargates require power; a Nexus does not. Unit production requires a completed compatible producer; accepted work waits while compatible producers are busy. Gateways, Robotics Facilities and Stargates hold a short queue. A Warp Gate instead warps one unit when its cooldown is ready.
-- Gateways, Robotics Facilities and Stargates do not take add-ons. build warpgate converts one completed Gateway after research. Train names stay the same, and warp-ins join group_0 at home.
-- A Nexus trains Probes. Probes initiate building construction and can then return to other work. Probes do not repair.
-- Cloaked or burrowed enemies require detection before they can be targeted.
+PROTOSS_GAME_RULES = """- Nexuses train Probes. Probes harvest gas from Assimilators built separately on geysers. They can leave after starting construction and cannot repair.
+- Pylons power nearby Gateways, Warp Gates, Robotics Facilities and Stargates. A Nexus operates independently of Pylon power.
+- After warp_gate research, build warpgate converts one completed Gateway. Warp Gates warp in one unit per cooldown. Other production buildings use short queues. Train names stay the same and warp-ins join group_0.
 """
 
-ZERG_ROLE_RULES = """Your objective is to destroy enemy structures before the time limit. Fog may hide surviving enemies, including flying structures, so an empty visible-enemy list is not proof of victory. If play continues with no enemy structures visible, use last-seen information or scouting to search unconfirmed areas. Only Observation.terminated/result establishes the outcome, and reaching the time limit results in a Tie.
-"""
+ZERG_ROLE_RULES = ROLE_RULES
 
 ZERG_CONTROL_RULES = """Control boundary:
-- You make the strategic decisions for construction, production, research, scouting and army orders.
-- The backend handles building placement, worker assignment, pathfinding, mining and local combat micro.
-- Completed gas structures receive up to three workers each; gas staffing uses at most half the available gathering workforce.
-- Overlords, inject_larva, spawn_creep_tumor and reinforcements require explicit actions. Queen energy is reported. Burrow, unburrow and Overlord Generate Creep stay on the backend. The backend does not automatically replace destroyed production, add technology, train units or reinforce an outbound group.
+- You make the strategic decisions for construction, production, research, scouting and army orders. Overlords, town-hall morphs, inject_larva and spawn_creep_tumor require explicit actions.
+- The backend handles building placement, mining, pathfinding and local combat. Queen energy is reported. Burrow, unburrow and Overlord Generate Creep are automatic.
+- The platform assigns existing workers automatically. Request additional workers through train.
+- The platform adjusts gas staffing based on available workers, safe mining sites and resource stocks, with up to three workers per completed gas structure.
+- The backend does not automatically replace destroyed production. Production buildings add capacity; units and research still require explicit requests.
 """
 
-ZERG_GAME_RULES = """- Minerals and gas pay for buildings, units and research. Drones harvest gas through Extractors built on geysers; a new Hatchery does not include Extractors. Completed Drones generate income while gathering resources; Drones occupied by other work are not gathering. Additional eligible gathering Drones increase income until the available mineral or gas worker capacity is reached.
-- Units queued in the game commit resources and supply; unstarted platform training requests have not paid those costs. Completed supply-providing units or structures increase the supply cap, unfinished ones provide no supply, and total supply is capped at 200. Morphing a town hall does not add more supply. A unit cannot begin production while its required supply is unavailable. Query the relevant unit or building data when the exact amount is needed.
-- Buildings and research require completed prerequisites. Most Zerg buildings must be placed on creep; Hatcheries and Extractors do not require creep. Most units hatch from shared larva. Queens train at a town hall and do not use larva. One larva order can produce more than one unit; count is the minimum requested, and Feedback reports the actual number when a batch produces more. Drones are consumed when they start a building. Unit morphs consume the source unit.
-- There are no add-ons. morph_townhall changes a selected Hatchery to a Lair, or a Lair to a Hive. A Drone constructs a separate Lurker Den; Greater Spire morphs a Spire.
-- Baneling, Ravager, Lurker, Overseer, Brood Lord and transport Overlords morph existing units. They do not train the source unit.
-- A Hatchery, Lair or Hive provides larva and trains Queens. Existing larva can still hatch units after a town hall is destroyed, subject to their technology, resource and supply requirements. Drones do not repair.
-- Cloaked or burrowed enemies require detection before they can be targeted.
+ZERG_GAME_RULES = """- Drones harvest gas from Extractors built separately on geysers. Construction consumes the Drone. Drones cannot repair. Most buildings need creep, except Hatcheries and Extractors.
+- Drones, Overlords and most army units compete for larva. Hatcheries, Lairs and Hives generate larva and train Queens without larva. Existing larva can hatch after a town hall is destroyed if prerequisites remain. One larva order may yield multiple units.
+- Banelings, Ravagers, Lurkers, Overseers, Brood Lords and transport Overlords consume existing source units. Request their source units separately.
+- Hatchery, Lair and Hive provide the same supply through successive morphs. Greater Spire replaces a Spire. A Drone builds a separate Lurker Den.
 """
 
 # Action-local behavior is exposed through each Action tool's schema.
@@ -95,23 +89,23 @@ COMBAT_STYLE_RULES = "attack advances toward the target zone and uses combat mic
 ACTION_RULES = {
     "build": "Request one additional structure or structure form. The platform chooses a legal placement or a valid source building. A town hall is placed as an expansion. Gas buildings require a free geyser at a ready owned town hall. Completes when construction or the structure morph starts.",
     "train": "count is the minimum number of additional target units. The platform trains, warps, hatches, morphs or merges them. A game batch may finish more than requested; Feedback then reports the requested count and the actual count. The request stays active until that minimum is met. Later losses do not reopen completed production.",
-    "research": "Research already active, queued or completed is ignored. The request completes on queue entry; its effect becomes available only after Research reports it completed. If its native queue is lost before completion, a new research request can restart it.",
+    "research": "Queued, active or completed research is ignored. The request completes on queue entry. Effects apply only after Research reports it completed. Reissue if the queue is lost.",
     "cancel": "Remove matching unstarted build, train, research or morph_townhall work using target_action and target. Optional count removes up to that quantity from the newest matching requests first; omit count to remove all matching unstarted work. Started or paid work remains without a refund.",
-    "scan": "Spend 50 energy from one ready Orbital for temporary local vision and detection in the target zone; it does not reveal the entire zone.",
-    "call_mule": "Spend 50 energy from one ready Orbital to call a MULE at a safe owned mineral line. Scan, MULE and Supply Drop share that Orbital's energy.",
-    "supply_drop": "Spend 50 energy from one ready Orbital to add supply to one completed living Supply Depot the platform chooses. The same Orbital energy is shared with Scan and MULE. One depot can receive one drop.",
-    "chrono_boost": "Spend 50 energy from one ready Nexus to Chrono Boost one structure that is currently producing or researching. The backend chooses the target. It is not cast automatically.",
-    "inject_larva": "Spend 25 energy from one ready Queen to inject one town hall the backend chooses. It is not cast automatically. Transfuse remains backend combat micro.",
-    "spawn_creep_tumor": "Plant one creep tumor on creep, toward the enemy. A burrowed tumor spreads the next one for free. If none can, one ready Queen spends 25 energy. It is not cast automatically.",
-    "scout": 'Send one SCV along the ordered route; route="all" performs one expansion-zone sweep. A new scout command replaces existing scout work, and the scout\'s death fails the task without automatic replacement. Arrival does not guarantee full-zone visibility or that every enemy was found.',
+    "scan": "Spend 50 energy from a ready Orbital for temporary vision and detection in part of the target zone.",
+    "call_mule": "Spend 50 energy from a ready Orbital to call a MULE at a safe owned mineral line.",
+    "supply_drop": "Spend 50 Orbital energy to double the supply provided by one completed Supply Depot chosen by the platform. One drop per depot.",
+    "chrono_boost": "Spend 50 energy from a ready Nexus to accelerate production or research at a platform-selected active structure.",
+    "inject_larva": "Spend 25 energy from a ready Queen to inject a platform-selected town hall. The backend handles Transfuse.",
+    "spawn_creep_tumor": "Spread creep toward the enemy using a burrowed tumor for free, or 25 energy from a ready Queen if needed.",
+    "scout": 'Send one SCV along the ordered route. route="all" performs one expansion-zone sweep. A new scout command replaces existing scout work. The scout may withdraw from danger. Its death fails the task without automatic replacement. Waypoints track zone centers. Zone observations report visible and last-seen enemies.',
     "morph_townhall": "Morph the selected town hall to the requested form. The request completes when a native morph order or the target form is observed, not when the new form finishes.",
-    "dispatch_group": "Split the requested units from group_0 or another active group into a new group and give it an attack or defend order. For continuous map clearing, use order=attack, mode=clear and omit target. The split is all-or-nothing; the source keeps its own ID and order. group_0 remains the home pool.",
-    "attack_group": "Order an existing outbound group to attack a target zone, whether or not the zone is currently visible. Alternatively, use mode=clear without target to search for and attack enemy structures continuously. Clear mode prioritizes visible attackable structures, then last-seen positions, then map search points, resuming search after local combat. Another attack, defend or retreat order replaces it. This does not create a group or change its membership; repeating the same order preserves progress.",
-    "defend_group": "Order an existing outbound group to defend a zone. This changes that group's order and does not create a group or change its membership. The group deploys near the target, fights local contacts and resumes holding when contact ends.",
-    "reinforce_group": "Transfer the requested units from group_0 or an active outbound source to an active destination without changing the destination order. Transfers are all-or-nothing and remain pending until the units physically join; destination group_0 means return home.",
-    "merge_groups": "Move all living source members into the destination without passing through group_0. The destination keeps its ID and order. Missing, duplicate, withdrawing or recalling groups reject the whole call.",
+    "dispatch_group": "Split the requested units from group_0 or an active group into a new attack or defense group. The split is all-or-nothing and preserves the source ID and order. For clearing, use order=attack and mode=clear without target.",
+    "attack_group": "Redirect an outbound group to attack a zone, whether or not the zone is currently visible. This does not create a group or change membership. Repeating the order preserves progress. With mode=clear, omit target. The group keeps searching for structures, prioritizing visible targets, then last sightings, then map search points.",
+    "defend_group": "Redirect an outbound group to hold a zone, resuming after combat. For group_0, use dispatch_group with order=defend.",
+    "reinforce_group": "Transfer all requested units together, keeping the destination order. Outbound groups count reinforcements before they physically regroup. Units returning to group_0 become available on arrival.",
+    "merge_groups": "Merge whole outbound groups, keeping the destination ID and order. Use reinforce_group for group_0. Missing, duplicate, withdrawing or recalling groups reject the call.",
     "retreat_group": "Return one active outbound group home. Survivors join group_0 only after arrival.",
-    "advance": "End this decision: submit the actions already staged, advance the requested positive number of game seconds and return the next Observation. Episode end may return early; active work continues.",
+    "advance": "Submit staged actions and advance up to `seconds` of game time. Returns the next observation. Unless the game ends, active work continues.",
 }
 
 # Kept for harnesses that still quote the former per-turn reminder. The live

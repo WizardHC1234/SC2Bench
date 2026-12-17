@@ -90,3 +90,33 @@ def test_terrain_distance_only_changes_automatic_order():
         act.ai.zone_registry.ground_distance = registry.ground_distance
         assert not asyncio.run(act.execute())
         assert act.current_zone == first
+
+
+@pytest.mark.parametrize("reason, outcome", [
+    (None, "Scout route completed"),
+    ("scout_withdrew near zone_1 en route to zone_2", "Scout withdrew near zone_1 en route to zone_2"),
+    ("scout_path_blocked near zone_1 en route to zone_2", "Scout path blocked near zone_1 en route to zone_2"),
+    ("scout_died", "Scout died en route to zone_2"),
+])
+def test_scout_terminal_feedback_preserves_route_and_original_event(reason, outcome):
+    from sc2bench_env.backends.sharpy.bot import BenchBot
+    from sc2bench_env.interface.observation_text import event_lines
+    from sc2bench_env.runtime.task import Demand
+    from sc2bench_env.runtime.task_manager import TaskManager
+    from tests.unit.test_race_backend_tasks import ability_backend
+
+    backend = ability_backend("scout", peak=int(reason is None), failure=reason)
+    act, _ = setup_scout(route=["zone_1", "zone_2"])
+    act._index = 1 if reason else 2
+    act.current_zone = "zone_2" if reason else None
+    bot = NS(_macro_tasks=[{"task_id": "test", "action": "scout", "_act": act}])
+    backend._bridge.snapshot.info["scout_progress"] = BenchBot._collect_scout_progress(bot)
+    demand = Demand(action="scout", target="scv", demand_id="test", route="all")
+    manager = TaskManager(demands={"test": demand})
+    manager.apply_updates(backend.collect_updates(), game_time=100)
+    event = manager.recent_events[-1]
+    assert event["type"] == ("demand_failed" if reason else "scout")
+    assert event.get("reason") == reason
+    text = event_lines([event])[0]
+    assert outcome in text and "Zone centers observed:" in text
+    assert ("1/2 (zone_1)" if reason else "2/2 (zone_1, zone_2)") in text
