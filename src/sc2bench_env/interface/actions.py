@@ -390,6 +390,8 @@ def parse_game_action(raw: Mapping[str, Any], *, race: str = "terran") -> GameAc
             normalized_units = {}
             for unit_name, count in units_raw.items():
                 name = _require_str(unit_name, "units key").lower()
+                if name in normalized_units:
+                    raise ActionValidationError(f"duplicate combat unit {name!r}")
                 if name not in allowed_units:
                     raise ActionValidationError(
                         f"combat.units key {name!r} is not a dispatchable unit"

@@ -8,6 +8,7 @@ from sc2.unit import Unit
 from sc2.units import Units
 from sharpy.general.extended_power import ExtendedPower
 from sharpy.combat import CombatUnits, MoveType, MicroStep, Action
+from .attack_targets import ground_target_blocked, invalid_target, tag_on_cooldown
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
@@ -240,7 +241,8 @@ class DefaultMicroMethods:
             if enemy.type_id in ignored_types:
                 continue
 
-            if not step.is_target(enemy):
+            ai = getattr(step, 'ai', None)
+            if not step.is_target(enemy) or invalid_target(ai, enemy) or tag_on_cooldown(ai, unit, enemy):
                 continue
 
             reach = step.unit_values.real_range(unit, enemy)
@@ -250,13 +252,11 @@ class DefaultMicroMethods:
                 continue  # A local shot may interrupt regrouping; a chase may not.
 
             air_target = enemy.is_flying or enemy.type_id == UnitTypeId.VIKINGFIGHTER
-            ai = getattr(step, 'ai', None)
-            ground_rejected = getattr(ai, '_bench_ground_attack_rejections', {}).get(enemy.tag, 0) > float(getattr(ai, 'time', 0))
             if enemy.type_id == UnitTypeId.COLOSSUS:
-                if not (shoot_air or (shoot_ground and not ground_rejected)):
+                if not (shoot_air or (shoot_ground and not ground_target_blocked(ai, enemy))):
                     continue
             else:
-                if not shoot_air and (air_target or ground_rejected):
+                if not shoot_air and ground_target_blocked(ai, enemy):
                     continue
                 if not shoot_ground and not air_target:
                     continue
@@ -333,12 +333,9 @@ class DefaultMicroMethods:
             if enemy.type_id in ignored_types:
                 continue
 
-            if not step.is_target(enemy):
-                continue
-
             ai = getattr(step, 'ai', None)
-            if (enemy.is_flying or enemy.type_id == UnitTypeId.VIKINGFIGHTER
-                    or getattr(ai, '_bench_ground_attack_rejections', {}).get(enemy.tag, 0) > float(getattr(ai, 'time', 0))):
+            if (not step.is_target(enemy) or invalid_target(ai, enemy)
+                    or tag_on_cooldown(ai, unit, enemy) or ground_target_blocked(ai, enemy)):
                 continue
 
             pos: Point2 = enemy.position

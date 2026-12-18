@@ -1,4 +1,4 @@
-"""Native Viking transition flags cannot make Roaches shoot an air target."""
+"""Unit targeting, temporary rejection recovery and model-facing feedback."""
 import asyncio
 from types import SimpleNamespace as NS
 from unittest.mock import AsyncMock
@@ -8,6 +8,7 @@ from sc2.ids.unit_typeid import UnitTypeId as U
 from sharpy.combat import Action, NoAction
 from sharpy.combat.group_combat_manager import GroupCombatManager
 from sc2bench_env.backends.sharpy.bot import BenchBot
+from sc2bench_env.backends.sharpy.backend import SharpyBackend, _Bridge
 
 
 @pytest.mark.parametrize('kind',[U.MARINE,U.STALKER,U.HYDRALISK])
@@ -152,7 +153,7 @@ def test_native_unsupported_tag_target_uses_position_for_only_that_type_and_targ
     request=api.RequestAction(actions=[api.Action(action_raw=raw.ActionRaw(unit_command=command))])
     bot._client=NS(_execute=AsyncMock(return_value=NS(action=NS(result=[2]))))
     bot._capture_action_results();asyncio.run(bot.client._execute(action=request))
-    assert bot._bench_unit_attack_rejections=={(kind.value,22)}
+    assert bot._bench_unit_attack_rejections=={(kind.value,22): 11.5}
     combat=GroupCombatManager();combat.ai=bot
     combat.unit_values=NS(can_shoot_air=lambda _:True)
     target=NS(tag=22,type_id=U.LOCUSTMP,position=Point2((4,4)))
@@ -169,7 +170,154 @@ def test_native_unsupported_tag_target_uses_position_for_only_that_type_and_targ
 
 @pytest.mark.parametrize('kind',[U.SIEGETANKSIEGED,U.LURKERMPBURROWED,U.PHOTONCANNON])
 def test_deployed_unit_keeps_native_fire_after_its_tag_target_is_rejected(kind):
-    combat=GroupCombatManager();combat.ai=NS(_bench_unit_attack_rejections={(kind.value,22)})
+    combat=GroupCombatManager();combat.ai=NS(time=10, _bench_unit_attack_rejections={(kind.value,22): 11.5})
     tank=NS(type_id=kind,is_structure=kind==U.PHOTONCANNON)
     target=NS(tag=22,type_id=U.LOCUSTMP,position=Point2((4,4)))
     assert isinstance(combat.legal_attack_action(tank,Action(target,True),Point2((20,20))),NoAction)
+
+
+@pytest.mark.parametrize("kind", [U.MARAUDER, U.ZEALOT, U.ROACH])
+@pytest.mark.parametrize("form", [U.VIKINGASSAULT, U.LOCUSTMP])
+def test_first_sighting_needs_confirmation_for_ground_only_units(kind, form):
+    combat = GroupCombatManager()
+    combat.ai = NS(_enemy_units_previous_map={})
+    combat.unit_values = NS(can_shoot_air=lambda _: False)
+    unit = NS(type_id=kind, position=Point2((1, 1)))
+    target = NS(tag=22, type_id=form, is_visible=True, position=Point2((3, 3)))
+    order = Action(target, True)
+    goal = Point2((10, 10))
+    assert combat.legal_attack_action(unit, order, goal).target == goal
+    combat.ai._enemy_units_previous_map[22] = target
+    assert combat.legal_attack_action(unit, order, goal) is order
+
+
+@pytest.mark.parametrize("flags", [{"is_memory": True}, {"is_snapshot": True},
+                                    {"is_visible": False}, {"can_be_attacked": False}, {}])
+def test_stale_target_retains_area_objective_and_retreat(flags):
+    combat = GroupCombatManager()
+    combat.ai = NS(state=NS(dead_units=set() if flags else {22}))
+    unit = NS(type_id=U.MARINE, position=Point2((1, 1)))
+    target = NS(tag=22, type_id=U.SPINECRAWLER, position=Point2((3, 3)), **flags)
+    for attack in (True, False):
+        goal = Point2((10, 10))
+        action = combat.legal_attack_action(unit, Action(target, True), goal, attack_move=attack)
+        assert action.target == goal and action.is_attack == attack
+
+
+@pytest.fixture
+def native_step(monkeypatch):
+    from sharpy.knowledges import KnowledgeBot
+    from s2clientprotocol import sc2api_pb2 as api, raw_pb2 as raw
+
+    monkeypatch.setattr(KnowledgeBot, "_prepare_step", lambda bot, state, _: setattr(bot, "state", state))
+    bot = object.__new__(BenchBot)
+    backend = object.__new__(SharpyBackend)
+    bot.bridge = backend._bridge = _Bridge()
+    bot.state = NS(game_loop=224)
+    bot.structures = []
+    bot.enemy_units = []
+    bot.units = [NS(tag=11, type_id=U.ROACH), NS(tag=12, type_id=U.HYDRALISK)]
+    client = AsyncMock()
+    bot._client = NS(_execute=client)
+    bot._capture_action_results()
+
+    def step(loop, result=None, *, actor=11, ability=3674, target=22, dead=(), errors=()):
+        if result is not None:
+            command = raw.ActionRawUnitCommand(ability_id=ability, unit_tags=[actor])
+            if target:
+                command.target_unit_tag = target
+            else:
+                command.target_world_space_pos.x = 10
+            request = api.RequestAction(actions=[api.Action(action_raw=raw.ActionRaw(unit_command=command))])
+            client.return_value = NS(action=NS(result=[result]))
+            asyncio.run(bot.client._execute(action=request))
+        state = NS(game_loop=loop, action_errors=list(errors), dead_units=set(dead))
+        bot._prepare_step(state, None)
+        return backend.collect_execution_events()
+
+    return bot, step
+
+
+@pytest.mark.parametrize("kind", [U.MARINE, U.STALKER, U.HYDRALISK])
+@pytest.mark.parametrize("result", [2, 113])
+def test_recovered_tag_attack_is_logged_but_not_shown(native_step, kind, result, caplog):
+    bot, step = native_step
+    bot.units[0].type_id = kind
+    assert not step(234, result)
+    assert "Native command rejected" in caplog.text
+    assert bot.state.action_errors[0].result == result
+    assert not step(244, 1, target=None)
+    assert not step(320)
+    assert not bot._attack_failures
+    assert not getattr(bot, "_bench_unit_attack_rejections", {})
+    assert not getattr(bot, "_bench_ground_attack_rejections", {})
+
+
+def test_visible_form_change_releases_tag_retry_before_timeout(native_step):
+    bot, step = native_step
+    bot._enemy_units_previous_map = {22: NS(type_id=U.LOCUSTMP, is_visible=True)}
+    assert not step(234, 2)
+    assert (U.ROACH.value, 22) in bot._bench_unit_attack_rejections
+    bot.enemy_units = [NS(tag=22, type_id=U.LOCUSTMPFLYING, is_visible=True)]
+    assert not step(244)
+    assert not bot._bench_unit_attack_rejections
+    assert not step(254, 1, target=23)
+
+
+@pytest.mark.parametrize("dead_now", [True, False])
+def test_target_death_resolves_only_its_own_failure(native_step, dead_now):
+    bot, step = native_step
+    assert not step(234, 2, dead=[22] if dead_now else [])
+    assert not step(244, 2, actor=12, target=23, dead=[] if dead_now else [22])
+    events = step(320)
+    assert [(e["unit_type"], e["reason"]) for e in events] == [("hydralisk", "NotSupported")]
+    assert not step(330)
+
+
+@pytest.mark.parametrize("actor,ability", [(12, 3674), (11, 16)])
+def test_move_or_other_actor_success_cannot_mask_unresolved_rejection(native_step, actor, ability):
+    bot, step = native_step
+    assert not step(234, 2)
+    assert not step(244, 1, actor=actor, ability=ability, target=None)
+    assert step(310)[0]["reason"] == "NotSupported"
+    assert not step(320)
+
+
+def test_repeated_rejection_and_late_errors_are_reported(native_step):
+    bot, step = native_step
+    assert not step(234, 2)
+    assert step(274, 2)[0]["reason"] == "NotSupported"
+    delayed = NS(unit_tag=11, ability_id=3674, result=113)
+    events = step(284, 1, target=None, errors=[delayed])
+    assert {e["reason"] for e in events} == {"NotSupported", "MustTargetGroundUnits"}
+    assert not step(400)
+
+
+def test_one_attacker_against_two_short_lived_targets_is_not_a_repeat(native_step):
+    bot, step = native_step
+    assert not step(234, 2, target=22)
+    assert not step(254, 2, target=23)
+    assert not step(284, dead=[22])
+    assert set(bot._attack_failures) == {(11, 23)}
+    assert not step(294, dead=[23])
+    assert not step(400)
+
+
+@pytest.mark.parametrize("kind", [U.SIEGETANKSIEGED, U.PHOTONCANNON, U.LURKERMPBURROWED])
+def test_native_fire_can_recover_without_a_submitted_attack(native_step, kind):
+    bot, step = native_step
+    firing = NS(type_id=kind, tag=11, weapon_cooldown=0)
+    bot.units = [firing]
+    assert not step(234, 2)
+    bot._units_previous_map = {11: NS(type_id=kind, weapon_cooldown=0)}
+    firing.weapon_cooldown = 12
+    assert not step(244)
+    assert not bot._attack_failures
+    assert not step(330)
+
+
+def test_point_attacks_other_errors_and_non_attack_actions_remain_visible(native_step):
+    _, step = native_step
+    assert step(234, 2, target=None)[0]["reason"] == "NotSupported"
+    assert step(244, 2, ability=16)[0]["command"] == "MOVE_MOVE"
+    assert step(254, 88)[0]["reason"] == "YouCantIssueCommandsToThatUnit"

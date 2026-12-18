@@ -5,6 +5,7 @@ from sharpy.general.extended_power import ExtendedPower
 from sharpy.interfaces import ICombatManager
 from sharpy.managers.core import UnitCacheManager, PathingManager, ManagerBase
 from sharpy.combat import Action, NoAction
+from .attack_targets import ground_target_blocked, invalid_target, tag_on_cooldown
 from sc2.units import Units
 
 from sc2.ids.unit_typeid import UnitTypeId
@@ -306,37 +307,23 @@ class GroupCombatManager(ManagerBase, ICombatManager):
         return NoAction() if failed else action
 
     def legal_attack_action(self, unit, action, objective, *, attack_move=True):
-        """Do not fire a ground-only weapon at an air form or rejected transition."""
+        """Recheck custom micro targets without changing the group's objective."""
         target = action.target
-        if (action.is_attack and action.ability is None and hasattr(target, 'tag')
-                and (unit.type_id.value, target.tag) in getattr(self.ai, '_bench_unit_attack_rejections', set())):
-            if not attack_move:
-                return Action(objective, False)
-            if (getattr(unit, 'is_structure', False) or unit.type_id in {
-                    UnitTypeId.SIEGETANKSIEGED, UnitTypeId.LURKERMPBURROWED,
-                    UnitTypeId.WIDOWMINEBURROWED, UnitTypeId.LIBERATORAG}):
-                return NoAction()
-            return Action(target.position, True)
-        if (action.is_attack and action.ability is None
-                and getattr(target, 'type_id', None) == UnitTypeId.INTERCEPTOR
-                and self.unit_values.can_shoot_air(unit)):
-            # This client rejects unit-tag attacks on Interceptors (both 23
-            # and 3674). Keep native weapon targeting active at their position.
-            return Action(target.position if attack_move else objective, attack_move)
-        if (not action.is_attack or action.ability is not None
-                or not hasattr(target, 'type_id') or self.unit_values.can_shoot_air(unit)):
+        if not action.is_attack or action.ability is not None or not hasattr(target, 'type_id'):
             return action
-        rejected = getattr(self.ai, '_bench_ground_attack_rejections', {})
-        if (getattr(target, 'is_flying', False) or target.type_id == UnitTypeId.VIKINGFIGHTER
-                or rejected.get(target.tag, 0) > float(getattr(self.ai, 'time', 0))):
-            if (getattr(unit, 'is_structure', False) or unit.type_id in {
-                    UnitTypeId.SIEGETANKSIEGED, UnitTypeId.LURKERMPBURROWED,
-                    UnitTypeId.WIDOWMINEBURROWED, UnitTypeId.LIBERATORAG}):
-                return NoAction()
-            # Attack-move keeps native ground combat active while avoiding an
-            # invalid unit-tag order. The region objective remains unchanged.
-            return Action(getattr(objective, 'position', objective) or unit.position, attack_move)
-        return action
+        invalid = invalid_target(self.ai, target) or (
+            ground_target_blocked(self.ai, target) and not self.unit_values.can_shoot_air(unit))
+        if not invalid and target.type_id != UnitTypeId.INTERCEPTOR and not tag_on_cooldown(self.ai, unit, target):
+            return action
+        if getattr(unit, 'is_structure', False) or unit.type_id in {
+                UnitTypeId.SIEGETANKSIEGED, UnitTypeId.LURKERMPBURROWED,
+                UnitTypeId.WIDOWMINEBURROWED, UnitTypeId.LIBERATORAG}:
+            return NoAction()
+        # The native weapon may still fire at a visible enemy whose tag was
+        # rejected. Never chase an expired sighting or interrupt a retreat.
+        if attack_move and not invalid:
+            return Action(target.position, True)
+        return Action(getattr(objective, 'position', objective) or unit.position, attack_move)
 
     def closest_group(
         self,

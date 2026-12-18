@@ -281,6 +281,8 @@ class ToolTurn:
         arguments = dict(tool_call.arguments)
         if "target" in arguments and action.target is not None:
             arguments["target"] = action.target
+        if "units" in arguments and action.units is not None:
+            arguments["units"] = dict(action.units)
         if tool_call.name == "scout" and action.route is not None:
             from sc2bench_env.interface.actions import route_payload
             arguments["route"] = route_payload(action.route)

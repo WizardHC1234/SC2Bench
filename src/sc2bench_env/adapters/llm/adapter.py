@@ -5,6 +5,7 @@ from __future__ import annotations
 from typing import Any, Mapping, Optional, Sequence
 
 from sc2bench_env.adapters.llm.tool_results import render_tool_result
+from sc2bench_env.catalog.aliases import formatting_only
 from sc2bench_env.interface.agent import AgentInput
 from sc2bench_env.interface.observation_text import render_feedback_text, army_order_text, production_wait
 from sc2bench_env.interface.observations import render_observation_text
@@ -299,7 +300,7 @@ def _action_result_text(status: str, data: Mapping[str, Any]) -> str:
     normalizations = data.get("normalizations")
     if isinstance(normalizations, Sequence) and not isinstance(normalizations, (str, bytes)):
         for row in normalizations:
-            if isinstance(row, Mapping):
+            if isinstance(row, Mapping) and not formatting_only(row):
                 lines.append(
                     f"Normalized: {row.get('original')} -> {row.get('canonical')}"
                 )

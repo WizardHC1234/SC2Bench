@@ -10,6 +10,9 @@ from typing import TYPE_CHECKING, Any, Dict, List, Optional
 
 from sharpy.knowledges import KnowledgeBot
 from sharpy.plans import BuildOrder
+from sharpy.combat.attack_targets import ground_target_blocked, invalid_target, tag_on_cooldown
+from sc2.data import ActionResult
+from sc2.ids.ability_id import AbilityId
 
 from sc2bench_env.backends.sharpy.macro import ActOngoingMacroTasks, production_feedback
 from sc2bench_env.backends.sharpy.log_manager import BenchLogManager
@@ -23,6 +26,8 @@ logger = logging.getLogger("sc2bench_env.backends.sharpy.bot")
 
 FRAMES_PER_SECOND = 22.4
 GROUND_TARGET_RETRY_SECONDS = 1.5
+ATTACK_RECOVERY_SECONDS = 3.0
+ATTACK_IDS = {AbilityId.ATTACK.value, AbilityId.ATTACK_ATTACK.value}
 
 
 def realtime_sleep_seconds(frames: int, elapsed: float) -> float:
@@ -153,6 +158,7 @@ class BenchBot(KnowledgeBot):
         self.knowledge.log_manager = BenchLogManager()
         self.bridge = bridge
         self.adapter = adapter
+        self._reset_attack_feedback()
         self._macro_tasks: List[Dict[str, Any]] = []
         self._replay_saved = False
         # The independent Sharpy fork has no secondary Commander recorder.
@@ -249,6 +255,12 @@ class BenchBot(KnowledgeBot):
                 action = UnitCommand(AbilityId.MORPH_LIBERATORAAMODE, unit)
         if unit is not None and getattr(action, 'ability', None) in attack_orders:
             target = getattr(action, 'target', None)
+            if hasattr(target, "tag"):
+                if invalid_target(self, target) or tag_on_cooldown(self, unit, target):
+                    return False
+                if (unit.type_id != UnitTypeId.CARRIER and getattr(unit, "can_attack_air", None) is False
+                        and ground_target_blocked(self, target)):
+                    return False
             if hasattr(target, 'is_flying'):
                 capability = 'can_attack_air' if target.is_flying else 'can_attack_ground'
                 cannot_attack = getattr(unit, capability, None) is False
@@ -296,21 +308,30 @@ class BenchBot(KnowledgeBot):
         """Keep the opening worker under the agent's production orders."""
         return
 
+    def _reset_attack_feedback(self):
+        self._attack_failures = {}
+        self._accepted_attacks = set()
+
     def _capture_action_results(self):
         """Keep immediate rejections alongside next-frame native action errors."""
         if getattr(self.client, '_bench_action_results', False):
             return
         original = self.client._execute
         self._pending_submission_errors = []
+        self._reset_attack_feedback()
 
         async def execute(**kwargs):
             response = await original(**kwargs)
             request = kwargs.get('action')
             if request is not None and len(request.actions) == len(response.action.result):
                 for action, result in zip(request.actions, response.action.result):
-                    if result == 1 or not action.action_raw.HasField('unit_command'):
+                    if not action.action_raw.HasField('unit_command'):
                         continue
                     command = action.action_raw.unit_command
+                    if result == ActionResult.Success.value:
+                        if self._attack_failures and command.ability_id in ATTACK_IDS:
+                            self._accepted_attacks.update(command.unit_tags)
+                        continue
                     # Replays retain accepted orders, so keep the rejected
                     # submission's target in readable diagnostics as well.
                     known_units = {u.tag: u for collection in ("units", "structures", "enemy_units", "enemy_structures")
@@ -330,26 +351,24 @@ class BenchBot(KnowledgeBot):
                         logger.warning("Native command rejected at %.2fs: %s tag=%s ability=%s target=%s result=%s",
                                        float(self.time), actor_kind, int(tag), int(command.ability_id),
                                        target_description, int(result))
-                    if (result == 2 and command.ability_id in {23, 3674}
-                            and command.HasField('target_unit_tag')):
-                        rejected = getattr(self, '_bench_unit_attack_rejections', set())
-                        actors = {u.tag:u for u in list(self.units)+list(self.structures)}
+                    target_tag = (int(command.target_unit_tag) if command.ability_id in ATTACK_IDS
+                                  and command.HasField("target_unit_tag") else None)
+                    if target_tag is not None and result == ActionResult.NotSupported.value:
+                        rejected = getattr(self, '_bench_unit_attack_rejections', {})
                         for tag in command.unit_tags:
-                            unit = actors.get(tag)
+                            unit = known_units.get(tag)
                             if unit is not None:
-                                rejected.add((unit.type_id.value, int(command.target_unit_tag)))
+                                rejected[unit.type_id.value, target_tag] = self.time + GROUND_TARGET_RETRY_SECONDS
                         self._bench_unit_attack_rejections = rejected
-                    if (result == 113 and command.ability_id in {23, 3674}
-                            and command.HasField('target_unit_tag')):
+                    if target_tag is not None and result == ActionResult.MustTargetGroundUnits.value:
                         # Viking transitions can advertise a ground flag while
                         # native attack validation already treats the unit as air.
-                        now=float(getattr(self,'time',0))
-                        rejected={tag:until for tag,until in getattr(
-                            self,'_bench_ground_attack_rejections',{}).items() if until>now}
-                        rejected[int(command.target_unit_tag)]=now+GROUND_TARGET_RETRY_SECONDS
-                        self._bench_ground_attack_rejections=rejected
+                        rejected = getattr(self, '_bench_ground_attack_rejections', {})
+                        rejected[target_tag] = self.time + GROUND_TARGET_RETRY_SECONDS
+                        self._bench_ground_attack_rejections = rejected
                     self._pending_submission_errors.extend(
-                        SimpleNamespace(unit_tag=int(tag), ability_id=int(command.ability_id), result=int(result))
+                        SimpleNamespace(unit_tag=int(tag), ability_id=int(command.ability_id),
+                                        result=int(result), target_tag=target_tag)
                         for tag in command.unit_tags)
             return response
 
@@ -374,32 +393,84 @@ class BenchBot(KnowledgeBot):
                 blocked[enemy.tag] = now + GROUND_TARGET_RETRY_SECONDS
         self._bench_ground_attack_rejections = blocked
 
+    def _refresh_attack_targets(self, dead):
+        """A rejection applies to the observed form for a short retry window."""
+        self._guard_landing_vikings()
+        blocked = getattr(self, "_bench_unit_attack_rejections", None)
+        if not blocked:
+            return
+        previous = getattr(self, "_enemy_units_previous_map", {})
+        changed = {u.tag for u in self.enemy_units if u.is_visible and u.tag in previous
+                   and previous[u.tag].is_visible and previous[u.tag].type_id != u.type_id}
+        self._bench_unit_attack_rejections = {
+            pair: until for pair, until in blocked.items()
+            if until > self.time and pair[1] not in dead and pair[1] not in changed
+        }
+
+    def _execution_warnings(self, errors, targets, dead):
+        """Keep raw errors for controllers. Delay only identified attack-tag failures."""
+        pending = self._attack_failures
+        accepted = self._accepted_attacks
+        failed = {e.unit_tag for e in errors if e.ability_id in ATTACK_IDS}
+        retried = {(tag, target) for (tag, _, _), target in targets.items()}
+        untagged = {e.unit_tag for e in errors if e.ability_id in ATTACK_IDS
+                    and (e.unit_tag, e.ability_id, e.result) not in targets}
+        actors = {u.tag: u for u in (*self.units, *self.structures)}
+        previous = getattr(self, "_units_previous_map", {})
+        now = self.time
+        warnings = []
+        for pair, (key, deadline) in list(pending.items()):
+            tag, target = pair
+            # A deployed unit may resume native fire without a new order.
+            actor, prior = actors.get(tag), previous.get(tag)
+            fired = (actor is not None and prior is not None and actor.type_id == prior.type_id
+                     and actor.weapon_cooldown > prior.weapon_cooldown >= 0)
+            if target in dead or ((tag in accepted or fired) and tag not in failed):
+                del pending[pair]
+            elif pair in retried or tag in untagged or tag in dead or now >= deadline:
+                warnings.append(key)
+                del pending[pair]
+        accepted.clear()
+        if not errors:
+            return warnings
+        for error in errors:
+            tag = error.unit_tag
+            kind = actors[tag].type_id.name.lower() if tag in actors else "unknown"
+            key = (kind, int(error.ability_id), int(error.result))
+            target = targets.get((tag, error.ability_id, error.result))
+            if target is not None and error.result in {
+                ActionResult.NotSupported.value, ActionResult.MustTargetGroundUnits.value,
+            }:
+                if target in dead:
+                    continue
+                pending[tag, target] = (key, now + ATTACK_RECOVERY_SECONDS)
+            else:
+                warnings.append(key)
+        return warnings
+
     def _prepare_step(self, state, proto_game_info):
         super()._prepare_step(state, proto_game_info)
-        self._guard_landing_vikings()
         dead = set(getattr(state, 'dead_units', ()) or ())
-        if dead:
-            for tag in dead:
-                getattr(self, '_bench_siege_relocations', {}).pop(tag, None)
-            self._bench_unit_attack_rejections = {pair for pair in
-                getattr(self, '_bench_unit_attack_rejections', set()) if pair[1] not in dead}
+        self._refresh_attack_targets(dead)
+        for tag in dead:
+            getattr(self, '_bench_siege_relocations', {}).pop(tag, None)
         errors = list(state.action_errors)
         seen = {(e.unit_tag, e.ability_id, e.result) for e in errors}
+        targets = {}
         for error in getattr(self, '_pending_submission_errors', ()):
             key = error.unit_tag, error.ability_id, error.result
+            if getattr(error, 'target_tag', None) is not None:
+                targets[key] = error.target_tag
             if key not in seen:
                 errors.append(error)
                 seen.add(key)
         state.action_errors = errors
         self._pending_submission_errors = []
         bridge = getattr(self, 'bridge', None)
-        if bridge is not None:
-            actors = {u.tag: u for u in list(self.units) + list(self.structures)}
+        if bridge is not None and (errors or getattr(self, '_attack_failures', None)):
+            warnings = self._execution_warnings(errors, targets, dead)
             with bridge.lock:
-                for error in errors:
-                    actor = actors.get(error.unit_tag)
-                    kind = actor.type_id.name.lower() if actor is not None else 'unknown'
-                    key = (kind, int(error.ability_id), int(error.result))
+                for key in warnings:
                     bridge.native_command_errors[key] = bridge.native_command_errors.get(key, 0) + 1
 
     def _record_engine_observation(self, snapshot, *, response=None) -> None:
@@ -847,7 +918,8 @@ class BenchBot(KnowledgeBot):
     def _drop_branch_memory(self) -> None:
         """Drop the replaced branch's assignments. Sightings return to the save."""
         self._bench_ground_attack_rejections = {}
-        self._bench_unit_attack_rejections = set()
+        self._bench_unit_attack_rejections = {}
+        self._reset_attack_feedback()
         self.bench_expansion_retries = {}
         self.bench_rejected_build_locations = {}
         self._bench_siege_relocations = {}

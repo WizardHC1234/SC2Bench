@@ -5,6 +5,7 @@ dependency on Commander and no strategic recommendations or derived intel.
 """
 from typing import Any
 
+from sc2bench_env.catalog.aliases import formatting_only
 from sc2bench_env.interface.feedback import CAST_ACTIONS
 
 
@@ -1435,11 +1436,12 @@ def render_feedback_text(feedback, *, shown_events=None, include_receipts=True):
             if lines:
                 lines.append("")
             lines.extend(["Execution events:", *event_lines(additional)])
-    if include_receipts and feedback.get("name_normalizations"):
+    corrections = [row for row in feedback.get("name_normalizations") or () if not formatting_only(row)]
+    if include_receipts and corrections:
         if lines:
             lines.append("")
         lines.append("Name normalizations (use canonical names next time):")
-        for row in feedback["name_normalizations"]:
+        for row in corrections:
             verb = row.get("name") or row.get("action")
             if verb == "cancel":
                 verb = f"cancel {value(row.get('target_action'))}"
