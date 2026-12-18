@@ -871,6 +871,7 @@ class ActCombatMission(ActBase):
         self._micro_started = False
         self._hold_point: Optional[Point2] = None
         self._march_history = {}
+        self._ranged_spacing = None
         self._load_started_at: Optional[float] = None
         self._unload_started_at: Optional[float] = None
         self._last_unload: Dict[int, Point2] = {}
@@ -2185,6 +2186,13 @@ class ActCombatMission(ActBase):
                             "tags": local_tags,
                             "goal": tuple(goal),
                         }
+            if (formation_rules is not None and self.style in {"attack", "clear"}
+                    and getattr(move_type, "name", "") == "Assault" and self.phase == "fight"):
+                from sc2bench_env.backends.sharpy.ranged_spacing import RangedSpacing
+
+                if self._ranged_spacing is None:
+                    self._ranged_spacing = RangedSpacing()
+                formation_rules.spacing = self._ranged_spacing
             try:
                 self.combat.execute(target, move_type, rules)
             finally:
@@ -2192,6 +2200,7 @@ class ActCombatMission(ActBase):
                     support_rules.mission_units = previous_mission_units
                 if formation_rules is not None:
                     formation_rules.formation_context = previous_context
+                    formation_rules.spacing = None
         if hold is not None:
             for unit in ahead:
                 if unit.tag not in locked:

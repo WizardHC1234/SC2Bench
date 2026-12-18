@@ -86,7 +86,7 @@ def scene(monkeypatch, *, kind=U.OVERSEERSIEGEMODE, orders=(), ready=(), enemies
         rules.return_point = Point2(station)
         rules.boundary = lambda point: Point2(point).distance_to(rules.return_point) <= 5
         rules.hold_position = True
-    micro = rules.unit_micros[kind]
+    micro = rules.unit_micros.get(kind, rules.generic_micro)
     cache = NS(enemy_in_range=lambda point, reach: bot.all_enemy_units.closer_than(reach, point))
     cooldown = NS(is_ready=lambda tag, ability: ability in ready, used_ability=lambda *_: None, available_dict={})
     bot.knowledge = NS(cooldown_manager=cooldown)

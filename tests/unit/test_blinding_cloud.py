@@ -100,3 +100,47 @@ def test_no_exit_or_lingering_buff_keeps_original_action(monkeypatch):
     s.bot.in_pathing_grid = lambda p: True
     s.bot.state.effects[0].positions = {Point2((25, 20))}
     assert s.rules.solve_unit_action(s.micro, s.actor, action, lambda *_: action) is action
+
+
+@pytest.mark.parametrize("kind", [U.MARINE, U.STALKER, U.HYDRALISK, U.ROACH])
+@pytest.mark.parametrize("formation", ["legacy", "roles"])
+def test_edge_hold_allows_native_fire_and_releases_after_cloud(monkeypatch, kind, formation):
+    s = setup_cloud(monkeypatch, kind)
+    s.rules.terran_formation = formation
+    s.bot.state.effects[0].positions = {Point2((23, 20))}
+    del s.actor._proto.buff_ids[:]
+    s.actor.cache.clear()
+    result = s.drive()
+    assert result.ability == A.HOLDPOSITION_HOLD
+    assert s.bot.actions[0].ability == A.HOLDPOSITION_HOLD
+    assert not s.micro.focus_fired
+
+    s.actor._proto.orders.add(ability_id=A.HOLDPOSITION_HOLD.value)
+    s.actor.cache.clear()
+    command = Action(Point2((50, 20)), True)
+    assert isinstance(s.micro.unit_solve_combat(s.actor, command), NoAction)
+    s.bot.state.effects.clear()
+    resumed = s.micro.unit_solve_combat(s.actor, command)
+    assert resumed.is_attack and resumed.target == s.bot.enemy_units.first
+
+
+def test_edge_keeps_safe_paths_and_avoids_crossing_without_a_debuff(monkeypatch):
+    s = setup_cloud(monkeypatch)
+    s.bot.state.effects[0].positions = {Point2((23, 20))}
+    del s.actor._proto.buff_ids[:]
+    s.actor.cache.clear()
+    for point in [(18, 20), (20, 28), (20.1, 20)]:
+        move = Action(Point2(point), False)
+        assert s.rules.solve_unit_action(s.micro, s.actor, move, lambda *_: move) is move
+    for attack in (False, True):
+        move = Action(Point2((50, 20)), attack)
+        assert s.rules.solve_unit_action(s.micro, s.actor, move, lambda *_: move).ability == A.HOLDPOSITION_HOLD
+    s.bot.state.effects[0].positions = {Point2((30, 20))}
+    assert s.rules.solve_unit_action(s.micro, s.actor, move, lambda *_: move) is move
+
+
+def test_new_cloud_over_a_holding_unit_still_allows_escape(monkeypatch):
+    s = setup_cloud(monkeypatch, orders=(A.HOLDPOSITION_HOLD,))
+    result = s.drive()
+    assert not result.is_attack and s.bot.actions[0].ability == A.MOVE_MOVE
+    assert s.actor.distance_to(result.position) > 2 + s.actor.radius

@@ -265,6 +265,7 @@ class MissionMicroRules(MicroRules):
             raise ValueError("terran_formation must be legacy or roles")
         self.terran_formation = terran_formation
         self.formation_context = None
+        self.spacing = None
         self.mission_units = ()
         self.support_ground_expected = False
         self.boundary = None
@@ -337,13 +338,20 @@ class MissionMicroRules(MicroRules):
 
     def solve_unit_action(self, micro, unit, command, solve):
         """Keep specialized micro first and mission boundaries last."""
-        blinded = BuffId.BLINDINGCLOUD in getattr(unit, "buffs", ())
+        state = getattr(getattr(micro, "ai", None), "state", None)
+        clouds = [(center, effect.radius + unit.radius)
+                  for effect in getattr(state, "effects", ()) if effect.id == EffectId.BLINDINGCLOUDCP
+                  for center in effect.positions]
         formation = self.terran_formation == "roles" and self.formation_context is not None
-        claims = dict(micro.focus_fired) if blinded or formation else None
+        spacing = self.spacing
+        tracked = spacing is not None and unit.tag in spacing.tracked
+        claims = dict(micro.focus_fired) if clouds or formation or tracked else None
         result = solve(unit, command)
-        escape = self._cloud_exit(micro, unit, result) if blinded else None
-        adjusted = (Action(escape, False) if escape is not None
-                    else self.formation_action(micro, unit, command, result))
+        adjusted = self.formation_action(micro, unit, command, result)
+        if clouds:
+            adjusted = self._cloud_action(micro, unit, adjusted, clouds)
+        if spacing is not None:
+            adjusted = spacing.adjust(self, micro, unit, adjusted)
         if adjusted is not result and claims is not None:
             # A discarded focus-fire action must not reserve imaginary damage.
             micro.focus_fired.clear()
@@ -353,23 +361,45 @@ class MissionMicroRules(MicroRules):
             group_units=getattr(getattr(micro, "group", None), "units", ()),
         )
 
-    def _cloud_exit(self, micro, unit, action):
-        """Take a short, reachable step out of active clouds before resuming fire."""
+    def _cloud_action(self, micro, unit, action, clouds):
+        """Leave a cloud and keep pursuit from sending the unit back through it."""
         if (micro.move_type in {MoveType.DefensiveRetreat, MoveType.PanicRetreat}
                 or isinstance(action, (NoAction, SafetyRetreatAction))
-                or action.ability is not None or action.is_final
+                or action.ability is not None or action.is_final or action.position is None
                 or unit.is_flying or unit.is_structure or unit.is_burrowed
                 or unit.movement_speed <= 0 or max(unit.ground_range, unit.air_range) <= 1
-                or not self._formation_movement_orders_only(unit)):
-            return None
+                or not self._formation_movement_orders_only(unit, allow_hold=True)):
+            return action
 
-        clouds = [(center, effect.radius + unit.radius)
-                  for effect in micro.ai.state.effects if effect.id == EffectId.BLINDINGCLOUDCP
-                  for center in effect.positions]
-        # The debuff can linger briefly after leaving the area.
-        if not any(unit.distance_to(center) <= radius for center, radius in clouds):
-            return None
+        if any(unit.distance_to(center) <= radius for center, radius in clouds):
+            if BuffId.BLINDINGCLOUD in unit.buffs:
+                exit_point = self._cloud_exit(micro, unit, clouds)
+                if exit_point is not None:
+                    return Action(exit_point, False)
+            return action
 
+        # A unit target can move after this tick. Hold allows native fire
+        # without automatically following it back into the cloud.
+        origin = unit.position
+        distance = origin.distance_to(action.position)
+        if not distance:
+            return action
+        dx, dy = ((b - a) / distance for a, b in zip(origin, action.position))
+        lookahead = min(distance, unit.movement_speed * micro.client.game_step / 16 + .5)
+        for center, radius in clouds:
+            along = dx * (center.x - origin.x) + dy * (center.y - origin.y)
+            if along <= 0:
+                continue
+            step = min(along, lookahead)
+            if origin.offset((dx * step, dy * step)).distance_to(center) <= radius + .15:
+                if any(order.ability.id in {AbilityId.HOLDPOSITION, AbilityId.HOLDPOSITION_HOLD}
+                       for order in unit.orders):
+                    return NoAction()
+                return Action(None, False, AbilityId.HOLDPOSITION_HOLD)
+        return action
+
+    def _cloud_exit(self, micro, unit, clouds):
+        """Take a short, reachable step outside all active clouds."""
         origin = unit.position
         enemies = visible_combat_enemies(micro.ai, unit)
         current_clearance = min((unit.distance_to(e) for e in enemies), default=0)
@@ -503,12 +533,14 @@ class MissionMicroRules(MicroRules):
         return True
 
     @staticmethod
-    def _formation_movement_orders_only(unit):
+    def _formation_movement_orders_only(unit, *, allow_hold=False):
         """Never add a role correction during an observed non-movement order."""
         for order in getattr(unit, "orders", ()) or ():
             ability = getattr(order, "ability", None)
             names = [getattr(getattr(ability, field, None), "name", "")
                      for field in ("id", "exact_id")]
+            if allow_hold and any(name.startswith("HOLDPOSITION") for name in names):
+                continue
             if not any(name.startswith(("MOVE", "ATTACK")) for name in names):
                 return False
         return True
