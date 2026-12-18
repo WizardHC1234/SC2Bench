@@ -2168,11 +2168,14 @@ class ActCombatMission(ActBase):
             # rules even when clear temporarily copies its group settings.
             formation_rules = self._micro_rules if self._micro_started else None
             previous_context = getattr(formation_rules, "formation_context", None)
+            # Defend and clear also use Assault, but keep their own deployment timing.
+            attacking = (
+                self.style == "attack" and self.phase == "fight"
+                and getattr(move_type, "name", "") == "Assault"
+            )
             if formation_rules is not None:
                 formation_rules.formation_context = None
-                if (getattr(formation_rules, "terran_formation", "legacy") == "roles"
-                        and self.style == "attack" and self.phase == "fight"
-                        and getattr(move_type, "name", "") == "Assault"):
+                if attacking and getattr(formation_rules, "terran_formation", "legacy") == "roles":
                     # Rank adjustments belong to local approach/contact, not
                     # a long march. Repeated short destinations brake the rear
                     # column and can make the shared march leash pull it back.
@@ -2193,6 +2196,8 @@ class ActCombatMission(ActBase):
                 if self._ranged_spacing is None:
                     self._ranged_spacing = RangedSpacing()
                 formation_rules.spacing = self._ranged_spacing
+            if formation_rules is not None:
+                formation_rules.immediate_attack_siege = attacking
             try:
                 self.combat.execute(target, move_type, rules)
             finally:
@@ -2201,6 +2206,7 @@ class ActCombatMission(ActBase):
                 if formation_rules is not None:
                     formation_rules.formation_context = previous_context
                     formation_rules.spacing = None
+                    formation_rules.immediate_attack_siege = False
         if hold is not None:
             for unit in ahead:
                 if unit.tag not in locked:

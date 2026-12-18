@@ -1,4 +1,5 @@
 """New siege deployment must preserve the mobile gun in close weapon contact."""
+import asyncio
 from types import SimpleNamespace as NS
 
 import pytest
@@ -15,7 +16,7 @@ from sharpy.combat import Action, MoveType, NoAction
 from sharpy.combat.terran.micro_tanks import MicroTanks
 from sharpy.managers.core.unit_value import UnitValue
 from sc2bench_env.backends.sharpy.micro import MicroDefendTanks, MissionMicroRules
-from tests.unit.test_combat_execution import UnitStub
+from tests.unit.test_combat_execution import UnitStub, mission
 
 
 PATHS = ("normal", "station", "approaching_station")
@@ -76,6 +77,38 @@ def after_stagger(micro, tank, command):
         return first
     micro.ai.time += micro.get_siege_status(tank).delay * .25 + .01
     return micro.unit_solve_combat(tank, command)
+
+
+@pytest.mark.parametrize("formation", ["legacy", "roles"])
+@pytest.mark.parametrize("style, phase, distance, immediate", [
+    ("attack", "fight", 7.8, True),
+    ("attack", "fight", 6.3, True),
+    ("attack", "fight", 6.0, False),  # mutual weapon contact
+    ("attack", "fight", 13.1, False),
+    ("attack", "transit", 7.8, False),
+    ("clear", "fight", 7.8, False),
+    ("defend", "fight", 7.8, False),
+])
+def test_first_siege_order_during_mission(formation, style, phase, distance, immediate):
+    enemy = soldier(2, position=(10 + distance, 10))
+    micro, tank, command = scene(enemies=[enemy])
+    act = mission(style, own=[tank], enemies=[enemy])
+    act.phase = phase
+    act._micro_started = True
+    act._micro_rules = micro.rules
+    micro.rules.terran_formation = formation
+    actions = []
+
+    def execute(target, move_type, rules):
+        micro.rules = rules
+        micro.move_type = move_type
+        actions.append(micro.unit_solve_combat(tank, command).ability)
+
+    act.combat = NS(add_unit=lambda u: None, execute=execute)
+    asyncio.run(act._drive_combat(act.ai.units, command.target, MoveType.Assault))
+    assert len(actions) == 1
+    assert (actions[0] == A.SIEGEMODE_SIEGEMODE) is immediate
+    assert not getattr(act._micro_rules, "immediate_attack_siege", False)
 
 
 @pytest.mark.parametrize("path", PATHS)

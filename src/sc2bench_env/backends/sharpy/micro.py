@@ -266,6 +266,7 @@ class MissionMicroRules(MicroRules):
         self.terran_formation = terran_formation
         self.formation_context = None
         self.spacing = None
+        self.immediate_attack_siege = False
         self.mission_units = ()
         self.support_ground_expected = False
         self.boundary = None

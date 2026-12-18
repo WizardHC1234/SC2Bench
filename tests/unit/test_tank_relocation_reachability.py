@@ -65,6 +65,13 @@ def setup(monkeypatch, *, block=False, failed=True, pending=False):
     return NS(bot=bot, tank=tank, micro=micro, combat=combat, map=pather.map, drive=drive)
 
 
+def test_attack_siege_reaches_native_queue_on_first_visible_frame(monkeypatch):
+    case = setup(monkeypatch, failed=False)
+    case.micro.get_siege_status(case.tank).clear_order()
+    case.combat.rules.immediate_attack_siege = True
+    assert case.drive().ability == A.SIEGEMODE_SIEGEMODE
+
+
 def exact_current_path(setup, target):
     path = setup.map.find_path(MapType.Ground, tuple(setup.tank.position), tuple(target))[0]
     from math import floor

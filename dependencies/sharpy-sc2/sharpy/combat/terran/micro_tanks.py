@@ -154,11 +154,17 @@ class MicroTanks(GenericMicro):
                         siege_mode = AbilityId.UNSIEGE_UNSIEGE
 
         status = self.get_siege_status(unit)
+        rules = getattr(self, "rules", None)
+        immediate_siege = (
+            siege_mode == AbilityId.SIEGEMODE_SIEGEMODE
+            and self.move_type == MoveType.Assault
+            and getattr(rules, "immediate_attack_siege", False)
+        )
         order = status.relay_order(
             unit,
             siege_mode,
             self.ai.time,
-            immediate=force_immediate_unsiege,
+            immediate=force_immediate_unsiege or immediate_siege,
         )
         if order:
             return order
