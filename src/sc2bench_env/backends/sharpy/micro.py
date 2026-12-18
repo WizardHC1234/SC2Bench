@@ -5,8 +5,11 @@ control and support behavior while mission boundaries remain platform-owned.
 """
 from __future__ import annotations
 
+from math import cos, sin, tau
 
 from sc2.ids.ability_id import AbilityId
+from sc2.ids.buff_id import BuffId
+from sc2.ids.effect_id import EffectId
 from sc2.ids.unit_typeid import UnitTypeId
 from sc2.position import Point2
 from sc2.unit import Unit
@@ -334,10 +337,13 @@ class MissionMicroRules(MicroRules):
 
     def solve_unit_action(self, micro, unit, command, solve):
         """Keep specialized micro first and mission boundaries last."""
-        claims = (dict(micro.focus_fired) if self.terran_formation == "roles"
-                  and self.formation_context is not None else None)
+        blinded = BuffId.BLINDINGCLOUD in getattr(unit, "buffs", ())
+        formation = self.terran_formation == "roles" and self.formation_context is not None
+        claims = dict(micro.focus_fired) if blinded or formation else None
         result = solve(unit, command)
-        adjusted = self.formation_action(micro, unit, command, result)
+        escape = self._cloud_exit(micro, unit, result) if blinded else None
+        adjusted = (Action(escape, False) if escape is not None
+                    else self.formation_action(micro, unit, command, result))
         if adjusted is not result and claims is not None:
             # A discarded focus-fire action must not reserve imaginary damage.
             micro.focus_fired.clear()
@@ -346,6 +352,48 @@ class MissionMicroRules(MicroRules):
             unit, adjusted,
             group_units=getattr(getattr(micro, "group", None), "units", ()),
         )
+
+    def _cloud_exit(self, micro, unit, action):
+        """Take a short, reachable step out of active clouds before resuming fire."""
+        if (micro.move_type in {MoveType.DefensiveRetreat, MoveType.PanicRetreat}
+                or isinstance(action, (NoAction, SafetyRetreatAction))
+                or action.ability is not None or action.is_final
+                or unit.is_flying or unit.is_structure or unit.is_burrowed
+                or unit.movement_speed <= 0 or max(unit.ground_range, unit.air_range) <= 1
+                or not self._formation_movement_orders_only(unit)):
+            return None
+
+        clouds = [(center, effect.radius + unit.radius)
+                  for effect in micro.ai.state.effects if effect.id == EffectId.BLINDINGCLOUDCP
+                  for center in effect.positions]
+        # The debuff can linger briefly after leaving the area.
+        if not any(unit.distance_to(center) <= radius for center, radius in clouds):
+            return None
+
+        origin = unit.position
+        enemies = visible_combat_enemies(micro.ai, unit)
+        current_clearance = min((unit.distance_to(e) for e in enemies), default=0)
+        candidates = []
+        for i in range(16):
+            angle = tau * i / 16
+            dx, dy = cos(angle), sin(angle)
+            for distance in (.75, 1.25, 1.75, 2.25, 2.75, 3.25, 3.75, 4.25):
+                point = origin.offset((dx * distance, dy * distance))
+                if self.boundary is not None and not self.boundary(point):
+                    continue
+                if any(point.distance_to(center) < radius + .25 for center, radius in clouds):
+                    continue
+                clearance = min((point.distance_to(e.position) for e in enemies), default=0)
+                cost = distance + .5 * point.distance_to(micro.group.center) - clearance
+                # Allow a small detour to avoid stepping closer to the enemy.
+                if clearance < current_clearance:
+                    cost += 1
+                candidates.append((cost, point))
+                break
+        for _, point in sorted(candidates, key=lambda item: item[0]):
+            if self._formation_point_is_reachable(micro, unit, point):
+                return point
+        return None
 
     @staticmethod
     def _formation_unit(unit):
@@ -526,8 +574,7 @@ class MissionMicroRules(MicroRules):
             last = tuple(floor(value + .5) for value in end)
             if not all(0 <= x < width and 0 <= y < height for x, y in (first, last)):
                 return False
-            # Role steps are at most three tiles. One cell of padding keeps
-            # this query local (at most 7x7), including at map boundaries.
+            # Keep local movement checks within one cell of the route's bounds.
             window = (
                 (max(0, floor(min(start[0], end[0])) - 1), max(0, floor(min(start[1], end[1])) - 1)),
                 (min(width, ceil(max(start[0], end[0])) + 1), min(height, ceil(max(start[1], end[1])) + 1)),
