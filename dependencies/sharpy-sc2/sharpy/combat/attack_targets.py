@@ -5,6 +5,8 @@ from sc2.ids.unit_typeid import UnitTypeId
 def invalid_target(ai, target):
     return (
         getattr(target, "tag", None) in getattr(getattr(ai, "state", None), "dead_units", ())
+        or (getattr(target, "type_id", None) == UnitTypeId.LOCUSTMP
+            and target.tag in getattr(ai, "_bench_spawning_locusts", ()))
         or getattr(target, "is_memory", False)
         or getattr(target, "is_snapshot", False)
         or not getattr(target, "is_visible", True)

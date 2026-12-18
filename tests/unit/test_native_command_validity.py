@@ -67,6 +67,7 @@ def test_immediate_native_rejections_are_preserved_and_deduplicated(monkeypatch)
     from sharpy.knowledges import KnowledgeBot
     from s2clientprotocol import sc2api_pb2 as api,raw_pb2 as raw
     bot=object.__new__(BenchBot)
+    bot.enemy_units=[]
     request=api.RequestAction(actions=[api.Action(action_raw=raw.ActionRaw(
         unit_command=raw.ActionRawUnitCommand(ability_id=16,unit_tags=[11,12])))])
     response=NS(action=NS(result=[2]))

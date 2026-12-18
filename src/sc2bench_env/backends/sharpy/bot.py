@@ -26,6 +26,11 @@ logger = logging.getLogger("sc2bench_env.backends.sharpy.bot")
 
 FRAMES_PER_SECOND = 22.4
 GROUND_TARGET_RETRY_SECONDS = 1.5
+# In SC2 4.10 a new Locust appears in ground form for 42-43 loops before flight.
+LOCUST_LAUNCH_SECONDS = 2.0
+LOCUST_SPAWN_RADIUS = 2.5
+# Remember previously seen tags through fog without keeping old unit objects.
+LOCUST_MEMORY_SECONDS = 30.0
 ATTACK_RECOVERY_SECONDS = 3.0
 ATTACK_IDS = {AbilityId.ATTACK.value, AbilityId.ATTACK_ATTACK.value}
 
@@ -381,11 +386,14 @@ class BenchBot(KnowledgeBot):
 
         previous = getattr(self, "_enemy_units_previous_map", {})
         blocked = getattr(self, "_bench_ground_attack_rejections", {})
-        if not previous and not blocked:
-            return
         now = self.time
         blocked = {tag: until for tag, until in blocked.items() if until > now}
         for enemy in self.enemy_units:
+            if enemy.type_id == UnitTypeId.VIKINGFIGHTER and enemy.is_visible:
+                # Keep the original deadline across a brief loss of vision. Do
+                # not restart it when a ground Viking reappears from fog.
+                blocked[enemy.tag] = now + GROUND_TARGET_RETRY_SECONDS
+                continue
             if enemy.type_id != UnitTypeId.VIKINGASSAULT or not enemy.is_visible:
                 continue
             prior = previous.get(enemy.tag)
@@ -393,9 +401,45 @@ class BenchBot(KnowledgeBot):
                 blocked[enemy.tag] = now + GROUND_TARGET_RETRY_SECONDS
         self._bench_ground_attack_rejections = blocked
 
+    def _guard_spawning_locusts(self, dead):
+        """Only infer launch for newly sighted full-health pairs or a nearby host."""
+        from sc2.ids.unit_typeid import UnitTypeId as U
+
+        now = self.time
+        recent = getattr(self, "_bench_recent_locusts", {})
+        pending = getattr(self, "_bench_spawning_locusts", {})
+        locusts = [u for u in self.enemy_units if u.type_id in (U.LOCUSTMP, U.LOCUSTMPFLYING)
+                   and u.is_visible and u.tag not in dead]
+        if not locusts and not recent:
+            return
+        recent = {tag: until for tag, until in recent.items() if tag not in dead and until > now}
+        pending = {tag: entry for tag, entry in pending.items() if tag in recent and entry[0] > now}
+        new = []
+        for unit in locusts:
+            if unit.type_id == U.LOCUSTMPFLYING or unit.health < unit.health_max:
+                pending.pop(unit.tag, None)
+            elif unit.tag in pending:
+                # A mobile ground Locust has already landed.
+                if unit.position.distance_to(pending[unit.tag][1]) > 0.1:
+                    del pending[unit.tag]
+            elif unit.tag not in recent:
+                new.append(unit)
+            recent[unit.tag] = now + LOCUST_MEMORY_SECONDS
+        if new:
+            hosts = [u for u in self.enemy_units if u.type_id in (U.SWARMHOSTMP, U.SWARMHOSTBURROWEDMP)
+                     and u.is_visible and u.tag not in dead]
+            nearby = new + hosts
+            for unit in new:
+                if any(other.tag != unit.tag and unit.position.distance_to(other.position) <= LOCUST_SPAWN_RADIUS
+                       for other in nearby):
+                    pending[unit.tag] = (now + LOCUST_LAUNCH_SECONDS, unit.position)
+        self._bench_recent_locusts = recent
+        self._bench_spawning_locusts = pending
+
     def _refresh_attack_targets(self, dead):
         """A rejection applies to the observed form for a short retry window."""
         self._guard_landing_vikings()
+        self._guard_spawning_locusts(dead)
         blocked = getattr(self, "_bench_unit_attack_rejections", None)
         if not blocked:
             return
@@ -919,6 +963,8 @@ class BenchBot(KnowledgeBot):
         """Drop the replaced branch's assignments. Sightings return to the save."""
         self._bench_ground_attack_rejections = {}
         self._bench_unit_attack_rejections = {}
+        self._bench_recent_locusts = {}
+        self._bench_spawning_locusts = {}
         self._reset_attack_feedback()
         self.bench_expansion_retries = {}
         self.bench_rejected_build_locations = {}

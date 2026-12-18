@@ -321,3 +321,89 @@ def test_point_attacks_other_errors_and_non_attack_actions_remain_visible(native
     assert step(234, 2, target=None)[0]["reason"] == "NotSupported"
     assert step(244, 2, ability=16)[0]["command"] == "MOVE_MOVE"
     assert step(254, 88)[0]["reason"] == "YouCantIssueCommandsToThatUnit"
+
+
+def sighting(tag, kind, x=3, *, health=50, visible=True):
+    return NS(tag=tag, type_id=kind, is_visible=visible, position=Point2((x, 0)),
+              is_flying=kind in (U.LOCUSTMPFLYING, U.VIKINGFIGHTER), health=health, health_max=50)
+
+
+def observe(bot, loop, *enemies, dead=()):
+    bot.state = NS(game_loop=loop, dead_units=set(dead))
+    bot._enemy_units_previous_map = {u.tag: u for u in getattr(bot, "enemy_units", [])}
+    bot.enemy_units = list(enemies)
+    bot._refresh_attack_targets(set(dead))
+
+
+def can_focus(bot, kind, target):
+    combat = GroupCombatManager()
+    combat.ai = bot
+    combat.unit_values = NS(can_shoot_air=lambda _: kind in (U.MARINE, U.STALKER, U.HYDRALISK))
+    actor = NS(type_id=kind, position=Point2((0, 0)))
+    action = Action(target, True)
+    return combat.legal_attack_action(actor, action, Point2((10, 10))) is action
+
+
+@pytest.mark.parametrize("ground,dual", [
+    (U.MARAUDER, U.MARINE), (U.ZEALOT, U.STALKER), (U.ROACH, U.HYDRALISK),
+])
+def test_viking_landing_across_one_missing_observation(ground, dual):
+    bot = object.__new__(BenchBot)
+    landing = sighting(22, U.VIKINGASSAULT)
+    observe(bot, 15780, sighting(22, U.VIKINGFIGHTER))
+    observe(bot, 15790)
+    for loop in (15800, 15810):
+        observe(bot, loop, landing)
+        assert not can_focus(bot, ground, landing)
+        assert can_focus(bot, dual, landing)
+    observe(bot, 15820, landing)
+    assert can_focus(bot, ground, landing)
+
+
+@pytest.mark.parametrize("ground,dual", [
+    (U.MARAUDER, U.MARINE), (U.ZEALOT, U.STALKER), (U.ROACH, U.HYDRALISK),
+])
+def test_locust_pair_launch_flight_and_landing(ground, dual):
+    bot = object.__new__(BenchBot)
+    pair = sighting(22, U.LOCUSTMP), sighting(23, U.LOCUSTMP, 5.12)
+    for loop in (22070, 22080, 22090):
+        observe(bot, loop, *pair)
+        for target in pair:
+            assert not can_focus(bot, ground, target)
+            assert not can_focus(bot, dual, target)
+    flying = sighting(22, U.LOCUSTMPFLYING)
+    observe(bot, 22100, flying, dead=[23])
+    assert not can_focus(bot, ground, flying)
+    assert can_focus(bot, dual, flying)
+    assert not bot._bench_spawning_locusts
+    assert 23 not in bot._bench_recent_locusts
+    observe(bot, 22110)
+    observe(bot, 22180, pair[0], sighting(30, U.SWARMHOSTMP))
+    assert can_focus(bot, dual, pair[0])
+    observe(bot, 22190, pair[0])
+    assert can_focus(bot, ground, pair[0])
+
+
+def test_lone_locust_and_hidden_host_do_not_imply_spawn():
+    bot = object.__new__(BenchBot)
+    locust = sighting(22, U.LOCUSTMP)
+    observe(bot, 100, locust, sighting(31, U.SWARMHOSTMP, visible=False),
+            sighting(23, U.LOCUSTMP, 10))
+    assert can_focus(bot, U.STALKER, locust)
+    observe(bot, 110, locust)
+    assert can_focus(bot, U.ROACH, locust)
+
+
+@pytest.mark.parametrize("loop,x,health", [(110, 4, 50), (110, 3, 45), (150, 3, 50)])
+def test_locust_near_host_released_on_motion_damage_or_timeout(loop, x, health):
+    bot = object.__new__(BenchBot)
+    host = sighting(31, U.SWARMHOSTMP, 4.5)
+    locust = sighting(22, U.LOCUSTMP)
+    observe(bot, 100, locust, host)
+    assert not can_focus(bot, U.MARINE, locust)
+    assert can_focus(bot, U.MARINE, host)
+    locust = sighting(22, U.LOCUSTMP, x, health=health)
+    observe(bot, loop, locust, host)
+    assert can_focus(bot, U.MARINE, locust)
+    observe(bot, loop + 10, locust, host)
+    assert can_focus(bot, U.ROACH, locust)
