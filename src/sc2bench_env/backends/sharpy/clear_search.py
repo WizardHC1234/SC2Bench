@@ -14,6 +14,8 @@ from sc2.position import Point2
 
 from sc2bench_env.backends.sharpy.zone_contents import is_currently_visible_enemy
 
+_REVISIT_AFTER = 60.0  # game seconds out of sight during a sweep
+
 
 @dataclass(frozen=True)
 class SearchTarget:
@@ -34,7 +36,6 @@ class SearchParty:
     approach: Optional[Point2] = None
     best_distance: float = float("inf")
     progress_at: float = 0.0
-    retry: dict[str, tuple[float, str]] = field(default_factory=dict)
 
 
 class ClearMapSearch:
@@ -55,6 +56,11 @@ class ClearMapSearch:
         self._initialized = False
         self._approach: Optional[Point2] = None
         self._parties: list[SearchParty] = []
+        self._centers: set[str] = set()
+        self._last_visible: dict[str, float] = {}
+        # A stalled ground approach should not cycle through every ground party.
+        # Air parties can still inspect the original point.
+        self._point_retry: dict[bool, dict[str, tuple[float, str]]] = {False: {}, True: {}}
 
     def _sync_parties(self, members):
         """Preserve survivors and fill gaps without changing mission ownership."""
@@ -97,11 +103,10 @@ class ClearMapSearch:
 
     async def _search(self, ai, members, now):
         by_tag = {int(unit.tag): unit for unit in members}
-        for party in self._parties:
-            party.retry = {key: row for key, row in party.retry.items() if row[0] > now}
-        # A point inaccessible to ground can still be searched by air.
-        self._skipped = (set.intersection(*(set(party.retry) for party in self._parties))
-                         if self._parties else set())
+        layers = {party.flying for party in self._parties}
+        for flying, retry in self._point_retry.items():
+            self._point_retry[flying] = {key: row for key, row in retry.items() if row[0] > now}
+        self._skipped = set.intersection(*(set(self._point_retry[k]) for k in layers))
         if self.route and self.visited and len(self.visited | self._skipped) == len(self.route):
             self.sweeps += 1
             self.visited.clear()
@@ -115,19 +120,30 @@ class ClearMapSearch:
         if self._patrolling:
             self.visited.update(point.key for point in self.route
                                 if any(unit.distance_to(point.position) <= 2 for unit in members))
+        # Keep sweep coverage separate from rechecking fogged expansions.
+        # At most one party prioritizes revisits over uninspected grid points.
+        due = {key for key in self._centers & self.visited
+               if not self._patrolling and now - self._last_visible.get(key, now) >= _REVISIT_AFTER}
         reserved = {id(party): party.current.position for party in self._parties
-                    if party.current is not None and party.current.key not in self.visited
-                    and party.current.key not in party.retry}
-        for party in self._parties:
+                    if party.current is not None
+                    and (party.current.key not in self.visited or party.current.key in due)
+                    and party.current.key not in self._point_retry[party.flying]}
+        for index, party in enumerate(self._parties):
+            retry = self._point_retry[party.flying]
             reserved.pop(id(party), None)
             units = [by_tag[tag] for tag in party.tags if tag in by_tag]
             origin = Point2((sum(unit.position.x for unit in units) / len(units),
                              sum(unit.position.y for unit in units) / len(units)))
-            points = [point for point in self.route if point.key not in self.visited
-                      and point.key not in party.retry
+            points = [point for point in self.route if (point.key not in self.visited or point.key in due)
+                      and point.key not in retry
                       and all(point.position.distance_to(other) >= 12 for other in reserved.values())]
+            revisit_first = index == 0 and len(self._parties) > 1
             points.sort(key=lambda point: (
                 not (party.current and party.current.key == point.key),
+                not (party.flying and point.key in self._point_retry[False]),
+                point.key in due and not revisit_first,
+                point.key not in self._centers,
+                self._last_visible.get(point.key, -1) if point.key in due else -1,
                 origin.distance_to(point.position), point.key,
             ))
             previous = party.current
@@ -140,20 +156,19 @@ class ClearMapSearch:
                     if distance < party.best_distance - 1:
                         party.best_distance, party.progress_at = distance, now
                     if now - party.progress_at >= 20:
-                        party.retry[target.key] = (now + 30, "movement_stalled")
+                        retry[target.key] = (now + 30, "movement_stalled")
                         continue
                 approach = (previous_approach if same and previous_approach is not None
                             else await self._reachable(ai, target, units, False, 7))
                 if approach is None:
-                    party.retry[target.key] = (now + 30, "unreachable")
+                    retry[target.key] = (now + 30, "unreachable")
                     continue
                 if not same:
                     party.best_distance, party.progress_at = distance, now
                 party.current, party.approach = target, approach
                 reserved[id(party)] = target.position
                 break
-        self._skipped = (set.intersection(*(set(party.retry) for party in self._parties))
-                         if self._parties else set())
+        self._skipped = set.intersection(*(set(self._point_retry[k]) for k in layers))
         active = next((party for party in self._parties if party.current is not None), None)
         self.current = active.current if active else None
         self._approach = active.approach if active else None
@@ -173,11 +188,13 @@ class ClearMapSearch:
         group can visit the original points, including space over cliffs.
         """
         points = []
+        centers = set()
         if registry:
             for zone_id in registry.zone_ids:
                 center = registry.center_for(zone_id)
                 if center is not None:
                     center = Point2(center)
+                    centers.add((center.x, center.y))
                     points.extend((center.offset(offset), zone_id) for offset in
                                   ((0, 0), (8, 0), (-8, 0), (0, 8), (0, -8)))
         area = getattr(getattr(ai, "game_info", None), "playable_area", None)
@@ -195,6 +212,8 @@ class ClearMapSearch:
                                          and area.y <= tile.y < area.y + area.height):
                 continue
             key = f"point:{point.x:.1f}:{point.y:.1f}"
+            if (point.x, point.y) in centers:
+                self._centers.add(key)
             if key not in seen:
                 self.route.append(SearchTarget(key, point, "search_point", zone_id))
                 seen.add(key)
@@ -279,6 +298,8 @@ class ClearMapSearch:
                          sum(unit.position.y for unit in members) / len(members)))
         # Seeing a search point counts as inspecting it, not clearing the map.
         visible_points = {point.key for point in self.route if ai.is_visible(point.position)}
+        for key in visible_points & self._centers:
+            self._last_visible[key] = now
         if self._patrolling and len(visible_points) < len(self.route):
             # Fog returning is a new reason to inspect those places first.
             self._patrolling = False
@@ -377,8 +398,8 @@ class ClearMapSearch:
             row["parties"] = [{"units": len(party.tags), "zone": party.current.zone_id}
                               for party in self._parties if party.current is not None]
         blocked = {(key, reason) for key, (_, reason) in self._retry.items()}
-        blocked.update((key, reason) for party in self._parties
-                       for key, (_, reason) in party.retry.items())
+        blocked.update((key, reason) for layer in {party.flying for party in self._parties}
+                       for key, (_, reason) in self._point_retry[layer].items())
         if blocked:
             row["blocked"] = dict(Counter(reason for _, reason in blocked))
         return row

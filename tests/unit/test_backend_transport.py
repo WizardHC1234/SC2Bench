@@ -3,6 +3,7 @@ import asyncio
 from types import SimpleNamespace as NS
 
 import pytest
+from sc2.data import ActionResult
 from sc2.ids.ability_id import AbilityId
 from sc2.ids.unit_typeid import UnitTypeId
 from sc2.position import Point2
@@ -59,6 +60,62 @@ def frame(act, time=0):
 
 def carrier(tag=1, position=(0, 0), **kwargs):
     return UnitStub(tag, UnitTypeId.MEDIVAC, position=position, flying=True, **kwargs)
+
+
+def recall_mission(*positions):
+    class Nexus(UnitStub):
+        def __call__(self, ability, target):
+            super().__call__(ability, target)
+            return True
+
+    units = [UnitStub(i, UnitTypeId.IMMORTAL, position=(x, 0)) for i, x in enumerate(positions, 1)]
+    act = controller(own=units)
+    act.ai.structures = Units([Nexus(90, UnitTypeId.NEXUS, energy=100)], act.ai)
+    act.update_order("attack", "zone_0", False, 1, "recall", "pending")
+    assert not frame(act, 100)
+    assert act.recall_status == "cast"
+    return act
+
+
+def test_full_recall_suspends_original_attack_until_arrival():
+    act = recall_mission(50, 51)
+    assert not act.driven
+    assert not frame(act, 103)
+    assert not act.driven
+    for unit in act.ai.units:
+        unit.position = Point2((2, 0))
+    assert frame(act, 104.5)
+    assert act.end_reason == "recalled"
+
+
+def test_partial_recall_keeps_moving_outside_units_and_waits_for_locked_members():
+    act = recall_mission(44, 50, 56)
+    assert act.driven == [1, 3]
+    act.driven.clear()
+    act.ai.state = NS(action_errors=[NS(unit_tag=1, ability_id=16,
+                                     result=ActionResult.YouCantIssueCommandsToThatUnit.value)])
+    assert not frame(act, 100.5)
+    assert act.driven == [3]
+    act.ai.state.action_errors = []
+    act.driven.clear()
+    assert not frame(act, 104)
+    assert act.driven == [3]
+    act.driven.clear()
+    assert not frame(act, 106)
+    assert sorted(act.driven) == [1, 2, 3]
+
+
+def test_partial_recall_does_not_release_group_when_only_walkers_are_home():
+    act = recall_mission(44, 50, 56)
+    for unit in act.ai.units:
+        if unit.tag != 2:
+            unit.position = Point2((2, 0))
+    assert not frame(act, 103)
+    assert not act.end_reason
+    assert 2 in act._tags
+    act.ai.units.find_by_tag(2).position = Point2((3, 0))
+    assert frame(act, 104.5)
+    assert act.end_reason == "withdrawn"
 
 
 @pytest.mark.parametrize('style', ['attack', 'defend'])
@@ -260,6 +317,46 @@ def test_loaded_retarget_then_contact_unload_keeps_same_members_and_counts():
     frame(act, 4)
     assert set(act.driven) == {1, 2}
     assert set(act._tags) == {1, 2}
+
+
+@pytest.mark.parametrize("kind,ability", [
+    (UnitTypeId.MEDIVAC, AbilityId.UNLOADALLAT_MEDIVAC),
+    (UnitTypeId.WARPPRISM, AbilityId.UNLOADALLAT_WARPPRISM),
+    (UnitTypeId.OVERLORDTRANSPORT, AbilityId.UNLOADALLAT_OVERLORD),
+])
+@pytest.mark.parametrize("withdraw", [True, False])
+def test_rejected_unload_moves_to_different_ground_before_retry(kind, ability, withdraw):
+    passenger = UnitStub(2)
+    ship = UnitStub(1, kind, position=(0, 0), flying=True, passengers=[passenger], cargo_used=1)
+    act = controller(own=[ship])
+    act.ai.in_pathing_grid = lambda point: True
+    act.ai.state = NS(action_errors=[])
+    act._unload_here = True
+    act.phase = "withdrawing" if withdraw else "unload"
+    def step(t):
+        act.ai.time = t
+        if withdraw:
+            assert not act._run_withdraw(act.ai.units)
+        else:
+            act._run_unload(act.ai.units, Point2((100, 0)))
+    step(0)
+    original = ship.position
+    assert ship.commands[-1] == (ability, original)
+    err = NS(unit_tag=7, ability_id=ability.value, result=ActionResult.CantUnloadUnitsThere.value)
+    act.ai.state.action_errors = [err]
+    step(1)
+    assert ship.commands[-1] == (ability, original)
+    err.unit_tag = ship.tag
+    step(2)
+    command, alternative = ship.commands[-1]
+    assert command == "move" and alternative.distance_to(original) >= 2.5
+    act.ai.state.action_errors = []
+    ship.position = alternative
+    step(3)
+    assert ship.commands[-1] == (ability, alternative)
+    assert not act.end_reason and not act.drop_unloaded
+    act.ai.time = 16
+    assert not act._rejected_unload_sites(ship)
 
 
 def test_loaded_return_releases_only_after_unload_and_can_bind_again():

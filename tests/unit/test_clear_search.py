@@ -165,6 +165,59 @@ def test_search_reuses_reachable_goals_instead_of_querying_paths_every_frame():
     assert len(queried) == 2
 
 
+def test_stalled_ground_point_passes_to_air_instead_of_another_ground_party():
+    ground = [UnitStub(i, position=(89, 25)) for i in range(1, 37)]
+    air = [UnitStub(i, UnitTypeId.MEDIVAC, flying=True) for i in range(37, 46)]
+    act, registry = searching(ground + air)
+    last = Point2((91, 19))
+    act.clear_search.route = [SearchTarget("edge", last, "search_point")]
+    act.ai.in_pathing_grid = lambda p: p.y >= 25
+    update(act, registry)
+    assert commands(act)[0][1] == Point2((91, 25))
+    act.ai.time += 21
+    update(act, registry)
+    assert [(len(tags), p) for tags, p in commands(act) if p] == [(9, last)]
+    assert not act.clear_search._skipped
+    assert act.clear_search.observation()["blocked"] == {"movement_stalled": 1}
+
+
+def test_ground_parties_can_restart_sweep_when_last_point_stalls():
+    act, registry = searching([UnitStub(i, position=(20, 0)) for i in range(1, 19)])
+    search = act.clear_search
+    search.route = search.route[:2]
+    search.visited.add("north")
+    update(act, registry)
+    act.ai.time += 21
+    update(act, registry)
+    assert search._skipped == {"east"} and "east" not in search.visited
+    act.ai.time += 1
+    assert update(act, registry) == Point2((0, 40))
+    assert search.sweeps == 1
+
+
+def test_fogged_expansion_can_be_rechecked_before_last_grid_point():
+    act, registry = fixture([UnitStub(1), UnitStub(2)])
+    search = act.clear_search
+    search._make_route(act.ai, registry)
+    base = Point2((80, 0))
+    edge = Point2((10, 50))
+    search.route.append(SearchTarget("edge", edge, "search_point"))
+    act.ai.is_visible = lambda p: p != edge
+    update(act, registry)
+    assert {p for _, p in commands(act)} == {edge, None}
+    act.ai.is_visible = lambda p: p not in (edge, base)
+    act.ai.time += 61
+    act.ai.units[0].position = Point2((9, 45))
+    update(act, registry)
+    assert {p for _, p in commands(act)} == {edge, base}
+    assert "edge" not in search.visited and search.sweeps == 0
+    # Seeing a structure interrupts the patrol, even while a revisit is due.
+    enemy = building(101, (33, 15))
+    act.ai.enemy_structures = Units([enemy], act.ai)
+    assert update(act, registry) == enemy.position
+    assert search.phase == "engaging"
+
+
 def test_one_party_stalling_does_not_reset_the_other_partys_progress():
     act, registry = searching([UnitStub(1), UnitStub(2)])
     update(act, registry)

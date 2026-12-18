@@ -5,6 +5,7 @@ from __future__ import annotations
 from math import floor, isfinite
 from typing import Dict, List, Mapping, Optional, Sequence
 
+from sc2.data import ActionResult
 from sc2.ids.ability_id import AbilityId
 from sc2.ids.buff_id import BuffId
 from sc2.ids.effect_id import EffectId
@@ -745,6 +746,8 @@ _GROUND_CARGO = frozenset({"marine", "marauder"})
 _LOAD_RADIUS = 5.0
 _UNLOAD_RADIUS = 4.0
 _WITHDRAW_PICKUP_RADIUS = 12.0
+# Arrival normally ends the lock. Allow for the cast delay and the next game step.
+_RECALL_ARRIVAL_TIMEOUT = 5.0
 _CARRIER_LOAD = {
     UnitTypeId.MEDIVAC: AbilityId.LOAD_MEDIVAC,
     UnitTypeId.WARPPRISM: AbilityId.LOAD_WARPPRISM,
@@ -870,6 +873,8 @@ class ActCombatMission(ActBase):
         self._march_history = {}
         self._load_started_at: Optional[float] = None
         self._unload_started_at: Optional[float] = None
+        self._last_unload: Dict[int, Point2] = {}
+        self._unload_retries: Dict[int, List[tuple[Point2, float]]] = {}
         self.cloaked_counts: Dict[str, int] = {}
         self.form_counts: Dict[str, int] = {}
         self.skill_evidence: Dict[str, int] = {}
@@ -1215,8 +1220,7 @@ class ActCombatMission(ActBase):
             "recalled": sorted(self._recalled_tags),
             "not_recalled": [int(unit.tag) for unit in outside],
         }
-        if outside or not inside:
-            self.phase = "withdrawing"
+        self.phase = "withdrawing"
 
     def _sync_overlord_creep(self, units, target, hold_group: bool) -> None:
         from sc2bench_env.backends.sharpy.zerg_creep import is_creep_overlord, maintain_station_creep
@@ -1245,6 +1249,7 @@ class ActCombatMission(ActBase):
 
         home = self._home_point()
         self._sync_overlord_creep(free_units, home, False)
+        pending_arrival = any(int(unit.tag) in self._recalled_tags for unit in free_units)
         free_units = [unit for unit in free_units if unit.tag not in self._creep_locked and int(unit.tag) not in self._recalled_tags]
         if not free_units:
             return False
@@ -1259,20 +1264,25 @@ class ActCombatMission(ActBase):
             if loaded:
                 self.transport_activity = "unload"
                 for carrier in loaded:
-                    point = self._unload_point(carrier.position)
+                    avoid = self._rejected_unload_sites(carrier)
+                    point = self._unload_point(carrier.position, avoid)
+                    if point is not None and point.distance_to(home) > PROVISIONAL_WITHDRAW_ARRIVAL:
+                        point = None
                     if point is None:
                         # Arrival allows a wider radius than the local unload
                         # search. A carrier can be "home" while still above a
                         # cliff; move toward legal home ground instead of
                         # waiting forever without issuing any command.
-                        point = self._unload_point(home)
+                        point = self._unload_point(home, avoid)
                     if point is None:
                         carrier.move(home)
                         continue
                     if carrier.distance_to(point) > 1:
                         carrier.move(point)
                     else:
-                        carrier(_CARRIER_UNLOAD[carrier.type_id], point)
+                        self._issue_unload(carrier, point)
+                return False
+            if pending_arrival:
                 return False
             emergency = getattr(self.ai, "bench_emergency_defense_tags", set())
             if any(unit.tag in emergency and unit.tag in self._tags for unit in self.ai.units):
@@ -1806,18 +1816,42 @@ class ActCombatMission(ActBase):
             else:
                 carrier.move(drop_point)
 
-    def _unload_point(self, desired: Point2):
+    def _issue_unload(self, carrier, point):
+        self._last_unload[carrier.tag] = point
+        carrier(_CARRIER_UNLOAD[carrier.type_id], point)
+
+    def _rejected_unload_sites(self, carrier):
+        """Pathable ground can still be too crowded for a passenger to land."""
+        now = float(self.ai.time)
+        tag = carrier.tag
+        recent = [(p, until) for p, until in self._unload_retries.get(tag, ()) if until > now]
+        last = self._last_unload.pop(tag, None)
+        if last is not None:
+            errors = getattr(getattr(self.ai, "state", None), "action_errors", ())
+            if any(e.unit_tag == tag and e.ability_id == _CARRIER_UNLOAD[carrier.type_id].value
+                   and e.result == ActionResult.CantUnloadUnitsThere.value for e in errors):
+                recent.append((last, now + 12))
+        self._unload_retries[tag] = recent
+        return [p for p, _ in recent]
+
+    def _unload_point(self, desired: Point2, avoid=()):
         """Nearby ground for passengers, including an interrupted drop over a cliff."""
         pathable = getattr(self.ai, 'in_pathing_grid', None)
-        if not callable(pathable):
+        if not callable(pathable) and not avoid:
             return desired
+        area = getattr(getattr(self.ai, "game_info", None), "playable_area", None)
         obstacles = [u for u in getattr(self.ai, 'all_units', ())
                      if not getattr(u, 'is_flying', False) and getattr(u, 'is_structure', False)]
         offsets = sorted(((x, y) for x in range(-8, 9) for y in range(-8, 9)
                           if x*x+y*y <= 64), key=lambda p: (p[0]*p[0]+p[1]*p[1], p))
         for offset in offsets:
             point = desired.offset(offset)
-            if not all(pathable(point.offset(delta))
+            if any(point.distance_to(previous) < 2.5 for previous in avoid):
+                continue
+            if area is not None and not (area.x + 1 <= point.x < area.x + area.width - 1
+                                         and area.y + 1 <= point.y < area.y + area.height - 1):
+                continue
+            if callable(pathable) and not all(pathable(point.offset(delta))
                        for delta in ((0,0),(.5,0),(-.5,0),(0,.5),(0,-.5))):
                 continue
             if any(u.distance_to(point) < float(getattr(u, 'radius', 1)) + .75 for u in obstacles):
@@ -1842,14 +1876,15 @@ class ActCombatMission(ActBase):
                 continue
             if int(getattr(carrier, "cargo_used", 0) or 0) > 0:
                 still_loaded = True
-                point = self._unload_point(carrier.position if self._unload_here else drop_point)
+                avoid = self._rejected_unload_sites(carrier)
+                point = self._unload_point(carrier.position if self._unload_here else drop_point, avoid)
                 if point is None:
                     continue
                 ability = _CARRIER_UNLOAD.get(carrier.type_id)
-                if carrier.distance_to(point) > _UNLOAD_RADIUS or ability is None:
+                if carrier.distance_to(point) > (1 if avoid else _UNLOAD_RADIUS) or ability is None:
                     carrier.move(point)
                 else:
-                    carrier(ability, point)
+                    self._issue_unload(carrier, point)
         if not still_loaded:
             self.drop_unloaded = self.peak_loaded_units > 0
             self.phase = "fight"
@@ -1885,17 +1920,22 @@ class ActCombatMission(ActBase):
             # Normal task ownership; emergency defense separately borrows members.
             self.roles.set_tasks(UnitTask.Reserved, free)
 
-        if self._recalled_tags and self._recall_home is not None:
+        if self._recall_cast_at is not None and self._recall_home is not None:
+            # The game can lock a unit at the edge of the cast even when its
+            # center was outside the estimated radius. Respect that rejection.
+            errors = getattr(getattr(self.ai, "state", None), "action_errors", ())
+            locked = {e.unit_tag for e in errors if e.ability_id == AbilityId.MOVE_MOVE.value
+                      and e.result == ActionResult.YouCantIssueCommandsToThatUnit.value}
+            self._recalled_tags.update(locked.intersection(self._tags))
             arrived = [
                 unit for unit in free
                 if int(unit.tag) in self._recalled_tags and unit.distance_to(self._recall_home) <= 8
             ]
             if arrived and self._release_members(arrived):
                 return True
-            if (self._recall_cast_at is not None and float(self.ai.time) - float(self._recall_cast_at) > 2
-                    and any(int(unit.tag) in self._recalled_tags for unit in free)):
+            if float(self.ai.time) - self._recall_cast_at >= _RECALL_ARRIVAL_TIMEOUT:
                 self._recalled_tags.clear()
-                self.phase = "withdrawing"
+                self._recall_cast_at = None
             free, cargo_tags = self._collect_mission_units()
             free = self._mission_control_units(free)
             if not free.exists:
