@@ -713,46 +713,61 @@ def production_wait(row, economy=None, *, queue_edited=False):
     return wait
 
 
+def _request_parts(index, row, *, detail=False, added=None):
+    """Use remaining work for xN. Never derive counts from the original request."""
+    target = value(row.get("target"))
+    if row.get("to"):
+        target += " -> " + value(row["to"])
+    remaining = row.get("remaining")
+    quantity = f" x{remaining}" if type(remaining) is int else ""
+    parts = [f"{index}. {value(row.get('action'))} {target}{quantity}"]
+    if detail and type(remaining) is not int:
+        parts.append(f"Remaining: {value(remaining)}")
+    if row.get("submission") == "staged":
+        parts.append(f"Staged (+{added})" if added else "Staged")
+    elif row.get("action") == "train":
+        for key, label in (("in_production", "In production"), ("waiting_to_produce", "Unstarted")):
+            count = row.get(key)
+            if detail or count != 0:
+                parts.append(f"{label}: {value(count)}")
+    if (row.get("request_count") or 1) > 1:
+        parts.append(f"Requests: {row['request_count']}")
+    return parts
+
+
+def production_queue_line(index, row, *, economy=None, detail=False, added=None, queue_edited=False):
+    """Format one row in its caller-supplied queue position, without regrouping."""
+    parts = _request_parts(index, row, detail=detail, added=added)
+    state = row.get("state")
+    training = row.get("action") == "train"
+    unstarted = row.get("waiting_to_produce") if training else None
+    staged = row.get("submission") == "staged"
+    if not staged and not training and state == "waiting_to_start":
+        unstarted = row.get("remaining")
+        parts.append(f"Unstarted: {value(unstarted)}")
+    elif not staged and state not in {None, "", "unknown", "failed"}:
+        # The counts already express ordinary training states.
+        if not training or state not in {"waiting_to_start", "in_production"} or unstarted is None:
+            parts.append(execution_state_text(state))
+    cancellable = row.get("cancellable_count")
+    show_count = cancellable and (cancellable != unstarted or "submission" in row)
+    if "cancellable_count" in row and (detail or cancellable is None or show_count):
+        parts.append(f"Cancellable: {value(cancellable)}")
+    elif cancellable == 0 and unstarted:
+        parts.append("Not cancellable")
+    reason = row.get("waiting_for")
+    if state == "failed":
+        parts.append(f"Failed: {blocker_text(reason)}")
+    elif reason not in {None, "", "unknown"} and unstarted != 0:
+        parts.append(production_wait(row, economy, queue_edited=queue_edited))
+    return " | ".join(parts)
+
+
 def brief_priority_lines(data, *, economy=None):
-    """Show each queue entry in priority order, keeping the paid/unstarted split."""
     if not data:
         return ["Production queue: none"]
     lines = ["Production queue (highest priority first):"]
-    for index, row in enumerate(data, 1):
-        target = value(row.get("target"))
-        if row.get("to"):
-            target += " -> " + value(row["to"])
-        remaining = row.get("remaining")
-        qty = f" x{remaining}" if type(remaining) is int else ""
-        parts = [f"{index}. {value(row.get('action'))} {target}{qty}"]
-        state = row.get("state")
-        unstarted = None
-        if row.get("action") == "train":
-            paid = row.get("in_production")
-            unstarted = row.get("waiting_to_produce")
-            if paid:
-                parts.append(f"In production: {paid}")
-            if paid is None or unstarted is None:
-                parts.append("Production split unknown")
-        elif state == "waiting_to_start":
-            unstarted = remaining
-        elif state not in {None, "", "unknown", "failed"}:
-            parts.append(execution_state_text(state))
-        if unstarted:
-            parts.append(f"Unstarted: {unstarted}")
-        cancellable = row.get("cancellable_count")
-        if cancellable is None and "cancellable_count" in row:
-            parts.append("Cancellable: unknown")
-        elif cancellable and cancellable != unstarted:
-            parts.append(f"Cancellable: {cancellable}")
-        elif cancellable == 0 and unstarted:
-            parts.append("Not cancellable")
-        waiting_for = row.get("waiting_for")
-        if state == "failed":
-            parts.append(f"Failed: {blocker_text(waiting_for)}")
-        elif waiting_for not in {None, "", "unknown"} and unstarted != 0:
-            parts.append(production_wait(row, economy))
-        lines.append(" | ".join(parts))
+    lines.extend(production_queue_line(index, row, economy=economy) for index, row in enumerate(data, 1))
     return lines
 
 
@@ -988,25 +1003,10 @@ def priority_lines(data, economy=None):
         + (f"; total remaining items: {remaining_total}" if remaining_values else ""),
     ]
     for index, row in enumerate(data, 1):
-        target = value(row.get("target"))
-        if row.get("to"):
-            target += " -> " + value(row.get("to"))
-        summary = []
-        if int(row.get("request_count", 1)) > 1:
-            summary.append(f"requests {row['request_count']}")
-        summary.append(f"remaining {value(row.get('remaining'))}")
-        if row.get("action") == "train":
-            summary.extend((
-                f"paid {value(row.get('in_production'))}",
-                f"unstarted {value(row.get('waiting_to_produce'))}",
-            ))
-        cancellable = row.get("cancellable_count")
-        if type(cancellable) is int and cancellable > 0:
-            summary.append(f"cancellable {cancellable}")
-        lines.append(
-            f"{index}. {value(row.get('action'))} {target}; "
-            + "; ".join(summary)
-        )
+        parts = _request_parts(index, row, detail=True)
+        if row.get("cancellable_count"):
+            parts.append(f"Cancellable: {row['cancellable_count']}")
+        lines.append(" | ".join(parts))
         state = row.get("state")
         waiting_for = row.get("waiting_for")
         blocker = blocker_text(waiting_for)
@@ -1149,7 +1149,7 @@ def facility_training(facility, training, *, race="terran"):
         if spec is None:
             unmapped.append(str(target))
         elif _shown_on_facility(spec, facility, race):
-            parts.append(f"{target} — paid {value(paid)}, waiting {value(waiting)}")
+            parts.append(f"{target} — In production: {value(paid)}, Unstarted: {value(waiting)}")
     if unmapped:
         parts.append("unmapped training targets: " + ", ".join(unmapped) + " (producer unknown)")
     return "; ".join(parts) or "none"
@@ -1310,9 +1310,9 @@ def section(key, data, *, production_priority=None, buildings=None, training=Non
                 columns += [("Worker en route", "worker_en_route"),
                             ("Waiting to start", "waiting_to_start")]
         else:
-            columns += [("Paid training queue", "in_production")]
+            columns += [("In production", "in_production")]
             if not compact:
-                columns += [("Additional units waiting", "waiting_to_produce")]
+                columns += [("Unstarted", "waiting_to_produce")]
         if not compact:
             columns.append(("Waiting reason (quantity)", "waiting_for", value))
         hidden = {"order_progress"}

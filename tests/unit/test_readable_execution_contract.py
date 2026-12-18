@@ -110,8 +110,8 @@ def test_partial_production_remains_full_per_order_and_unknown_is_not_zero():
     ]
     original = copy.deepcopy(rows)
     text = "\n".join(priority_lines(rows))
-    assert "1. train marine; remaining 6; paid 3; unstarted 3" in text
-    assert "2. train marine; remaining 8; paid unknown; unstarted unknown" in text
+    assert "1. train marine x6 | In production: 3 | Unstarted: 3" in text
+    assert "2. train marine x8 | In production: unknown | Unstarted: unknown" in text
     assert text.count("Status: production active") == 2
     assert "resource budget unavailable" in text and "earlier spending priority" not in text
     assert "Status: construction not started (worker travelling); waiting: unknown" in text
@@ -124,7 +124,7 @@ def test_active_phases_are_readable_without_inventing_finished_work(state):
                                      "state": state, "waiting_for": "prerequisite:barracks_techlab"}]))
     assert "requires ready barracks_techlab" in text
     assert "command completed" not in text
-    assert "1. research stimpack; remaining 1" in text
+    assert "1. research stimpack x1" in text
 
 
 def test_unrecognized_results_and_phases_preserve_forward_compatible_facts():

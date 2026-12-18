@@ -19,6 +19,46 @@ def invoke(current, name, **arguments):
     return result, LLMAdapter(race=current.race).render_tool_result(call, result)
 
 
+@pytest.mark.parametrize("race,worker,unit,batch", [
+    ("terran", "scv", "siege_tank", 1),
+    ("protoss", "probe", "stalker", 1),
+    ("zerg", "drone", "zergling", 2),
+])
+def test_queue_terms_and_positions_across_views(race, worker, unit, batch):
+    from copy import deepcopy
+    from sc2bench_env.interface.observation_text import brief_priority_lines
+
+    first = dict(action="train", target=worker, remaining=1, in_production=1,
+                 waiting_to_produce=0, state="in_production")
+    partial = dict(action="train", target=unit, remaining=2 * batch, in_production=batch,
+                   waiting_to_produce=batch, state="in_production", cancellable_count=batch,
+                   order_progress=f"0/{2 * batch}", waiting_for="producer_busy")
+    if batch > 1:
+        partial.update(production_batch_size=batch, requested_count=4, actual_produced=0)
+    # Same target twice with an intervening request. Filtering must not renumber or merge.
+    rows = [first, partial, dict(first), dict(partial)]
+    original = deepcopy(rows)
+    preview = [dict(row, submission="committed") for row in rows]
+    current = ToolTurn(
+        race=race, specs=tool_specs(race), game_time_seconds=420, decision_index=4,
+        observation={"production_priority": rows},
+        preview_actions=lambda _: {"before_priority": rows, "after_priority": preview},
+    )
+    brief = "\n".join(brief_priority_lines(rows))
+    _, receipt = invoke(current, "train", target=worker, count=1)
+    result, query = invoke(current, "query_production_state", targets=[unit])
+    assert result.data["queue_positions"] == [2, 4]
+    assert result.data["persistent_work"] == [original[1], original[3]]
+    for text in (brief, receipt, query):
+        target = f"train {unit} x{2 * batch} | In production: {batch} | Unstarted: {batch}"
+        assert text.index("2. " + target) < text.index("4. " + target)
+        assert "paid" not in text.lower()
+    assert f"Cancellable: {batch}" in query and f"Progress: 0/{2 * batch}" in query
+    if batch > 1:
+        assert "Batch size: 2 | Requested: 4 | Actual produced: 0" in query
+    assert rows == original
+
+
 @pytest.mark.parametrize("race,ability,casters,targets", [
     ("terran", "call_mule", "mule_ready", "mule_target_count"),
     ("protoss", "chrono_boost", "chrono_ready", "chrono_targets"),

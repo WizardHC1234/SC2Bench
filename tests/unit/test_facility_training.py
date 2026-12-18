@@ -14,10 +14,10 @@ def test_training_groups_by_catalog_producer_not_living_units_or_order_progress(
                 "viking": {"in_production": 0, "waiting_to_produce": 1},
                 "scv": {"in_production": 1, "waiting_to_produce": 4}}
     original = copy.deepcopy(training)
-    assert facility_training("barracks", training) == "marine — paid 2, waiting 8"
-    assert facility_training("factory", training) == "siege_tank — paid 1, waiting 2"
-    assert facility_training("starport", training) == "medivac — paid 1, waiting 2; viking — paid 0, waiting 1"
-    assert facility_training("command_center", training) == "scv — paid 1, waiting 4"
+    assert facility_training("barracks", training) == "marine — In production: 2, Unstarted: 8"
+    assert facility_training("factory", training) == "siege_tank — In production: 1, Unstarted: 2"
+    assert facility_training("starport", training) == "medivac — In production: 1, Unstarted: 2; viking — In production: 0, Unstarted: 1"
+    assert facility_training("command_center", training) == "scv — In production: 1, Unstarted: 4"
     assert training == original
 
 
@@ -45,7 +45,7 @@ def test_real_idle_facilities_have_no_matching_orders_even_with_marine_backlog()
     assert "factory | 4" in capacity
     assert "starport | 2" in capacity
     assert "Unit technology" not in capacity
-    assert "marine — paid" not in capacity
+    assert "marine — In production:" not in capacity
     assert "Accepted training:" not in capacity
     assert observation == original
 
@@ -54,9 +54,9 @@ def test_real_idle_facilities_have_no_matching_orders_even_with_marine_backlog()
     (None, "unknown"),
     ({}, "none"),
     ({"marine": {"in_production": 0, "waiting_to_produce": 0}}, "none"),
-    ({"marine": {"in_production": None, "waiting_to_produce": 2}}, "marine — paid unknown, waiting 2"),
-    ({"marine": {"in_production": 1}}, "marine — paid 1, waiting unknown"),
-    ({"marine": {"in_production": True, "waiting_to_produce": -1}}, "marine — paid unknown, waiting unknown"),
+    ({"marine": {"in_production": None, "waiting_to_produce": 2}}, "marine — In production: unknown, Unstarted: 2"),
+    ({"marine": {"in_production": 1}}, "marine — In production: 1, Unstarted: unknown"),
+    ({"marine": {"in_production": True, "waiting_to_produce": -1}}, "marine — In production: unknown, Unstarted: unknown"),
 ])
 def test_missing_unknown_and_zero_are_distinct(training, expected):
     assert facility_training("barracks", training) == expected
@@ -68,9 +68,9 @@ def test_zerg_larva_shows_larva_trains_and_hatchery_shows_queens():
         "queen": {"in_production": 1, "waiting_to_produce": 0},
         "baneling": {"in_production": 1, "waiting_to_produce": 0},
     }
-    assert facility_training("larva", training, race="zerg") == "zergling — paid 2, waiting 4"
-    assert facility_training("hatchery", training, race="zerg") == "queen — paid 1, waiting 0"
-    assert facility_training("zergling", training, race="zerg") == "baneling — paid 1, waiting 0"
+    assert facility_training("larva", training, race="zerg") == "zergling — In production: 2, Unstarted: 4"
+    assert facility_training("hatchery", training, race="zerg") == "queen — In production: 1, Unstarted: 0"
+    assert facility_training("zergling", training, race="zerg") == "baneling — In production: 1, Unstarted: 0"
     assert "unknown" not in facility_training("larva", {}, race="zerg")
 
 

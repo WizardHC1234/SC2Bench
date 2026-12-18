@@ -5,8 +5,8 @@ from __future__ import annotations
 from typing import Any, Mapping, Sequence
 
 from sc2bench_env.interface.observation_text import (
-    army_order_text, clear_search_lines, combat_phase_text, blocker_text, recent_contact_text,
-    group_position_lines, production_wait, time_clock,
+    army_order_text, clear_search_lines, combat_phase_text, recent_contact_text,
+    group_position_lines, production_queue_line, time_clock,
 )
 
 def _display_value(value: Any) -> str:
@@ -393,38 +393,22 @@ def _render_production_state(result: Mapping[str, Any]) -> str:
     if not work:
         lines.append("- none")
     positions = result.get("queue_positions")
+    extra_fields = {
+        "order_progress": "Progress", "mechanism": "Mechanism", "production_batch_size": "Batch size",
+        "requested_count": "Requested", "actual_produced": "Actual produced",
+    }
+    known = {"action", "target", "to", "remaining", "state", "in_production", "waiting_to_produce",
+             "cancellable_count", "waiting_for", "shortfall", "request_count", "submission", *extra_fields}
     for index, row in enumerate(work, 1):
-        if isinstance(row, Mapping):
-            target = _display_value(row.get("target"))
-            if row.get("to"):
-                target += f" -> {_display_value(row.get('to'))}"
-            fields = []
-            labels = {
-                "state": "state", "remaining": "remaining",
-                "cancellable_count": "cancellable", "in_production": "paid",
-                "waiting_to_produce": "unstarted", "waiting_for": "blocked",
-                "mechanism": "mechanism", "order_progress": "progress",
-                "production_batch_size": "batch", "requested_count": "requested",
-                "actual_produced": "actual",
-            }
-            for key, label in labels.items():
-                if key in row and row.get(key) is not None:
-                    if key == "waiting_for" and row.get("shortfall"):
-                        fields.append(production_wait(row, result.get("stockpile")))
-                        continue
-                    if key == "waiting_for" and row[key] not in ("producer_busy", "production_slot"):
-                        shown = blocker_text(row[key])
-                    else:
-                        shown = _display_value(row[key])
-                    fields.append(f"{label}={shown}")
-            known = {"action", "target", "to", "shortfall", *labels}
-            fields.extend(
-                f"{key}={_display_value(value)}" for key, value in row.items()
-                if key not in known and value is not None
-            )
-            suffix = f"; {'; '.join(fields)}" if fields else ""
-            position = positions[index - 1] if positions else index
-            lines.append(f"{position}. {_display_value(row.get('action'))} {target}{suffix}")
+        if not isinstance(row, Mapping):
+            continue
+        position = positions[index - 1] if positions else index
+        fields = [production_queue_line(position, row, economy=result.get("stockpile"), detail=True)]
+        fields.extend(f"{label}: {_display_value(row[key])}" for key, label in extra_fields.items()
+                      if row.get(key) is not None)
+        fields.extend(f"{key}={_display_value(item)}" for key, item in row.items()
+                      if key not in known and item is not None)
+        lines.append(" | ".join(fields))
     compatible = result.get("target_capacity") or []
     if compatible:
         lines.append("Compatible training capacity (before resource, supply and tech checks):")

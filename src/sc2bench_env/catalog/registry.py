@@ -358,7 +358,7 @@ def render_observation_guide() -> str:
         "- Available Targets lists options based on current technology, production facilities and source units. Resources, supply, free production slots or placement may still delay execution.",
         "- Army Total counts living units. Use group availability for orders and zone inventories for locations. Enemy contact does not establish firing, damage or successful defense.",
         "- unknown means that information is unavailable, while none means that the observed value is empty.",
-        "- Supply used includes supply reserved for units in production. In a train request, paid is the portion already in Training. Unstarted units reserve neither resources nor supply.",
+        "- Supply used includes units in production. Unstarted units reserve neither resources nor supply.",
         "- Harvesters (current/ideal) shows the current and ideal worker counts for each resource across all bases. Only completed bases and gas structures contribute to the ideal counts.",
         "- Zone vision refers to the center. Zone inventories can include structures under construction. Order targets are destinations, not current unit locations.",
         "- Names and IDs keep their exact platform spelling. Copy zone_id and group_id from Observation.",

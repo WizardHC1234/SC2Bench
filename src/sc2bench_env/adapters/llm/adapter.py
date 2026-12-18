@@ -7,7 +7,7 @@ from typing import Any, Mapping, Optional, Sequence
 from sc2bench_env.adapters.llm.tool_results import render_tool_result
 from sc2bench_env.catalog.aliases import formatting_only
 from sc2bench_env.interface.agent import AgentInput
-from sc2bench_env.interface.observation_text import render_feedback_text, army_order_text, production_wait
+from sc2bench_env.interface.observation_text import render_feedback_text, army_order_text, production_queue_line
 from sc2bench_env.interface.observations import render_observation_text
 from sc2bench_env.interface.platform_prompt import (
     PromptParts,
@@ -27,46 +27,6 @@ def _compact_value(value: Any) -> str:
     if isinstance(value, Sequence) and not isinstance(value, (str, bytes)):
         return ", ".join(str(item) for item in value) or "none"
     return str(value)
-
-
-def _queue_state(row, *, added=None, stockpile=None, queue_edited=False):
-    """Report the unfulfilled portion of one request, including split training."""
-    if row.get("submission") == "staged":
-        state = f"Staged (+{added})" if added else "Staged"
-    else:
-        raw = row.get("state") or "unknown"
-        state = {
-            "waiting_to_start": "Submitted, waiting",
-            "worker_en_route": "Worker en route",
-            "under_construction": "Under construction",
-            "in_production": "In production",
-            "in_progress": "In progress",
-        }.get(raw, raw)
-        if row.get("action") == "train":
-            paid, waiting = row.get("in_production"), row.get("waiting_to_produce")
-            if paid is None or waiting is None:
-                state += " (paid/unstarted split unknown)"
-            elif paid and waiting:
-                state = f"{paid} paid, {waiting} waiting"
-            elif paid:
-                state = "In production (paid)"
-            elif waiting:
-                state = "Submitted, waiting"
-    reason = row.get("waiting_for")
-    # A preview can carry the previous blocker after the entire unpaid
-    # remainder has been cancelled. The paid units are still training.
-    if reason and not (row.get("action") == "train" and row.get("waiting_to_produce") == 0):
-        blocker = ("Blocked: producer busy" if reason == "producer_busy" and not row.get("shortfall") else
-                   production_wait(row, stockpile, queue_edited=queue_edited))
-        if state == "Submitted, waiting" and row.get("shortfall"):
-            state = "Submitted"
-        state += f" | {blocker}"
-    cancellable = row.get("cancellable_count")
-    if cancellable:
-        state += f" | Cancellable: {cancellable}"
-    elif "cancellable_count" in row and cancellable is None:
-        state += " | Cancellable: unknown"
-    return state
 
 
 def _production_lines(data, *, added=None):
@@ -89,11 +49,10 @@ def _production_lines(data, *, added=None):
                     split_known = False
                 elif count:
                     paid[target] = paid.get(target, 0) + count
-            if row.get("to"):
-                target += f" -> {row['to']}"
-            state = _queue_state(row, added=added if latest else None, stockpile=data.get("stockpile"),
-                                 queue_edited=data.get("queue_edited", False))
-            lines.append(f"{index}. {action} {target} x{row.get('remaining', '?')} | {state}")
+            lines.append(production_queue_line(
+                index, row, added=added if latest else None, economy=data.get("stockpile"),
+                queue_edited=data.get("queue_edited", False),
+            ))
         if not rows:
             lines.append("none")
 
@@ -193,13 +152,13 @@ def _action_result_text(status: str, data: Mapping[str, Any]) -> str:
                          f"Unstarted: {_compact_value(totals['before'])} -> {_compact_value(totals['after'])}")
         elif before is not None or after is not None:
             lines.append(f"Unfinished: {_compact_value(before)} -> {_compact_value(after)}")
-    elif effect.get("removed_unstarted") is not None:
+    elif effect.get("removed_unstarted") is not None and not (status == "no_op" and effect.get("reason")):
         removed = effect["removed_unstarted"]
         remaining = effect.get("remaining_unstarted")
         change = (f"Unstarted: {remaining + removed} -> {remaining} (removed {removed})"
                   if remaining is not None else f"Removed {removed} unstarted")
         if effect.get("protected_started_or_paid"):
-            change += f" | Started or paid retained: {effect['protected_started_or_paid']}"
+            change += f" | Retained (not cancellable): {effect['protected_started_or_paid']}"
         if effect.get("unremoved_count"):
             change += f" | Unavailable: {effect['unremoved_count']}"
         lines.append(change)

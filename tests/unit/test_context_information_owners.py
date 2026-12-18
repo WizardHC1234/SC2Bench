@@ -50,7 +50,7 @@ def test_fixed_explanations_not_repeated_in_dynamic_observation():
                    "building": {}, "training": {}}
     before = copy.deepcopy(observation)
     text = render_observation_text(observation)
-    assert "1. train marine; remaining 3; paid 1; unstarted 2" in text
+    assert "1. train marine x3 | In production: 1 | Unstarted: 2" in text
     assert "resource budget unavailable" in text
     for explanation in ("Repeating build/train adds EXTRA work", "does not mean affordable",
                         "originally requested, not living inventory", "Use explicit train requests",

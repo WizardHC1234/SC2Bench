@@ -45,13 +45,12 @@ def test_waiting_reason_is_consistent_in_obs_receipt_and_query(reason, expected)
     query = tool_results.render_tool_result("query_production_state", {"persistent_work": work})
     for text in (brief, detail):
         assert expected in text
-    tool_expected = reason if reason in ("producer_busy", "production_slot") else expected
-    assert ("producer busy" if reason == "producer_busy" else expected) in receipt
+    assert expected in receipt
     for text in (brief, detail, receipt, query):
         assert "waiting for waiting for" not in text
     assert "Status: staged | train marine x2\nUnfinished: 3 -> 5" in receipt
     assert "Execution: awaiting advance" in receipt
-    assert "blocked=" + tool_expected in query
+    assert "Blocked: " + expected in query
     assert work == original
 
 
@@ -115,6 +114,30 @@ def test_other_blockers_and_unknown_stay_compatible():
     assert observation_text.blocker_text("builder_unavailable:drone") == "no ready drone available to construct"
     assert observation_text.blocker_text("addon_host_busy") == "eligible add-on parents busy"
     assert observation_text.blocker_text(None) == "unknown"
+
+
+def test_noop_cancel_reports_queue_edit_only_after_actual_removal():
+    from sc2bench_env.interface.tools import tool_specs
+    from sc2bench_env.runtime.tool_turn import ToolTurn
+
+    pending = dict(row("vespene"), target="stalker", shortfall={"gas": [0, 50]})
+
+    def preview(actions):
+        removed = int(actions[-1].target == "immortal")
+        return {"after_priority": [pending], "receipt": {
+            "result": "accepted", "reason": f"cleared_waiting={removed}",
+            "details": {"removed_unstarted": removed},
+        }}
+
+    turn = ToolTurn(race="protoss", specs=tool_specs("protoss"), game_time_seconds=60,
+                    decision_index=1, observation={"economy": {"vespene": 80}}, preview_actions=preview)
+    ability = ToolCall("cancel", {"target_action": "research", "target": "chrono_boost"})
+    first = turn.call(ability)
+    assert first.status == "no_op" and not first.data.get("queue_edited")
+    changed = turn.call(ToolCall("cancel", {"target_action": "train", "target": "immortal"}))
+    assert changed.status == "staged" and changed.data["queue_edited"]
+    later = turn.call(ability)
+    assert later.status == "no_op" and later.data["queue_edited"]
 
 
 def test_cancelling_an_earlier_order_does_not_claim_priority_is_unchanged():

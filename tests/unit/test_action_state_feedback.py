@@ -43,6 +43,40 @@ def test_queue_includes_prior_staged_work_and_cancel_without_advancing(tmp_path,
         env.close()
 
 
+@pytest.mark.parametrize("race,worker,ability,verb", [
+    ("terran", "scv", "call_mule", "build"),
+    ("terran", "scv", "scan", "research"),
+    ("terran", "scv", "supply_drop", "train"),
+    ("protoss", "probe", "chrono_boost", "research"),
+    ("zerg", "drone", "inject_larva", "train"),
+    ("zerg", "drone", "spawn_creep_tumor", "build"),
+])
+def test_cancel_ability_reports_actual_staging_and_preserves_orders(race, worker, ability, verb):
+    env = Environment("fake", record_trajectory=False)
+    try:
+        env.reset(EpisodeConfig(race=race))
+        turn = env.begin_tool_turn()
+        adapter = LLMAdapter(race=race)
+        cancel = ToolCall("cancel", {"target_action": verb, "target": ability})
+        before = turn.call(cancel)
+        assert before.status == "no_op"
+        assert "No such request is staged" in adapter.render_tool_result(cancel, before)
+
+        assert call(turn, "train", target=worker, count=2).status == "staged"
+        assert call(turn, ability, **({"target": "zone_1"} if ability == "scan" else {})).status == "staged"
+        after = turn.call(cancel)
+        assert after.status == "no_op"
+        assert after.data["effect"]["removed_unstarted"] == 0
+        text = adapter.render_tool_result(cancel, after)
+        assert f"{ability} is an ability" in text and "request remains staged" in text
+        assert "Unstarted: 0 -> 0" not in text
+        assert f"1. train {worker} x2" in text
+        call(turn, "advance", seconds=5)
+        assert [a.action for a in turn.finish().actions] == ["train", ability]
+    finally:
+        env.close()
+
+
 def test_validation_rejection_preserves_current_staged_queue(tmp_path):
     env = Environment("fake", record_dir=tmp_path)
     try:
@@ -74,7 +108,7 @@ def test_previous_paid_work_is_not_reported_as_newly_staged(tmp_path):
         assert old["submission"] == "committed" and old["in_production"] == 1
         assert new["submission"] == "staged"
         text = LLMAdapter().render_tool_result(ToolCall("build", {"target": "supply_depot"}), result)
-        assert "1. train scv x1 | In production (paid)" in text
+        assert "1. train scv x1 | In production: 1" in text
         assert "2. build supply_depot x1 | Staged (+1)" in text
         assert "Training: scv 1" not in text
     finally:
@@ -94,13 +128,13 @@ def test_cancel_removes_only_the_blocked_remainder_and_keeps_frozen_query_distin
         result = call(turn, "cancel", target_action="train", target="scv", count=4)
         text = LLMAdapter().render_tool_result(ToolCall("cancel", {}), result)
         assert "Unstarted: 4 -> 0 (removed 4)" in text
-        assert "Started or paid retained: 1" in text
-        assert "1. train scv x1 | In production (paid)\n2. build supply_depot x1 | Staged" in text
+        assert "Retained (not cancellable): 1" in text
+        assert "1. train scv x1 | In production: 1\n2. build supply_depot x1 | Staged" in text
         assert "Blocked:" not in text
         query = call(turn, "query_production_state")
         frozen = LLMAdapter().render_tool_result(ToolCall("query_production_state", {}), query)
         assert "Queue at decision start, before staged changes" in frozen
-        assert "remaining=3" in frozen
+        assert "1. train scv x3 | In production: 1 | Unstarted: 2" in frozen
     finally:
         env.close()
 
@@ -123,8 +157,8 @@ def test_mixed_production_receipt_preserves_blockers_and_unmatched_observations(
     })
     text = LLMAdapter().render_tool_result(ToolCall("train", result.data["request"]), result)
     assert "Unfinished: 2 -> 6" in text
-    assert "1. train marine x2 | 1 paid, 1 waiting | Blocked: producer busy | Cancellable: 1" in text
-    assert "2. build factory x1 | Submitted, waiting | Blocked: gas budget" in text
+    assert "1. train marine x2 | In production: 1 | Unstarted: 1 | Cancellable: 1 | Blocked: all compatible production lanes are currently occupied" in text
+    assert "2. build factory x1 | Unstarted: 1 | Blocked: gas budget" in text
     assert "3. train marine x4 | Staged (+4)" in text
     assert "Training: marine 2" in text and "Research: stimpack" in text
     assert "Construction:" not in text

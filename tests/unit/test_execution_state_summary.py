@@ -102,11 +102,11 @@ def test_summary_preserves_mixed_blocker_quantities_and_ignores_paid_only_work()
                    "waiting_for": "producer_busy"}}}
     original = copy.deepcopy(observation)
     text = "\n".join(priority_lines(rows)) + "\n" + render_observation_text(observation)
-    assert "1. train marine; remaining 6; paid 2; unstarted 4" in text
+    assert "1. train marine x6 | In production: 2 | Unstarted: 4" in text
     assert "BLOCKED: resource budget unavailable" in text
-    assert "2. train marine; remaining 3; paid unknown; unstarted 3" in text
+    assert "2. train marine x3 | In production: unknown | Unstarted: 3" in text
     assert "BLOCKED: all compatible production lanes are currently occupied" in text
-    assert "[Training]\nType | Paid training queue\nmarine | 3" in text
+    assert "[Training]\nType | In production\nmarine | 3" in text
     assert "2/8" not in text
     assert observation == original
 
@@ -125,11 +125,11 @@ def test_full_priority_keeps_each_order_and_neutrally_labels_existing_work():
     rows = [{"action": "train", "target": "marine", "remaining": n} for n in (4, 4, 8)]
     rows += [{"action": "build", "target": "barracks", "remaining": 1}, rows[0].copy()]
     text = "\n".join(priority_lines(rows))
-    assert "1. train marine; remaining 4" in text
-    assert "2. train marine; remaining 4" in text
-    assert "3. train marine; remaining 8" in text
-    assert "4. build barracks; remaining 1" in text
-    assert "5. train marine; remaining 4" in text
+    assert "1. train marine x4" in text
+    assert "2. train marine x4" in text
+    assert "3. train marine x8" in text
+    assert "4. build barracks x1" in text
+    assert "5. train marine x4" in text
     assert len(rows) == 5
     assert "Accepted build and train requests persist" in EXECUTION_RULES
     assert "Repeating one requests additional work" in EXECUTION_RULES

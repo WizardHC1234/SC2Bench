@@ -41,9 +41,9 @@ def test_reported_cancellable_counts_match_known_cancel_boundary(
     assert "task_id" not in rows[0]
     assert demand.demand_id not in text
     if type(expected) is int and expected > 0:
-        assert f"cancellable {expected}" in text
+        assert f"Cancellable: {expected}" in text
     else:
-        assert "cancellable" not in text
+        assert "cancellable" not in text.lower()
     assert demand == before
     if expected is not None:
         receipt = submit_calls(manager, [
@@ -159,9 +159,9 @@ def test_old_observation_missing_cancellable_count_is_not_inferred():
                                      "state": "waiting_to_start", "remaining": 1}]}
     before = copy.deepcopy(data)
     text = render_observation_text(data)
-    assert "1. build barracks; remaining 1" in text
+    assert "1. build barracks x1" in text
     assert "Status: not started; waiting: unknown" in text
-    assert "cancellable" not in text
+    assert "cancellable" not in text.lower()
     assert data == before
 
 

@@ -414,6 +414,6 @@ def test_production_priority_text_keeps_compact_per_request_rows():
     ]
     text = render_observation_text({"production_priority": rows})
     assert "Active macro requests: 3 grouped into 2 lines" in text
-    assert "1. train zealot; requests 2; remaining 5; paid 0; unstarted 5" in text
-    assert "2. train zealot; remaining 1; paid 0; unstarted 1" in text
+    assert "1. train zealot x5 | In production: 0 | Unstarted: 5 | Requests: 2" in text
+    assert "2. train zealot x1 | In production: 0 | Unstarted: 1" in text
     assert "Progress by task" not in text and "Mechanism" not in text

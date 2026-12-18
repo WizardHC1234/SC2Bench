@@ -250,6 +250,15 @@ class ToolTurn:
             and receipt.get("reason") == "cleared_waiting=0"
         ):
             no_op = True
+            from sc2bench_env.catalog.registry import get_target
+
+            target = get_target(action.target, race=self.race)
+            if target and target.kind == "ability" and target.semantics == "oneshot":
+                staged = any(item.action == target.action for item in self._staged)
+                state = "The request remains staged." if staged else "No such request is staged this turn."
+                data["effect"]["reason"] = (
+                    f"{target.name} is an ability and cannot be cancelled through the production queue. {state}"
+                )
         if no_op:
             data["execution"] = "no_change"
             result = ToolResult(status="no_op", data=data)
@@ -374,7 +383,9 @@ class ToolTurn:
                 if any(row.get("shortfall") for row in rows):
                     from sc2bench_env.runtime.query_tools import production_stockpile
                     data["stockpile"] = production_stockpile(self._observation)
-                    if tool_call.name == "cancel" or any(a.action == "cancel" for a in self._staged):
+                    effect = data["effect"]
+                    removed = effect.get("removed_unstarted", effect.get("matched_unstarted", 0))
+                    if (tool_call.name == "cancel" and removed) or any(a.action == "cancel" for a in self._staged):
                         data["queue_edited"] = True
             if isinstance(preview.get("production_in_progress"), Mapping):
                 data["production_in_progress"] = dict(preview["production_in_progress"])
