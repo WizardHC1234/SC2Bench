@@ -41,7 +41,7 @@ BRIEF_CORE_PHRASES = (
     "Collection rate:",
     "Remaining resource deposits:",
     "Map zones:",
-    "Pending production requests:",
+    "Production queue",
     "Build:",
 )
 

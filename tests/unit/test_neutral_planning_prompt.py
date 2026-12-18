@@ -1,6 +1,7 @@
 """Whole-match planning without a prescribed build, mixture or model setting."""
 from sc2bench_env.adapters.llm import LLMAdapter
 from agents.llm_agent.prompts import platform_turn_messages
+from agents.react_agent.prompts import react_prompt_parts
 import json
 
 from sc2bench_env import Environment
@@ -10,14 +11,16 @@ from sc2bench_env.interface.platform_rules import ACTION_RULES, PLANNING_RULES
 from sc2bench_env.recording.reader import read_episode
 
 
-def test_planning_rules_present_once_and_before_execution_details():
-    prompt = render_system_prompt()
-    assert prompt.count(PLANNING_RULES) == 1
-    assert prompt.index("5. Platform execution model") < prompt.index(PLANNING_RULES)
-    assert prompt.index(PLANNING_RULES) < prompt.index("Execution model:")
-    for phrase in ["current bank", "continuing income",
-                   "supply, prerequisites, completion times and existing unfinished work"]:
-        assert phrase in PLANNING_RULES
+def test_planning_rules_present_once_in_decision_guidance():
+    for race in ("terran", "protoss", "zerg"):
+        for prompt in (
+            render_system_prompt(race=race),
+            LLMAdapter(react_prompt_parts(race), race=race).system_prompt(),
+        ):
+            assert "Planning context:" not in prompt
+            assert prompt.count(PLANNING_RULES) == 1
+            assert prompt.index("Decision guidance") < prompt.index(PLANNING_RULES)
+    assert "available resources, expected income, supply, prerequisites, completion times and pending orders" in PLANNING_RULES
 
 
 def test_no_forced_mixture_transition_or_public_reasoning():

@@ -282,6 +282,7 @@ def read_snapshot(
     unknown_structures: List[str] = []
     unknown_units: List[str] = []
     townhall_rows: List[Tuple[int, str]] = []
+    morphs_by_tag: Dict[int, str] = {}
     ready_unit_tags: Dict[str, List[int]] = {}
     building_entity_tags: Dict[str, List[int]] = {}
     unavailable_army: Dict[str, int] = {}
@@ -315,6 +316,11 @@ def read_snapshot(
             _bump(buildings, name)
             if townhall_targets is not None and name in townhall_targets:
                 townhall_rows.append((int(unit.tag), name))
+                if getattr(unit, "orders", ()):
+                    from sc2bench_env.backends.sharpy.acts import townhall_morph_destination
+                    destination = townhall_morph_destination(unit)
+                    if destination:
+                        morphs_by_tag[int(unit.tag)] = destination
 
     for unit in ai.units:
         if unit.is_structure:
@@ -484,7 +490,7 @@ def read_snapshot(
     )
     for zone_id, row in zip(zones, zone_rows):
         row["zone_id"] = zone_id
-        row["own_contents"] = summarize_entities(own_by_zone[zone_id], adapter)
+        row["own_contents"] = summarize_entities(own_by_zone[zone_id], adapter, own=True)
         row.update(enemy_views[zone_id])
     for zone_id, row in zip(zones, base_resources):
         row["zone_id"] = zone_id
@@ -523,6 +529,10 @@ def read_snapshot(
 
     struct_registry = structure_registry or StructureRegistry()
     structures = struct_registry.sync_townhalls(townhall_rows)
+    for row in structures:
+        destination = morphs_by_tag.get(struct_registry.tag_for_id(row["id"]))
+        if destination:
+            row["morphing_to"] = destination
 
     read_abilities = getattr(adapter, "read_ability_facts", None)
     ability_facts = read_abilities(ai, buildings) if callable(read_abilities) else {}

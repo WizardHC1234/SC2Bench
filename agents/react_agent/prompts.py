@@ -3,7 +3,9 @@ import argparse
 from dataclasses import replace
 import hashlib
 
+from agents.llm_agent.tools import tool_schemas
 from sc2bench_env.interface.platform_prompt import default_prompt_parts
+from sc2bench_env.interface.platform_rules import DECISION_SNAPSHOT_RULES, PLANNING_RULES
 
 
 _INVESTMENT = "- Investment. Expansions, production facilities and upgrades take time to pay off. Weigh their future benefits against the units you could field before the next likely engagement."
@@ -26,8 +28,14 @@ def guidance_settings(enabled, *, text=STRATEGIC_GUIDANCE):
             "strategic_guidance_sha256": hashlib.sha256(text.encode()).hexdigest() if enabled else None}
 
 
+REACT_INTERACTION = (
+    f"{DECISION_SNAPSHOT_RULES}\n"
+    "- You may call multiple queries and actions in one reply. Review the returned results and adjust your plan as needed. "
+    "After reviewing the plan, call advance alone in a separate reply, even if some goals must wait or no new actions are needed."
+)
 REACT_GUIDANCE = (
     "At each decision step, assess the current observation, recent actions and feedback. "
+    f"{PLANNING_RULES} "
     "Before the first tool call, briefly state your intended action and its rationale. "
     "Use native tool calls for actions."
 )
@@ -45,9 +53,22 @@ NO_TOOLS = (
 )
 
 
+def gameplay_tool_schemas(specs):
+    schemas = tool_schemas(specs)
+    for tool in schemas:
+        function = tool["function"]
+        if function["name"] == "advance":
+            function["description"] = (
+                "Submit all staged actions and advance the game by up to the specified duration. "
+                "Call advance as the only tool in a reply after reviewing the current plan."
+            )
+    return schemas
+
+
 def planning_prompt_parts(race: str, *, strategic_guidance: bool = False):
     return replace(
         default_prompt_parts(race, role="During play, you will be"),
+        tool_interaction=REACT_INTERACTION,
         strategic_guidance=PLANNING_GUIDANCE if strategic_guidance else "",
     )
 
@@ -55,6 +76,7 @@ def planning_prompt_parts(race: str, *, strategic_guidance: bool = False):
 def react_prompt_parts(race: str, *, strategic_guidance: bool = False):
     return replace(
         default_prompt_parts(race, role="You are an expert StarCraft II player"),
+        tool_interaction=REACT_INTERACTION,
         strategic_guidance=STRATEGIC_GUIDANCE if strategic_guidance else "",
         decision_guidance=REACT_GUIDANCE,
     )

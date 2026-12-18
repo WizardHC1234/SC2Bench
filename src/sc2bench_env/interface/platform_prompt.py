@@ -12,7 +12,6 @@ from sc2bench_env.interface.platform_rules import (
     GAME_BACKGROUND,
     GAME_RULES,
     INTERACTION_RULES,
-    PLANNING_RULES,
     PROTOSS_CONTROL_RULES,
     PROTOSS_GAME_RULES,
     PROTOSS_ROLE_RULES,
@@ -50,15 +49,15 @@ def default_prompt_parts(
     game_version = bound_snapshot()["manifest"]["game_version"]
     if race == "protoss":
         objective = PROTOSS_ROLE_RULES
-        execution = PROTOSS_CONTROL_RULES + "\n" + PLANNING_RULES + "\n" + EXECUTION_RULES + "\n" + ARMY_RULES
+        control = PROTOSS_CONTROL_RULES
         game = PROTOSS_GAME_RULES
     elif race == "zerg":
         objective = ZERG_ROLE_RULES
-        execution = ZERG_CONTROL_RULES + "\n" + PLANNING_RULES + "\n" + EXECUTION_RULES + "\n" + ARMY_RULES
+        control = ZERG_CONTROL_RULES
         game = ZERG_GAME_RULES
     else:
         objective = ROLE_RULES
-        execution = CONTROL_RULES + "\n" + PLANNING_RULES + "\n" + EXECUTION_RULES + "\n" + ARMY_RULES
+        control = CONTROL_RULES
         game = GAME_RULES
     return PromptParts(
         role_and_objective=(
@@ -68,7 +67,7 @@ def default_prompt_parts(
         game_rules=GAME_BACKGROUND.strip() + "\n\n" + game.strip(),
         observation_rules=render_observation_guide().strip(),
         tool_interaction=INTERACTION_RULES.strip(),
-        execution_rules=execution.strip(),
+        execution_rules="\n".join((control, EXECUTION_RULES, ARMY_RULES)).strip(),
         decision_guidance=AGENT_GUIDANCE.strip(),
     )
 

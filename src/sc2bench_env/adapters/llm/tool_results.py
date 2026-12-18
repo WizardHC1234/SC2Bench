@@ -6,7 +6,7 @@ from typing import Any, Mapping, Sequence
 
 from sc2bench_env.interface.observation_text import (
     army_order_text, clear_search_lines, combat_phase_text, blocker_text, recent_contact_text,
-    group_position_lines, time_clock,
+    group_position_lines, production_wait, time_clock,
 )
 
 def _display_value(value: Any) -> str:
@@ -347,7 +347,14 @@ def _render_zone_state(result: Mapping[str, Any]) -> str:
                     if label != "Last seen enemy":
                         lines.append(f"  {label}: none")
                     continue
-                line = f"  {label}: units={_display_counts(units)}; buildings={_display_counts(buildings)}"
+                if label == "Own" and "under_construction" in contents:
+                    from sc2bench_env.interface.observation_text import completed_buildings
+                    line = (f"  Own: units in this zone={_display_counts(units)}; "
+                            f"completed buildings={_display_counts(completed_buildings(contents))}")
+                    if contents["under_construction"]:
+                        line += f"; under construction={_display_counts(contents['under_construction'])}"
+                else:
+                    line = f"  {label}: units={_display_counts(units)}; buildings={_display_counts(buildings)}"
                 if label == "Last seen enemy":
                     age = zone.get("enemy_information_age_seconds")
                     line += f"; age={age}s" if age is not None else "; age=unknown"
@@ -362,7 +369,7 @@ def _render_zone_state(result: Mapping[str, Any]) -> str:
                     f"minerals={_display_resource_ratio(resource.get('minerals_remaining'), resource.get('minerals_initial'))}; "
                     f"gas={_display_resource_ratio(resource.get('vespene_remaining'), resource.get('vespene_initial'))}; "
                     f"own gas structures={_display_value(resource.get('owned_gas_structure_count'))}; "
-                    f"geysers available={_display_value(resource.get('available_geyser_slots'))}/"
+                    f"unoccupied geysers={_display_value(resource.get('available_geyser_slots'))}/"
                     f"{_display_value(resource.get('geyser_slots'))}; "
                     f"visibility={_display_value(resource.get('resource_visibility'))}"
                 )
@@ -385,6 +392,7 @@ def _render_production_state(result: Mapping[str, Any]) -> str:
     lines.append("Queue at decision start, before staged changes (execution order):")
     if not work:
         lines.append("- none")
+    positions = result.get("queue_positions")
     for index, row in enumerate(work, 1):
         if isinstance(row, Mapping):
             target = _display_value(row.get("target"))
@@ -401,20 +409,22 @@ def _render_production_state(result: Mapping[str, Any]) -> str:
             }
             for key, label in labels.items():
                 if key in row and row.get(key) is not None:
+                    if key == "waiting_for" and row.get("shortfall"):
+                        fields.append(production_wait(row, result.get("stockpile")))
+                        continue
                     if key == "waiting_for" and row[key] not in ("producer_busy", "production_slot"):
                         shown = blocker_text(row[key])
                     else:
                         shown = _display_value(row[key])
                     fields.append(f"{label}={shown}")
-            known = {"action", "target", "to", *labels}
+            known = {"action", "target", "to", "shortfall", *labels}
             fields.extend(
                 f"{key}={_display_value(value)}" for key, value in row.items()
                 if key not in known and value is not None
             )
             suffix = f"; {'; '.join(fields)}" if fields else ""
-            lines.append(
-                f"{index}. {_display_value(row.get('action'))} {target}{suffix}"
-            )
+            position = positions[index - 1] if positions else index
+            lines.append(f"{position}. {_display_value(row.get('action'))} {target}{suffix}")
     compatible = result.get("target_capacity") or []
     if compatible:
         lines.append("Compatible training capacity (before resource, supply and tech checks):")
@@ -462,10 +472,12 @@ def _render_army_state(result: Mapping[str, Any]) -> str:
     lines.append(f"Total army: {_display_counts(own.get('army'))}")
     if own.get("support"):
         lines.append(f"Non-combat support: {_display_counts(own.get('support'))}")
-    lines.extend((
-        f"Available from group_0: {_display_counts(own.get('free'))}",
-        f"Unavailable for dispatch: {_display_counts(own.get('assigned'))}",
-    ))
+    from sc2bench_env.interface.races import deployment_counts
+    general, restricted = deployment_counts(own.get("free"))
+    lines.append(f"Available from group_0: {_display_counts(general)}")
+    if restricted:
+        lines.append(f"Defense only: {_display_counts(restricted)}")
+    lines.append(f"Unavailable for dispatch: {_display_counts(own.get('assigned'))}")
     if "bunker_garrison" in own:
         lines.append(f"Bunker garrison: {_display_counts(own.get('bunker_garrison'))}")
     raw_groups = result.get("groups")

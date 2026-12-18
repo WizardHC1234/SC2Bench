@@ -11,7 +11,7 @@ from typing import TYPE_CHECKING, Any, Dict, List, Optional
 from sharpy.knowledges import KnowledgeBot
 from sharpy.plans import BuildOrder
 
-from sc2bench_env.backends.sharpy.macro import ActOngoingMacroTasks
+from sc2bench_env.backends.sharpy.macro import ActOngoingMacroTasks, production_feedback
 from sc2bench_env.backends.sharpy.log_manager import BenchLogManager
 from sc2bench_env.backends.sharpy.state_reader import read_snapshot
 
@@ -190,14 +190,15 @@ class BenchBot(KnowledgeBot):
                 # Versus side recorders attach after ready is signaled. Cache
                 # their opening evidence before waking the caller.
                 self._record_engine_observation(snapshot)
+            reasons, costs = production_feedback(self, self.adapter, self._macro_tasks)
             decision_boundary = self.bridge.on_frame(
                 snapshot=snapshot,
                 in_production_units=in_prod,
                 in_progress_buildings=in_build,
                 in_progress_research=in_research,
                 macro_errors=self._collect_macro_errors(),
-                waiting_reasons={str(task["task_id"]): task["_waiting_for"]
-                                 for task in self._macro_tasks if task.get("_waiting_for")},
+                waiting_reasons=reasons,
+                production_costs=costs,
                 act_completed=self._collect_act_completed(),
                 scout_progress=self._collect_scout_progress(),
                 combat_progress=self._collect_combat_progress(),
@@ -847,6 +848,8 @@ class BenchBot(KnowledgeBot):
         """Drop the replaced branch's assignments. Sightings return to the save."""
         self._bench_ground_attack_rejections = {}
         self._bench_unit_attack_rejections = set()
+        self.bench_expansion_retries = {}
+        self.bench_rejected_build_locations = {}
         self._bench_siege_relocations = {}
         self._bench_blink_points = None
         roles = getattr(self, "roles", None)

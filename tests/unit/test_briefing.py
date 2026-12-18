@@ -1,4 +1,5 @@
 """Compact turn briefing: relevant zones and currently available targets."""
+import pytest
 from tests.helpers.drive import drive
 from agents.llm_agent.prompts import platform_turn_messages
 
@@ -10,6 +11,20 @@ from sc2bench_env.interface.observations import (
     agent_observation_view, observation_lines, render_brief_observation_text, BRIEFING_SECTIONS,
     OBSERVATION_SECTIONS,
 )
+
+
+@pytest.mark.parametrize("race", ["terran", "protoss", "zerg"])
+def test_supply_limit_is_distinct_from_a_temporary_supply_block(race):
+    from sc2bench_env.interface.observation_text import brief_economy_lines, section
+
+    for used, cap, expected in [(46, 46, "SUPPLY BLOCKED"), (192, 200, "Cap at maximum"),
+                                (200, 200, "Maximum supply reached")]:
+        data = dict(supply_used=used, supply_cap=cap, supply_left=cap-used)
+        for lines in (brief_economy_lines(data, race=race), section("economy", data, race=race)):
+            text = "\n".join(lines)
+            assert expected in text
+            assert ("SUPPLY BLOCKED" in text) == (cap < 200)
+            assert ("cannot raise the cap above 200" in text) == (cap == 200)
 
 
 def test_opening_targets_follow_tech_not_minerals():
@@ -203,7 +218,7 @@ def test_public_agent_view_keeps_owned_base_resources_when_rendered_again():
         assert "deposits" not in economy
         zones = text.split("[Relevant Zones]", 1)[1]
         assert "Remaining resource deposits: minerals " in zones
-        assert "Free geysers:" in zones
+        assert "Unoccupied geysers:" in zones
     finally:
         env.close()
 
@@ -272,8 +287,7 @@ def test_brief_observation_marks_blockers_and_omitted_zones_without_duplicate_fa
     text = render_brief_observation_text(observation)
     assert "SUPPLY BLOCKED" in text
     assert "Remaining resource deposits: minerals 6000" in text
-    assert "4 items remaining" in text
-    assert "waiting for insufficient available supply" in text or "waiting for supply" in text
+    assert "1. train marine x4 | Unstarted: 4 | Blocked: insufficient available supply" in text
     assert (
         "Map zones: self-owned 1; enemy-owned 1; unconfirmed 2; "
         "relevant shown 1/4"
@@ -306,7 +320,7 @@ def test_zerg_brief_separates_overlords_from_controllable_army():
     assert "Non-combat support: overlord 3" in text
 
 
-def test_brief_production_summarizes_cancellable_and_blocked_work():
+def test_brief_production_shows_ordered_blockers_without_repeating_totals():
     observation = {
         "game": {"race": "terran", "enemy_race": "zerg", "status": "ongoing"},
         "production_priority": [
@@ -322,6 +336,7 @@ def test_brief_production_summarizes_cancellable_and_blocked_work():
 
     text = render_brief_observation_text(observation)
 
-    assert "Unstarted and cancellable: 7" in text
-    assert "Blocked items: 6 awaiting supply; 1 awaiting resource budget" in text
-    assert "cancellable 6" in text
+    assert "Production queue (highest priority first):" in text
+    assert "1. train marine x8 | In production: 2 | Unstarted: 6 | Blocked: insufficient available supply" in text
+    assert "2. build factory x1 | Unstarted: 1 | Blocked: resource budget unavailable" in text
+    assert "cancellable" not in text.lower() and "Blocked items:" not in text

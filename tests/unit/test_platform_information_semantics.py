@@ -58,7 +58,7 @@ def test_empty_home_pool_is_explicit_even_when_other_groups_have_troops():
     data['group_0']['alive'] = {}
     data['group_3'] = dict(style='defend', target='zone_2', phase='executing', alive={'marine': 9})
     text = '\n'.join(brief_combat_lines(data))
-    assert 'Free: none' in text and 'Living: marine 9' in text
+    assert 'Available for deployment: none' in text and 'Living: marine 9' in text
 
 
 def test_actual_model_input_keeps_zero_home_count_after_compaction():
@@ -69,8 +69,8 @@ def test_actual_model_input_keeps_zero_home_count_after_compaction():
         env.close()
     assert observation['own_forces']['free'] == {}
     text = platform_messages('contract', observation)[1]['content']
-    assert 'Free: none' in text
-    assert 'Free: unknown' not in text
+    assert 'Available for deployment: none' in text
+    assert 'Available for deployment: unknown' not in text
 
 
 def test_actual_model_input_includes_army_zone_without_order_or_enemy_contact():

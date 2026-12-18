@@ -95,4 +95,20 @@ def test_repeat_queries_get_frozen_state_reminder_without_automatic_actions(tmp_
     finally:
         env.close()
     assert 'Frozen decision snapshot' in seen[2][-1]['content']
+    assert seen[2][-3]['content'] == seen[1][-1]['content']
+    assert seen[1][-1]['content'] not in seen[2][-1]['content']
     assert all('dispatch_group' not in m.get('content', '') for m in seen[2] if m['role'] == 'tool')
+
+
+def test_query_receipt_keeps_changed_results_and_other_zones():
+    from agents.react_agent.agent import query_receipt
+    from sc2bench_env.interface.tools import ToolCall, ToolResult
+    seen = {}
+    a = ToolCall("query_zone_state", {"zone_ids": ["zone_1"]})
+    b = ToolCall("query_zone_state", {"zone_ids": ["zone_2"]})
+    ok = ToolResult(status="ok", data={})
+    assert query_receipt(seen, a, ok, "clear") == "clear"
+    assert query_receipt(seen, b, ok, "clear") == "clear"
+    assert query_receipt(seen, a, ok, "occupied") == "occupied"
+    assert "Frozen decision snapshot" in query_receipt(seen, a, ok, "occupied")
+    assert query_receipt({}, a, ok, "occupied") == "occupied"

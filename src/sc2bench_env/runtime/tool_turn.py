@@ -58,10 +58,12 @@ def _ability_preview(action, staged, abilities, race):
         return facts
     if name == "chrono_boost" or action.method == "recall":
         return dict(chrono_ready=abilities.get("chrono_ready"), recall_ready=abilities.get("recall_ready"),
+                    chrono_targets=abilities.get("chrono_targets"),
                     chrono_requests=requests.count("chrono_boost"),
                     recall_requests=sum(item.method == "recall" for item in (*staged, action)))
     if name in {"inject_larva", "spawn_creep_tumor"}:
         return dict(inject_ready=abilities.get("inject_ready"), inject_targets=abilities.get("inject_targets"),
+                    inject_queens=abilities.get("inject_queens"), inject_pending=abilities.get("inject_pending"),
                     creep_ready=abilities.get("spawn_creep_tumor_ready"),
                     inject_requests=requests.count("inject_larva"), creep_requests=requests.count("spawn_creep_tumor"))
     return None
@@ -331,6 +333,20 @@ class ToolTurn:
                 and action.action in {"build", "train", "research", "morph_townhall"}
             ):
                 effect["added"] = int(action.count or 1)
+                if action.action == "train":
+                    from sc2bench_env.interface.observations import living_units
+                    def unstarted(rows):
+                        amounts = [r.get("waiting_to_produce") for r in rows
+                                   if r.get("action") == "train" and r.get("target") == target]
+                        return sum(amounts) if None not in amounts else None
+
+                    training = (preview.get("production_in_progress") or {}).get("training")
+                    data["train_totals"] = {
+                        "living": living_units(self._observation).get(target, 0),
+                        "in_production": training.get(target, 0) if isinstance(training, Mapping) else None,
+                        "before": unstarted(before),
+                        "after": unstarted(after),
+                    }
         if (
             action.action == "cancel"
             and effect.get("removed_unstarted") is None
@@ -353,6 +369,11 @@ class ToolTurn:
             rows = preview.get("after_priority")
             if isinstance(rows, list):
                 data["production_tasks"] = rows
+                if any(row.get("shortfall") for row in rows):
+                    from sc2bench_env.runtime.query_tools import production_stockpile
+                    data["stockpile"] = production_stockpile(self._observation)
+                    if tool_call.name == "cancel" or any(a.action == "cancel" for a in self._staged):
+                        data["queue_edited"] = True
             if isinstance(preview.get("production_in_progress"), Mapping):
                 data["production_in_progress"] = dict(preview["production_in_progress"])
         if tool_call.name in {"dispatch_group", "attack_group", "defend_group",

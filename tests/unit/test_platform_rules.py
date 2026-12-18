@@ -20,7 +20,7 @@ def test_fixed_rules_are_rendered_once_in_reading_order():
     prompt = render_system_prompt()
     sections = (
         ROLE_RULES, GAME_RULES, INTERACTION_RULES, CONTROL_RULES,
-        PLANNING_RULES, EXECUTION_RULES, ARMY_RULES,
+        EXECUTION_RULES, ARMY_RULES, PLANNING_RULES,
     )
     for section in sections:
         assert prompt.count(section) == 1

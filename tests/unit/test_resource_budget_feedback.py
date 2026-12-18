@@ -5,13 +5,17 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from sc2bench_env.backends.sharpy.backend import _ensure_runtime_paths
+from sc2bench_env.backends.base import BackendSnapshot
+from sc2bench_env.backends.sharpy.backend import SharpyBackend, _ensure_runtime_paths
+from sc2bench_env.interface.observation_text import brief_priority_lines
+from sc2bench_env.runtime.task import Demand, DemandState
+from sc2bench_env.runtime.task_manager import TaskManager
 
 _ensure_runtime_paths()
 
 from sc2.ids.unit_typeid import UnitTypeId as U
 from sc2.units import Units
-from sc2bench_env.backends.sharpy.macro import ActOngoingMacroTasks, _estimate_cost
+from sc2bench_env.backends.sharpy.macro import ActOngoingMacroTasks, _estimate_cost, production_feedback
 from sc2bench_env.backends.sharpy.races import protoss_warp
 
 
@@ -21,7 +25,7 @@ def task(action, target, order=1, **extra):
                 _act=NS(execute=AsyncMock(return_value=False)), **extra)
 
 
-def scheduler(tasks, race="terran", minerals=1000, vespene=1000, free_supply=30):
+def scheduler(tasks, race="terran", minerals=1000, vespene=1000, free_supply=30, *, native_prereqs=False):
     macro = ActOngoingMacroTasks(tasks, race=race)
     ai = NS(minerals=minerals, vespene=vespene, supply_cap=8 + free_supply,
             supply_used=8, already_pending=lambda kind: 0)
@@ -30,10 +34,171 @@ def scheduler(tasks, race="terran", minerals=1000, vespene=1000, free_supply=30)
                       for index, kind in enumerate((U.SCV, U.PROBE, U.DRONE, U.LARVA), 1)], ai)
     macro.ai = ai
     macro._count_ready = lambda target: 1
+    if not native_prereqs:
+        # Mirror the scheduler's stubbed technology tree in the read-only feedback pass.
+        from unittest.mock import Mock
+        macro.adapter = Mock(wraps=macro.adapter, race_name=race, count_ready=lambda ai, target: 1)
     macro._ready_progress = lambda demand: 0
     return macro
 
 
+def observe(macro, minerals, gas, *, supply=20, in_prod=None, en_route=None):
+    """Publish a new SC2 sample before another execute() can refresh the Acts."""
+    backend = SharpyBackend()
+    backend._adapter = macro.adapter
+    manager = TaskManager(race=macro.race)
+    for t in macro.active_tasks:
+        order = Demand(t["action"], t["target"], demand_id=t["task_id"], count=t.get("count", 1),
+                       order_index=t["order_index"], to=t.get("to"), waiting_for=t.get("_waiting_for"))
+        manager.demands[order.demand_id] = order
+    backend.submit(manager.active_demands())
+    snapshot = BackendSnapshot(minerals=minerals, vespene=gas, supply_cap=supply,
+                               info={"workers_en_route": en_route or {}})
+    reasons, costs = production_feedback(macro.ai, macro.adapter, macro.active_tasks)
+    backend._bridge.on_frame(snapshot=snapshot, in_production_units=in_prod or {},
+                             in_progress_buildings={}, in_progress_research={}, macro_errors={},
+                             waiting_reasons=reasons, production_costs=costs)
+    manager.apply_updates(backend.collect_updates(), game_time=1)
+    return manager.production_priority_summary()
+
+
+@pytest.mark.parametrize("race,action,target,minerals,gas", [
+    ("terran", "train", "siege_tank", 877, 128),
+    ("protoss", "build", "robotics_bay", 1090, 150),
+    ("zerg", "train", "roach", 75, 25),
+])
+def test_new_income_clears_stale_budget_at_pause_without_starting_work(race, action, target, minerals, gas):
+    request = task(action, target)
+    previous_gas = _estimate_cost(request, race=race)["vespene"] - 1
+    macro = scheduler([request], race, minerals, previous_gas)
+    asyncio.run(macro.execute())
+    assert request["_waiting_for"] == "vespene"
+    rows = observe(macro, minerals, gas)
+    assert rows[0]["state"] == DemandState.WAITING_TO_START
+    assert "waiting_for" not in rows[0]
+    assert "budget" not in "\n".join(brief_priority_lines(rows))
+    assert request["_waiting_for"] == "vespene"
+    request["_act"].execute.assert_not_awaited()
+
+
+@pytest.mark.parametrize("race,target", [
+    ("terran", "siege_tank"), ("protoss", "stalker"), ("zerg", "roach")])
+def test_new_frame_retains_priority_but_never_charges_paid_units_twice(race, target):
+    first, second = task("train", target), task("train", target, 2)
+    macro = scheduler([second, first], race, minerals=0, vespene=0)
+    asyncio.run(macro.execute())
+    cost = _estimate_cost(first, race=race)
+    bank = (2 * cost["minerals"], cost["vespene"])
+    rows = observe(macro, *bank)
+    assert [row.get("waiting_for") for row in rows] == [None, "vespene"]
+    paid = observe(macro, *bank, in_prod={target: 1})
+    assert paid[0]["in_production"] == 1
+    assert all("waiting_for" not in row for row in paid)
+
+
+def test_supply_refresh_and_worker_travel_do_not_repeat_previous_money_block():
+    depot, unit = task("build", "supply_depot"), task("train", "marine", 2)
+    macro = scheduler([depot, unit], minerals=0, free_supply=0)
+    asyncio.run(macro.execute())
+    assert unit["_waiting_for"] == "supply"
+    rows = observe(macro, 120, 0, supply=1, en_route={"supply_depot": 1})
+    assert rows[0]["state"] == DemandState.WORKER_EN_ROUTE
+    assert "construction not started (worker travelling)" in "\n".join(brief_priority_lines(rows))
+    assert "waiting_for" not in rows[0]
+    assert rows[1]["waiting_for"] == "minerals"
+
+
+def test_no_larva_overrides_stale_gas_and_new_larva_clears_old_blocker():
+    request = task("train", "roach")
+    macro = scheduler([request], "zerg", vespene=0)
+    asyncio.run(macro.execute())
+    larva = macro.ai.units.pop()
+    assert observe(macro, 100, 30)[0]["waiting_for"] == "no_larva"
+    asyncio.run(macro.execute())
+    assert request["_waiting_for"] == "no_larva"
+    macro.ai.units.append(larva)
+    assert observe(macro, 100, 0)[0]["waiting_for"] == "vespene"
+    assert "waiting_for" not in observe(macro, 100, 30)[0]
+
+
+def test_lair_uses_morph_cost_at_the_current_gas_boundary():
+    request = task("morph_townhall", "townhall_0", to="lair")
+    macro = scheduler([request], "zerg", 240, 92)
+    asyncio.run(macro.execute())
+    assert observe(macro, 240, 92)[0]["waiting_for"] == "vespene"
+    assert "waiting_for" not in observe(macro, 240, 100)[0]
+
+
+@pytest.mark.parametrize("race,unit,gas,price", [
+    ("terran", "siege_tank", 45, 125),
+    ("protoss", "stalker", 12, 50),
+    ("zerg", "mutalisk", 43, 100),
+])
+def test_partial_train_without_previous_hold_rechecks_only_next_batch(race, unit, gas, price):
+    request = task("train", unit, count=3, _paid=True)
+    macro = scheduler([request], race)
+    partial = observe(macro, 700, gas, in_prod={unit: 2})
+    assert partial[0]["shortfall"] == {"gas": [gas, price]}
+    assert partial[0]["waiting_to_produce"] == 1
+    text = brief_priority_lines(partial)[-1]
+    assert f"Waiting for gas ({price} required per unit)" in text
+    assert f"{gas}/{price}" not in text and "production active" not in text
+    for amount, paid in [(price, 2), (gas, 3)]:
+        clear = observe(macro, 700, amount, in_prod={unit: paid})[0]
+        assert "shortfall" not in clear and "waiting_for" not in clear
+    request["_act"].execute.assert_not_awaited()
+
+
+def test_active_training_rechecks_only_the_unpaid_remainder():
+    request = task("train", "siege_tank", count=2)
+    macro = scheduler([request], vespene=0)
+    asyncio.run(macro.execute())
+    paid = {"siege_tank": 1}
+    assert observe(macro, 150, 120, in_prod=paid)[0]["waiting_for"] == "vespene"
+    assert "waiting_for" not in observe(macro, 150, 125, in_prod=paid)[0]
+
+
+@pytest.mark.parametrize("race,unit,producer", [
+    ("terran", "marine", U.BARRACKS),
+    ("protoss", "stalker", U.GATEWAY),
+    ("zerg", "queen", U.HATCHERY),
+])
+def test_busy_producer_only_blocks_unstarted_units(race, unit, producer):
+    request = task("train", unit, count=2)
+    macro = scheduler([request], race)
+    macro.ai.structures.append(NS(type_id=producer, is_ready=True, is_powered=True,
+                                  is_flying=False, orders=[object()], tag=102, add_on_tag=0))
+    asyncio.run(macro.execute())
+    partial = observe(macro, 500, 200, in_prod={unit: 1})
+    assert partial[0]["waiting_for"] == "producer_busy"
+    full = observe(macro, 500, 200, in_prod={unit: 2})
+    assert full[0]["waiting_to_produce"] == 0
+    assert "waiting_for" not in full[0]
+    assert "In production: 2" in brief_priority_lines(full)[-1]
+    assert "Unstarted" not in brief_priority_lines(full)[-1]
+
+
+def test_power_outage_overrides_previous_budget_until_gateway_is_powered():
+    request = task("train", "stalker")
+    macro = scheduler([request], "protoss", vespene=0)
+    asyncio.run(macro.execute())
+    gateway = NS(type_id=U.GATEWAY, is_ready=True, is_powered=False, orders=[], tag=101)
+    macro.ai.structures.append(gateway)
+    assert observe(macro, 125, 50)[0]["waiting_for"] == "unpowered"
+    asyncio.run(macro.execute())
+    assert request["_waiting_for"] == "unpowered"
+    gateway.is_powered = True
+    assert "waiting_for" not in observe(macro, 125, 50)[0]
+
+
+def test_newly_completed_prerequisite_exposes_current_mineral_shortfall():
+    request = task("train", "marine", _waiting_for="prerequisite:barracks")
+    macro = scheduler([request], native_prereqs=True)
+    assert observe(macro, 40, 0)[0]["waiting_for"] == "prerequisite:barracks"
+    macro.ai.structures.append(NS(type_id=U.BARRACKS, is_ready=True, is_flying=False,
+                                  orders=[], tag=100, add_on_tag=0))
+    assert observe(macro, 40, 0)[0]["waiting_for"] == "minerals"
+    assert "waiting_for" not in observe(macro, 50, 0)[0]
 
 
 @pytest.mark.parametrize("race,target", [
@@ -83,6 +248,7 @@ def test_earlier_soft_reservation_can_block_both_currencies_despite_sufficient_b
     first["_act"].execute.assert_awaited_once()
     second["_act"].execute.assert_not_awaited()
     assert second["_waiting_for"] == "minerals_and_vespene"
+    assert observe(macro, minerals, gas)[1]["waiting_for"] == "minerals_and_vespene"
     assert macro.ai.minerals >= cost["minerals"] and macro.ai.vespene >= cost["vespene"]
     assert (macro.ai.minerals, macro.ai.vespene) == (minerals, gas)
 
@@ -124,6 +290,7 @@ def test_pending_training_starts_when_slot_frees_without_another_decision():
     demand["_act"].execute.assert_not_awaited()
     # Another engine frame during the same advance: no new task or decision.
     barracks.orders.clear()
+    assert "waiting_for" not in observe(macro, 50, 0)[0]
     asyncio.run(macro.execute())
     assert "_waiting_for" not in demand
     demand["_act"].execute.assert_awaited_once()

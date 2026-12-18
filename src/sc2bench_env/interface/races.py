@@ -6,6 +6,15 @@ Add an own race only after its catalog, executor and observations are connected.
 
 SUPPORTED_OWN_RACES = ("terran", "protoss", "zerg")
 ENEMY_RACES = ("terran", "protoss", "zerg", "random")
+DEFENSE_ONLY = {"zerg": frozenset({"queen"})}
+
+
+def deployment_counts(units):
+    """Split a home inventory into general-purpose and defense-only units."""
+    if not isinstance(units, dict):
+        return units, {}
+    restricted = {k: n for k, n in units.items() if any(k in names for names in DEFENSE_ONLY.values())}
+    return {k: n for k, n in units.items() if k not in restricted}, restricted
 
 
 def require_supported_own_race(race: str) -> None:

@@ -247,21 +247,23 @@ def action_tool_names(race: str = "terran") -> Tuple[str, ...]:
 
 
 def _action_description(name: str, race: str) -> str:
+    if race == "zerg" and name in {"dispatch_group", "reinforce_group", "attack_group", "merge_groups"}:
+        return ACTION_RULES[name] + " Queens can join defense groups only."
     if name == "build":
         return {
             "terran": (
                 "Request one building or add-on. The platform picks the site or host. "
-                "Command Centers use expansion sites. Refineries need a free geyser at a ready owned base. "
+                "Command Centers use expansion sites. Refineries need an unoccupied geyser near a completed friendly base. "
                 "Command Center upgrades use morph_townhall."
             ),
             "protoss": (
                 "Request one structure or conversion. A Nexus uses an expansion site. "
-                "An Assimilator needs a free geyser at a ready owned base. "
+                "An Assimilator needs an unoccupied geyser near a completed friendly Nexus. "
                 "After research, warpgate converts one completed Gateway."
             ),
             "zerg": (
                 "Request one structure or morph. Hatcheries use expansion sites. "
-                "Extractors need a free geyser at a ready owned base. "
+                "Extractors need an unoccupied geyser near a completed friendly base. "
                 "Structure morphs consume their source. Use train for Overlords."
             ),
         }[race]

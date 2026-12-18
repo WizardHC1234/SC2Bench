@@ -167,6 +167,7 @@ class TaskManager:
         baseline_owned: Dict[tuple[str, str], int] | None = None,
         known_upgrades: Set[str] | None = None,
         researching: Set[str] | None = None,
+        townhalls: Sequence[Mapping[str, Any]] = (),
         idle_army: Dict[str, int] | None = None,
         group_army: Dict[str, Dict[str, int]] | None = None,
         bunker_garrison: Dict[str, int] | None = None,
@@ -209,6 +210,7 @@ class TaskManager:
                 baselines=baselines,
                 upgrades=upgrades,
                 researching=in_research,
+                townhalls=townhalls,
                 idle_army=available_army,
                 group_army=group_army or {},
                 bunker_garrison=bunker_garrison,
@@ -241,6 +243,7 @@ class TaskManager:
         baselines: Dict[tuple[str, str], int],
         upgrades: Set[str],
         researching: Set[str],
+        townhalls: Sequence[Mapping[str, Any]] = (),
         idle_army: Dict[str, int],
         group_army: Dict[str, Dict[str, int]],
         bunker_garrison: Dict[str, int] | None = None,
@@ -276,6 +279,22 @@ class TaskManager:
                 details=outcome,
                 action_id=action.action_id,
             )
+
+        if action.action == "morph_townhall":
+            hall = next((row for row in townhalls if row.get("id") == action.target), {})
+            reason = None
+            if hall.get("type") == action.to:
+                reason = "townhall_already_upgraded"
+            elif hall.get("morphing_to") == action.to:
+                reason = "townhall_morph_in_progress"
+            elif any(d.action == action.action and d.target == action.target and d.to == action.to
+                     for d in self.active_demands()):
+                reason = "townhall_morph_already_requested"
+            if reason:
+                if action.action_id:
+                    self.seen_action_ids.add(action.action_id)
+                return ActionReceipt(action=action.action, target=action.target,
+                                     result="idempotent_noop", reason=reason, action_id=action.action_id)
 
         if action.action == "research":
             target = action.target or ""
@@ -765,7 +784,8 @@ class TaskManager:
         destination: Optional[str] = None,
         sources: Optional[tuple[str, ...]] = None,
     ) -> Optional[ActionReceipt]:
-        if self.race != "zerg" or int(units.get("queen", 0)) <= 0:
+        from sc2bench_env.interface.races import DEFENSE_ONLY
+        if not any(int(units.get(name, 0)) > 0 for name in DEFENSE_ONLY.get(self.race, ())):
             return None
         return ActionReceipt(
             action=action.public_action or action.action,
@@ -1158,10 +1178,12 @@ class TaskManager:
             demand.produced = min(demand.count, demand.produced + raw)
         if demand.action == "train" and update.in_progress is not None:
             demand.in_flight = max(0, int(update.in_progress))
+        if demand.action in {"train", "build", "research", "morph_townhall"}:
+            demand.shortfall = update.details.get("shortfall")
 
         if update.waiting_for is not None:
             demand.waiting_for = update.waiting_for
-        elif state in {DemandState.WAITING_TO_START, DemandState.IN_PRODUCTION,
+        elif state in {DemandState.WAITING_TO_START, DemandState.WORKER_EN_ROUTE, DemandState.IN_PRODUCTION,
                        DemandState.IN_PROGRESS, DemandState.COMPLETED}:
             # A fresh waiting-state refresh with no known blocker must not keep
             # yesterday's resource/prerequisite explanation alive indefinitely.
@@ -1355,6 +1377,8 @@ class TaskManager:
                             "waiting_to_produce": max(0, demand.remaining - queued) if queued is not None else None})
             if demand.waiting_for:
                 row["waiting_for"] = demand.waiting_for
+                if demand.shortfall and row.get("waiting_to_produce", demand.remaining):
+                    row["shortfall"] = demand.shortfall
             if demand.mechanism and demand.mechanism not in {"construct", "queue"}:
                 row["mechanism"] = demand.mechanism
             if (

@@ -178,7 +178,8 @@ class ActBase(Component, ABC):
         return count
 
     def get_worker_builder(
-        self, position: Point2, priority_tag: Optional[int], only_roles: Optional[List[UnitTask]] = None
+        self, position: Point2, priority_tag: Optional[int], only_roles: Optional[List[UnitTask]] = None,
+        exclude_tag: Optional[int] = None,
     ) -> Optional[Unit]:
         """
         Gets best worker to build in the selected location.
@@ -199,7 +200,7 @@ class ActBase(Component, ABC):
 
         worker: Optional[Unit] = None
         used = getattr(self.ai, 'unit_tags_received_action', set())
-        if priority_tag is not None:
+        if priority_tag is not None and priority_tag != exclude_tag:
             worker: Unit = self.cache.by_tag(priority_tag)
             if (worker is None or worker.is_constructing_scv or worker.tag in used
                     or getattr(worker, 'is_burrowed', False)
@@ -218,7 +219,7 @@ class ActBase(Component, ABC):
         if worker is None:
             workers = self.ai.workers.filter(
                 lambda w: not w.has_buff(BuffId.ORACLESTASISTRAPTARGET) and not w.is_constructing_scv
-                and not getattr(w, 'is_burrowed', False) and w.tag not in used
+                and not getattr(w, 'is_burrowed', False) and w.tag not in used and w.tag != exclude_tag
                 and self.roles.unit_role(w) in {UnitTask.Idle, UnitTask.Gathering}
                 and (not only_roles or self.roles.unit_role(w) in only_roles)
             ).sorted_by_distance_to(position)

@@ -65,6 +65,7 @@ def summarize_entities(
     adapter: Any,
     *,
     include_loaded_passengers: bool = False,
+    own: bool = False,
 ) -> Dict[str, Dict[str, int]]:
     """Count entity types once and separate mobile units from structures."""
     result = empty_contents()
@@ -80,6 +81,9 @@ def summarize_entities(
         group = "buildings" if bool(getattr(entity, "is_structure", False)) else "units"
         name = normalized_unit_name(entity, adapter)
         result[group][name] = result[group].get(name, 0) + 1
+        if own and group == "buildings" and getattr(entity, "build_progress", 1) < 1:
+            pending = result.setdefault("under_construction", {})
+            pending[name] = pending.get(name, 0) + 1
 
     source = list(entities or [])
     for entity in source:
@@ -91,6 +95,8 @@ def summarize_entities(
 
     result["units"] = dict(sorted(result["units"].items()))
     result["buildings"] = dict(sorted(result["buildings"].items()))
+    if own:
+        result.setdefault("under_construction", {})
     return result
 
 

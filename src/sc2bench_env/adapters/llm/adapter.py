@@ -6,7 +6,7 @@ from typing import Any, Mapping, Optional, Sequence
 
 from sc2bench_env.adapters.llm.tool_results import render_tool_result
 from sc2bench_env.interface.agent import AgentInput
-from sc2bench_env.interface.observation_text import render_feedback_text, army_order_text, blocker_text
+from sc2bench_env.interface.observation_text import render_feedback_text, army_order_text, production_wait
 from sc2bench_env.interface.observations import render_observation_text
 from sc2bench_env.interface.platform_prompt import (
     PromptParts,
@@ -28,7 +28,7 @@ def _compact_value(value: Any) -> str:
     return str(value)
 
 
-def _queue_state(row, *, added=None):
+def _queue_state(row, *, added=None, stockpile=None, queue_edited=False):
     """Report the unfulfilled portion of one request, including split training."""
     if row.get("submission") == "staged":
         state = f"Staged (+{added})" if added else "Staged"
@@ -55,8 +55,11 @@ def _queue_state(row, *, added=None):
     # A preview can carry the previous blocker after the entire unpaid
     # remainder has been cancelled. The paid units are still training.
     if reason and not (row.get("action") == "train" and row.get("waiting_to_produce") == 0):
-        blocker = "producer busy" if reason == "producer_busy" else blocker_text(reason)
-        state = f"{state} | Blocked: {blocker}"
+        blocker = ("Blocked: producer busy" if reason == "producer_busy" else
+                   production_wait(row, stockpile, queue_edited=queue_edited))
+        if state == "Submitted, waiting" and row.get("shortfall"):
+            state = "Submitted"
+        state += f" | {blocker}"
     cancellable = row.get("cancellable_count")
     if cancellable:
         state += f" | Cancellable: {cancellable}"
@@ -87,7 +90,8 @@ def _production_lines(data, *, added=None):
                     paid[target] = paid.get(target, 0) + count
             if row.get("to"):
                 target += f" -> {row['to']}"
-            state = _queue_state(row, added=added if latest else None)
+            state = _queue_state(row, added=added if latest else None, stockpile=data.get("stockpile"),
+                                 queue_edited=data.get("queue_edited", False))
             lines.append(f"{index}. {action} {target} x{row.get('remaining', '?')} | {state}")
         if not rows:
             lines.append("none")
@@ -111,6 +115,12 @@ def _army_counts(items):
     return _compact_value(dict(sorted((items or {}).items())))
 
 
+def _available_counts(items):
+    from sc2bench_env.interface.races import deployment_counts
+    general, restricted = deployment_counts(items)
+    return _army_counts(general) + (f" | Defense only: {_army_counts(restricted)}" if restricted else "")
+
+
 def _ability_lines(facts):
     def shown(key):
         return _compact_value(facts.get(key))
@@ -131,10 +141,17 @@ def _ability_lines(facts):
     elif "chrono_ready" in facts:
         yield (f"Nexus at decision start: {shown('chrono_ready')} with Chrono energy, "
                f"main Nexus Recall ready={shown('recall_ready')}")
+        if facts.get("chrono_targets") is not None:
+            from sc2bench_env.interface.observation_text import counts
+            yield "Eligible Chrono Boost targets at decision start: " + counts(facts["chrono_targets"])
         yield f"Requested this turn: Chrono Boost {facts['chrono_requests']}, Recall {facts['recall_requests']}"
     elif "inject_ready" in facts:
-        yield (f"At decision start: Inject ready={shown('inject_ready')} (targets={shown('inject_targets')}), "
-               f"creep spread sources={shown('creep_ready')} including tumors")
+        if facts.get("inject_queens") is not None:
+            inject = (f"available Queens for Inject={shown('inject_queens')}, "
+                      f"eligible town halls={shown('inject_targets')}, pending injections={shown('inject_pending')}")
+        else:
+            inject = f"Inject ready={shown('inject_ready')} (targets={shown('inject_targets')})"
+        yield f"At decision start: {inject}, creep spread sources={shown('creep_ready')} including tumors"
         yield f"Requested this turn: Inject {facts['inject_requests']}, creep spread {facts['creep_requests']}"
 
 
@@ -157,8 +174,15 @@ def _action_result_text(status: str, data: Mapping[str, Any]) -> str:
         lines[0] += f" | {tool} {target}"
         if added is not None:
             lines[0] += f" x{added}"
+    if tool == "cancel" and status == "staged":
+        lines.append("Unstarted requests are unpaid. Cancelling them returns no resources.")
     if added is not None:
-        if before is not None or after is not None:
+        totals = data.get("train_totals")
+        if totals:
+            paid = totals["in_production"]
+            lines.append(f"Living: {totals['living']} | In production: {paid if paid is not None else 'unknown'} | "
+                         f"Unstarted: {_compact_value(totals['before'])} -> {_compact_value(totals['after'])}")
+        elif before is not None or after is not None:
             lines.append(f"Unfinished: {_compact_value(before)} -> {_compact_value(after)}")
     elif effect.get("removed_unstarted") is not None:
         removed = effect["removed_unstarted"]
@@ -198,12 +222,15 @@ def _action_result_text(status: str, data: Mapping[str, Any]) -> str:
                 continue
             value = effect.get(key)
             if value is not None:
-                shown = (_army_counts(value) if "combat_state" in data and isinstance(value, Mapping)
+                shown = (_available_counts(value) if key == "available" and isinstance(value, Mapping) else
+                         _army_counts(value) if "combat_state" in data and isinstance(value, Mapping)
                          else _compact_value(value))
                 lines.append(f"{key.title()}: {shown}")
     available = effect.get("available_after_staging")
     if isinstance(available, Mapping) and "combat_state" not in data:
-        lines.append(f"Available after staging: {_compact_value(available)}")
+        lines.append(f"Available after staging: {_available_counts(available)}")
+    if effect.get("queen_allowed_for") == "defend":
+        lines.append("Defense only: queen")
     if effect.get("reason") is not None:
         lines.append(f"Reason: {effect['reason']}")
     error = data.get("error")
@@ -258,7 +285,7 @@ def _action_result_text(status: str, data: Mapping[str, Any]) -> str:
                 lines.append(f"- {row['group']}: {army_order_text(row.get('order'), row.get('target'))}; "
                              f"allocated {_army_counts(row.get('allocated_units'))}")
         if arguments.get("source") != "group_0" or effect.get("available") != combat.get("home_available"):
-            lines.append(f"Home available after staging: {_army_counts(combat.get('home_available'))}")
+            lines.append(f"Home available after staging: {_available_counts(combat.get('home_available'))}")
     normalizations = data.get("normalizations")
     if isinstance(normalizations, Sequence) and not isinstance(normalizations, (str, bytes)):
         for row in normalizations:

@@ -20,6 +20,40 @@ from sc2bench_env.runtime.task import DemandState
 from sc2bench_env.runtime.task_manager import DemandUpdate, TaskManager
 
 
+@pytest.mark.parametrize("race,source,ability,target,prereq", [
+    ("terran", U.COMMANDCENTER, A.UPGRADETOORBITAL_ORBITALCOMMAND, "orbital_command", "barracks"),
+    ("terran", U.COMMANDCENTER, A.UPGRADETOPLANETARYFORTRESS_PLANETARYFORTRESS, "planetary_fortress", "engineering_bay"),
+    ("zerg", U.HATCHERY, A.UPGRADETOLAIR_LAIR, "lair", "spawning_pool"),
+    ("zerg", U.LAIR, A.UPGRADETOHIVE_HIVE, "hive", "infestation_pit"),
+    ("protoss", U.NEXUS, A.NEXUSTRAIN_PROBE, None, None),
+])
+def test_observed_townhall_orders_distinguish_training_and_morphs(race, source, ability, target, prereq):
+    from sc2bench_env.backends.sharpy.state_reader import read_snapshot
+    from sc2bench_env.interface.observation_text import section
+    from sc2bench_env.runtime.observation_builder import available_targets
+    from tests.unit.test_zone_threat import UnitList
+
+    adapter = get_adapter(race)
+    name = adapter.normalize_unit_name(source.name)
+    hall = NS(type_id=source, tag=100, is_ready=True, build_progress=1,
+              orders=[NS(ability=NS(id=ability))])
+    halls = UnitList([hall])
+    ai = NS(structures=halls, units=UnitList(), townhalls=halls)
+    snapshot, *_ = read_snapshot(ai, NS(normalize_unit_name=adapter.normalize_unit_name,
+                                        townhall_targets=adapter.townhall_targets))
+    rows = snapshot.info["structures"]
+    assert rows[0].get("morphing_to") == target
+    text = "\n".join(section("structures", rows))
+    if not target:
+        assert "Morphing to" not in text
+        return
+    assert f"townhall_0 | {name} | {target}" in text
+    buildings = {prereq: {"completed": 1}, name: {"completed": 1}}
+    assert target not in available_targets(race=race, building=buildings, structures=rows)["morph_townhall"]
+    rows.append({"id": "townhall_1", "type": name})
+    assert target in available_targets(race=race, building=buildings, structures=rows)["morph_townhall"]
+
+
 @pytest.mark.parametrize("race,worker,ability,target", [
     ("terran", "scv", A.TERRANBUILD_COMMANDCENTER, "command_center"),
     ("protoss", "probe", A.PROTOSSBUILD_NEXUS, "nexus"),
@@ -283,3 +317,42 @@ def test_expansion_recovers_rejected_center_without_reusing_its_bad_order(race,k
     assert act.ai.find_placement.call_args.kwargs["max_distance"]==4
     act.ai.workers=[NS(orders=[NS(ability=NS(id=ability),target=nearby)])]
     assert act.expanding_in(NS(center_location=center))
+
+
+@pytest.mark.parametrize("race,kind,ability", [
+    (Race.Terran,U.COMMANDCENTER,A.TERRANBUILD_COMMANDCENTER),
+    (Race.Protoss,U.NEXUS,A.PROTOSSBUILD_NEXUS),
+    (Race.Zerg,U.HATCHERY,A.ZERGBUILD_HATCHERY),
+])
+def test_rejected_expansion_rotates_builder_then_skips_site_until_retry(race, kind, ability):
+    act = Expand(2)
+    act.knowledge = NS(my_race=race)
+    def site(x, safe=True):
+        return NS(center_location=Point2((x, 20)), should_expand_here=True, safe_expand_here=safe)
+    first, unsafe, other = site(20), site(40, False), site(60)
+    act.zone_manager = NS(expansion_zones=[first, unsafe, other])
+    act.ai = NS(time=5, state=NS(action_errors=[]), workers=[], townhalls=[],
+                _game_data=NS(units={kind.value: NS(creation_ability=NS(id=ability, exact_id=ability))}),
+                can_place=AsyncMock(return_value=[True]),
+                find_placement=AsyncMock(return_value=first.center_location.offset((4, 0))))
+    act.pending_build = lambda _: 0
+    act.print = MagicMock()
+    act.roles = MagicMock()
+    workers = [NS(tag=i, orders=[], build=MagicMock()) for i in (1, 2)]
+    act.cache = NS(by_tag=lambda tag: workers[tag-1])
+    act.get_worker_builder = lambda point, tag, roles=None, exclude=None: next(w for w in workers if w.tag != exclude)
+    for worker in workers:
+        assert asyncio.run(act.build_expansion(first))
+        worker.build.assert_called_once()
+        act.ai.state.action_errors = [NS(unit_tag=worker.tag, ability_id=ability.value,
+                                         result=ActionResult.CouldntReachTarget.value)]
+        assert not asyncio.run(act.execute())
+        act.ai.time += 1
+    assert act._expansion_target()[0] is other
+    assert act.execution_blocker() is None
+    other.safe_expand_here = False
+    assert act.execution_blocker() == "build_location_rejected"
+    assert not asyncio.run(act.build_expansion(first))
+    act.ai.time += 11
+    assert act._expansion_target()[0] is first
+    assert act.execution_blocker() is None

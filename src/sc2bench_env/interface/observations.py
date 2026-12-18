@@ -121,8 +121,7 @@ def render_brief_observation_text(
 
     prior_time = (previous.get("game") or {}).get("game_time_seconds") if previous else None
     since = time_clock(prior_time) if prior_time is not None else "last decision"
-    work = brief_priority_lines(data.get("production_priority") or [])
-    production_lines = [f"Pending production requests: {work[0]}", *work[1:]]
+    production_lines = brief_priority_lines(data.get("production_priority"), economy=data.get("economy"))
     slots = []
     for row in _brief_production(observation.get("production"), race):
         if row.get("resource") == "larva":
@@ -292,6 +291,13 @@ class MapControlView:
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
+
+
+def living_units(observation):
+    """Use the inventory once, excluding overlapping assignment and location counts."""
+    forces = observation.get("own_forces") or {}
+    return {name: count for role in ("workers", "army", "support")
+            for name, count in (forces.get(role) or {}).items()}
 
 
 @dataclass

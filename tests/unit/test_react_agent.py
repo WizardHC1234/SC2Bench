@@ -31,6 +31,8 @@ def test_feedback_loop_full_session_and_saved_analysis(tmp_path, capsys, race, w
             assert "autonomous StarCraft II agent" not in system
             assert "New bases provide access to additional mineral fields and geysers" in system
             assert "Gas extraction requires a gas structure and workers" in system
+            assert "plan ahead for the mineral cost and construction time of a new base" in system
+            assert "unoccupied geysers near completed friendly bases" in system
             assert system.count("up to three workers per completed gas structure") == 1
             assert "at most half the gathering workforce" not in system
             assert "mineral and gas demand" in system
@@ -45,6 +47,9 @@ def test_feedback_loop_full_session_and_saved_analysis(tmp_path, capsys, race, w
             assert "submit build and train requests in advance" in system
             assert "subtract living units, units in production and unstarted requests before setting count" in system
             assert "Before the first tool call" in system and "or act directly" not in system
+            assert "call advance alone in a separate reply" in system
+            assert "even if some goals must wait" in system
+            assert "Actions and advance may share" not in system
             assert "<think>" not in system and "<think>" not in DECISION_REMINDER
             assert "Fog may hide surviving enemies" in system
             assert "One train call" not in system
@@ -54,7 +59,8 @@ def test_feedback_loop_full_session_and_saved_analysis(tmp_path, capsys, race, w
             specs = {tool["function"]["name"]: tool["function"] for tool in tools}
             assert "additional target units" in specs["train"]["description"]
             assert specs["train"]["parameters"]["properties"]["count"]["minimum"] == 1
-            assert "active work continues" in specs["advance"]["description"]
+            assert "Call advance as the only tool in a reply" in specs["advance"]["description"]
+            assert "after reviewing the current plan" in specs["advance"]["description"]
             return reply("query_unit_data", {"race": race, "names": [worker]}, "Check the worker cost.")
         if len(seen) == 2:
             assert seen[-1][-1]["role"] == "tool"
@@ -315,13 +321,13 @@ def test_single_game_compaction_keeps_full_record_without_batch_files(tmp_path, 
 
 
 @pytest.mark.parametrize("race,worker", [("terran", "scv"), ("protoss", "probe"), ("zerg", "drone")])
-def test_action_query_and_final_advance_can_share_reply(tmp_path, race, worker):
+def test_action_and_query_can_share_reply_before_separate_advance(tmp_path, race, worker):
     calls = [
         {"id": "train", "name": "train", "arguments": {"target": worker, "count": 1}},
         {"id": "query", "name": "query_unit_data", "arguments": {"race": race, "names": [worker]}},
-        {"id": "advance", "name": "advance", "arguments": {"seconds": 5}},
     ]
-    agent = create_agent(call_llm=lambda messages, **_: {"content": "Train a worker and submit this decision.", "tool_calls": calls}, verbose=False)
+    responses = iter([{"content": "Train a worker and check its cost.", "tool_calls": calls}, reply()])
+    agent = create_agent(call_llm=lambda messages, **_: next(responses), verbose=False)
     env = Environment("fake", record_dir=tmp_path)
     try:
         obs = env.reset(EpisodeConfig(race=race))
@@ -334,6 +340,48 @@ def test_action_query_and_final_advance_can_share_reply(tmp_path, race, worker):
     replies = [m for m in result.agent_context["messages"] if m["role"] == "tool"]
     assert len(replies) == 3
     assert not any("not_submitted" in m["content"] for m in replies)
+
+
+@pytest.mark.parametrize("race,worker", [("terran", "scv"), ("protoss", "probe"), ("zerg", "drone")])
+def test_mixed_advance_waits_for_review_and_allows_correction(race, worker):
+    seen, invoked = [], []
+    responses = iter([
+        {"tool_calls": [
+            {"id": "valid", "name": "train", "arguments": {"target": worker, "count": 1}},
+            {"id": "invalid", "name": "train", "arguments": {"target": worker, "count": 0}},
+            {"id": "early", "name": "advance", "arguments": {"seconds": 30}},
+        ]},
+        reply("train", {"target": worker, "count": 2}),
+        reply(),
+    ])
+
+    def model(messages, **_):
+        seen.append(deepcopy(messages))
+        return next(responses)
+
+    agent = create_agent(call_llm=model, verbose=False)
+    env = Environment("fake")
+    try:
+        obs = env.reset(EpisodeConfig(race=race))
+        turn = env.begin_tool_turn()
+
+        def invoke(call):
+            invoked.append((len(seen), call.name))
+            return turn.call(call)
+
+        agent(AgentInput(obs, None, tuple(env.tool_specs()), invoke))
+        actions = turn.finish().to_dicts()
+    finally:
+        env.close()
+
+    receipts = seen[1][-3:]
+    assert [m["tool_call_id"] for m in receipts] == ["valid", "invalid", "early"]
+    assert "Status: staged" in receipts[0]["content"]
+    assert "Status: rejected" in receipts[1]["content"]
+    assert "not_submitted" in receipts[2]["content"] and "advance alone" in receipts[2]["content"]
+    assert invoked == [(1, "train"), (1, "train"), (2, "train"), (3, "advance")]
+    assert [a["arguments"]["count"] for a in actions[:-1]] == [1, 2]
+    assert actions[-1] == {"name": "advance", "arguments": {"seconds": 5}}
 
 
 def test_query_after_staged_action_remains_available(tmp_path):

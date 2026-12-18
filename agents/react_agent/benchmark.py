@@ -39,6 +39,7 @@ from agents.react_agent.token_counting import ReferenceTokenCounter, DEFAULT_TOK
 from agents.react_agent.agent import DEFAULT_TEMPERATURE
 from agents.react_agent.prompts import add_guidance_argument, guidance_settings
 from agents.llm_agent.config import parse_temperature
+from agents.llm_agent.prompts import MAX_TOOL_ROUNDS as DEFAULT_TOOL_ROUNDS
 from agents.llm_agent.skills import AVAILABLE_SKILLS, load_skill, skill_race
 from agents.react_agent.compacting_agent import SUMMARY_INSTRUCTION
 
@@ -299,7 +300,7 @@ def main(argv=None):
     parser.add_argument("--trigger-tokens", type=int, default=32768)
     parser.add_argument("--keep-recent-decisions", type=int, default=4)
     parser.add_argument("--summary-max-tokens", type=int, default=1600)
-    parser.add_argument("--max-tool-rounds", type=int, default=200)
+    parser.add_argument("--max-tool-rounds", type=int, default=DEFAULT_TOOL_ROUNDS)
     parser.add_argument("--skill", choices=(*AVAILABLE_SKILLS, "none"), default="none",
                         help="Use a built-in strategic reference throughout each game")
     parser.add_argument("--pregame-strategy", action="store_true",

@@ -428,6 +428,11 @@ class FakeBackend(Backend):
             {"id": object_id, "type": type_name}
             for object_id, type_name in sorted(self.structure_types.items())
         ]
+        morphing = {item.target: item.to for item in self._queue
+                    if item.action == "morph_townhall" and item.phase == "constructing"}
+        for row in structures:
+            if row["id"] in morphing:
+                row["morphing_to"] = morphing[row["id"]]
         in_production = {
             target: sum(
                 1

@@ -14,7 +14,7 @@ from sc2.units import Units
 from sc2bench_env.backends.sharpy.races.base import owned_unit_count
 from sc2bench_env.backends.sharpy.races.protoss_warp import ActGatewayTrain, ActArchonMerge, _ready_warpgates
 from sc2bench_env.backends.sharpy.races.zerg import BenchMorph
-from sc2bench_env.backends.sharpy.acts import ActChrono
+from sc2bench_env.backends.sharpy.acts import ActChrono, ActInject, chrono_targets, inject_targets
 from sc2bench_env.runtime.observation_builder import compact_production_priority
 from sc2bench_env.benchmark import BenchmarkRunner, Evaluator
 from sc2bench_env.interface.config import EpisodeConfig
@@ -118,6 +118,89 @@ def test_archon_waiting_sources_are_reserved_from_later_combat():
     act.ai = inventory(unit(1, U.HIGHTEMPLAR), unit(2, U.HIGHTEMPLAR), unit(3, U.HIGHTEMPLAR))
     act.reserve_pending_sources()
     assert act.ai.bench_morph_tags == {1, 2}
+
+
+def _cast_unit(tag, kind):
+    u = unit(tag, kind)
+    u.buffs, u.energy, u.is_powered = [], 75, True
+    u.distance_to.side_effect = lambda target: target.tag
+    return u
+
+
+def test_chrono_waits_for_new_order_and_excludes_reserved_targets():
+    caster, target = _cast_unit(1, U.NEXUS), _cast_unit(2, U.GATEWAY)
+    act = ActChrono()
+    ai = act.ai = inventory(structures=[caster, target])
+    ai.time, ai.all_own_units = 0, [caster, target]
+    ai._macro_tasks = [{"action": "chrono_boost", "_act": act}, {"action": "train"}]
+    assert not asyncio.run(act.execute()) and not act.failure_reason
+    caster.assert_not_called()
+    target.orders = [object()]
+    ai.time = 0.5
+    assert chrono_targets(ai) == [target]
+    assert not asyncio.run(act.execute())
+    caster.assert_called_once_with(A.EFFECT_CHRONOBOOSTENERGYCOST, target)
+    assert not chrono_targets(ai)
+
+
+def test_chrono_does_not_wait_indefinitely_for_unfunded_orders():
+    caster = _cast_unit(1, U.NEXUS)
+    act = ActChrono()
+    act.ai = inventory(structures=[caster])
+    act.ai._macro_tasks = [{"action": "research"}]
+    for frame in range(3):
+        act.ai.time = frame
+        assert asyncio.run(act.execute()) == (frame == 2)
+    assert act.failure_reason == "no_chrono_target"
+    caster.assert_not_called()
+
+
+def _inject_setup():
+    queens = [_cast_unit(i, U.QUEEN) for i in (1, 2)]
+    halls = [_cast_unit(i, U.HATCHERY) for i in (3, 4)]
+    ai = inventory(*queens, structures=halls)
+    ai.time, ai.townhalls, ai.all_own_units = 0, ai.structures, queens + halls
+    a, b = ActInject(), ActInject()
+    a.ai = b.ai = ai
+    ai._macro_tasks = [{"action": "inject_larva", "_act": act} for act in (a, b)]
+    return ai, a, b, queens, halls
+
+
+def test_two_injects_reserve_distinct_queens_and_bases_until_confirmation():
+    from sc2.ids.buff_id import BuffId
+    from sc2bench_env.backends.sharpy.races.zerg_production import read_ability_facts
+    ai, a, b, queens, halls = _inject_setup()
+    for act in (a, b):
+        assert not asyncio.run(act.execute())
+    for queen, hall in zip(queens, halls):
+        queen.assert_called_once_with(A.EFFECT_INJECTLARVA, hall)
+    facts = read_ability_facts(ai, {}, None)
+    assert facts["inject_pending"] == 2
+    assert facts["inject_queens"] == facts["inject_targets"] == 0
+    ai.time = 1
+    halls[0].buffs = [BuffId.QUEENSPAWNLARVATIMER]
+    assert asyncio.run(a.execute()) and a._done
+    assert not asyncio.run(b.execute()) and not b._done
+    assert not inject_targets(ai)
+
+
+@pytest.mark.parametrize("debited", [True, False])
+def test_inject_order_without_effect_can_retry_once_only_if_unspent(debited):
+    ai, act, _, queens, halls = _inject_setup()
+    assert not asyncio.run(act.execute())
+    if debited:
+        queens[0].energy -= 25
+    ai.time = 6
+    assert asyncio.run(act.execute()) == debited
+    assert not act._done and act._pending_cast is None
+    assert len(inject_targets(ai)) == 2
+    if not debited:
+        ai.time = 7
+        assert not asyncio.run(act.execute())
+        ai.time = 13
+        assert asyncio.run(act.execute())
+    assert act.failure_reason == "cast_effect_not_observed" and not act._done
+    assert queens[0].call_count == (1 if debited else 2)
 
 
 def test_chrono_does_not_spend_on_an_idle_building():

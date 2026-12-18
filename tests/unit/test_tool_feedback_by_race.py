@@ -19,6 +19,50 @@ def invoke(current, name, **arguments):
     return result, LLMAdapter(race=current.race).render_tool_result(call, result)
 
 
+@pytest.mark.parametrize("race,ability,casters,targets", [
+    ("terran", "call_mule", "mule_ready", "mule_target_count"),
+    ("protoss", "chrono_boost", "chrono_ready", "chrono_targets"),
+    ("zerg", "inject_larva", "inject_queens", "inject_targets"),
+])
+def test_ability_needs_both_a_caster_and_a_target(race, ability, casters, targets):
+    from sc2bench_env.interface.observation_text import brief_ability_lines
+    for n, m, expected in [(1, 0, "unavailable"), (0, 1, "unavailable"),
+                            (1, 1, "available"), (1, None, "unknown")]:
+        target = ({"gateway": 1} if m else {}) if race == "protoss" and m is not None else m
+        facts = {casters: n, targets: target}
+        assert brief_ability_lines(facts, race)[0].startswith(f"{ability}: {expected} |")
+        assert facts == {casters: n, targets: target}
+
+
+@pytest.mark.parametrize("race,unit,worker,gas,cost", [
+    ("terran", "siege_tank", "scv", 83, 125),
+    ("protoss", "immortal", "probe", 80, 100),
+    ("zerg", "hydralisk", "drone", 0, 50),
+])
+def test_budget_matches_in_obs_command_and_filtered_read(race, unit, worker, gas, cost):
+    from sc2bench_env.interface.observation_text import brief_priority_lines
+    first = {"action": "train", "target": worker, "remaining": 1, "in_production": 1,
+             "waiting_to_produce": 0, "state": "in_production"}
+    other = {"action": "train", "target": unit, "remaining": 1, "in_production": 0,
+             "waiting_to_produce": 1, "state": "waiting_to_start", "waiting_for": "vespene",
+             "shortfall": {"gas": [gas, cost]}}
+    rows = [first, other]
+    for stock in [gas, cost]:
+        obs = {"production_priority": rows, "economy": {"vespene": stock}}
+        current = ToolTurn(
+            race=race, specs=tool_specs(race), game_time_seconds=420, decision_index=4,
+            observation=obs, preview_actions=lambda _: {"before_priority": rows, "after_priority": rows},
+        )
+        brief = brief_priority_lines(rows, economy=obs["economy"])[2]
+        _, receipt = invoke(current, "train", target=worker, count=1)
+        _, detail = invoke(current, "query_production_state", targets=[unit])
+        expected = (f"Waiting for gas ({cost} required per unit)" if stock < cost
+                    else "Waiting for gas due to higher-priority requests")
+        for text in [brief, receipt, detail]:
+            assert f"2. train {unit}" in text
+            assert expected in text and "shortfall=" not in text and "after earlier requests" not in text
+
+
 def test_mule_rejection_does_not_spend_energy_or_invalidate_turn():
     current = turn("terran", {"orbital_energies": [80, 20], "mule_target_count": 0,
                               "supply_drop_targets": 1})

@@ -8,6 +8,25 @@ from sc2bench_env.interface.observations import (
 )
 
 
+def test_production_backlog_and_queen_availability_are_distinct_in_brief():
+    obs = Observation()
+    obs.game.race = "zerg"
+    obs.own_forces.army = {"hydralisk": 2, "queen": 2}
+    obs.own_forces.free = {"hydralisk": 1, "queen": 2}
+    obs.combat = {"group_0": {"alive": obs.own_forces.free, "target": "zone_1"}}
+    obs.training = {"hydralisk": {"in_production": 2, "waiting_to_produce": 44}}
+    obs.production_priority = [
+        dict(action="train", target="hydralisk", remaining=46, in_production=2,
+             waiting_to_produce=44, cancellable_count=44, state="in_production")
+    ]
+    obs.abilities = {"inject_ready": 1, "inject_queens": 1, "inject_pending": 1, "inject_targets": 1}
+    text = render_brief_observation_text(agent_observation_view(obs).to_dict())
+    assert "Unit totals" not in text
+    assert "1. train hydralisk x46 | In production: 2 | Unstarted: 44" in text
+    assert "Available for deployment: hydralisk 1\n  Defense only: queen 2" in text
+    assert "Pending injections: 1" in text and "Inject ready:" not in text
+
+
 def test_interval_tracks_deaths_and_new_mules_without_inferring_from_absences():
     reg = ZoneRegistry()
     reg.observe_units({1: "marine", 2: "siege_tank"}, set(), {10: "zone_1"})

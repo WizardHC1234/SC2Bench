@@ -160,6 +160,8 @@ def read_production_capacity(ai, adapter):
 def read_ability_facts(ai, buildings, adapter):
     """Nexus energy is observed. This does not choose a Chrono Boost target."""
     from sc2.ids.unit_typeid import UnitTypeId
+    from collections import Counter
+    from sc2bench_env.backends.sharpy.acts import chrono_targets
     from sc2bench_env.backends.sharpy.protoss_recall import (
         recall_energy_cost,
         select_main_nexus,
@@ -185,5 +187,9 @@ def read_ability_facts(ai, buildings, adapter):
         "nexus_count": int(buildings.get("nexus", 0)),
         "nexus_energies": [round(energy, 1) for energy in energies],
         "chrono_ready": ready,
+        "chrono_targets": dict(Counter(
+            adapter.normalize_unit_name(b.type_id.name) or b.type_id.name.lower()
+            for b in chrono_targets(ai)
+        )),
         "recall_ready": recall_ready,
     }

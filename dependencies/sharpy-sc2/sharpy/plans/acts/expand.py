@@ -1,4 +1,4 @@
-from typing import TYPE_CHECKING, Optional
+from typing import TYPE_CHECKING, NamedTuple, Optional
 
 from sc2.data import Race
 from sc2.ids.ability_id import AbilityId
@@ -26,6 +26,13 @@ def get_new_townhall_type(race: Race):
 
 
 train_worker_abilitites = {AbilityId.NEXUSTRAIN_PROBE, AbilityId.COMMANDCENTERTRAIN_SCV}
+_SITE_RETRY_SECONDS = 10.0
+
+
+class _SiteRetry(NamedTuple):
+    until: float
+    worker_tag: int
+    paused: bool
 
 
 class Expand(BuildLocationRecovery, ActBase):
@@ -83,6 +90,32 @@ class Expand(BuildLocationRecovery, ActBase):
         self.income_calculator = knowledge.get_required_manager(IIncomeCalculator)
         self.roles = knowledge.get_required_manager(UnitRoleManager)
 
+    def _retry_state(self, center) -> Optional[_SiteRetry]:
+        # Keep failures local to this game and site, even across a cancelled
+        # and resubmitted expansion. The exact rejected footprint is tracked
+        # separately by BuildLocationRecovery.
+        retries = getattr(self.ai, "bench_expansion_retries", {})
+        state = retries.get(center)
+        if state and state.until > self.ai.time:
+            return state
+        return None
+
+    def _observe_build_rejection(self):
+        order = self._last_build_order
+        if not super()._observe_build_rejection():
+            return False
+        if order and self.waiting_reason == "build_location_rejected":
+            center = order.get("site", order["point"])
+            previous = self._retry_state(center)
+            if not hasattr(self.ai, "bench_expansion_retries"):
+                self.ai.bench_expansion_retries = {}
+            # First try a different worker and footprint. Two failures at
+            # the same mineral line temporarily exclude the entire site.
+            self.ai.bench_expansion_retries[center] = _SiteRetry(
+                self.ai.time + _SITE_RETRY_SECONDS, order["worker"], previous is not None
+            )
+        return True
+
     def _expansion_target(self):
         expand_here: Optional["Zone"] = None
         zone_currently_expanding: Optional["Zone"] = None
@@ -92,15 +125,19 @@ class Expand(BuildLocationRecovery, ActBase):
         if self.priority_base_index is not None:
             zones = sorted(zones, key=lambda z: z.zone_index == self.priority_base_index, reverse=True)
 
+        retry_site = None
         for zone in zones:  # type: "Zone"
             expanding = self.expanding_in(zone)
-            if expand_here is None and zone.should_expand_here:
-                if not expanding:
+            if expand_here is None and zone.should_expand_here and not expanding:
+                retry = self._retry_state(zone.center_location)
+                if retry and retry.paused:
+                    retry_site = retry_site or zone
+                elif retry_site is None or zone.safe_expand_here:
                     expand_here = zone
                     expand_now = zone.safe_expand_here
             if expanding:
                 zone_currently_expanding = zone
-        return expand_here, zone_currently_expanding, expand_now
+        return expand_here or retry_site, zone_currently_expanding, expand_now
 
     def execution_blocker(self) -> Optional[str]:
         """Expose the same site gate used by execute, without issuing orders."""
@@ -113,6 +150,9 @@ class Expand(BuildLocationRecovery, ActBase):
         if zone is None:
             return "no_available_expansion"
         if not safe:
+            retry = self._retry_state(zone.center_location)
+            if retry and retry.paused:
+                return "build_location_rejected"
             return "expansion_unsafe"
         return None
 
@@ -136,6 +176,10 @@ class Expand(BuildLocationRecovery, ActBase):
             return False
 
         if not expand_now:
+            retry = self._retry_state(expand_here.center_location)
+            if retry and retry.paused:
+                self.waiting_reason = "build_location_rejected"
+                return False
             self.waiting_reason = "expansion_unsafe"
 
         worker = self.get_worker_builder(expand_here.center_location, self.builder_tag)
@@ -221,15 +265,26 @@ class Expand(BuildLocationRecovery, ActBase):
             self.builder_tag = None
 
     async def build_expansion(self, expand_here: "Zone") -> bool:
-        worker = self.get_worker_builder(expand_here.center_location, self.builder_tag)
+        center = expand_here.center_location
+        retry = self._retry_state(center)
+        if retry and retry.paused:
+            self.waiting_reason = "build_location_rejected"
+            return False
+        worker = self.get_worker_builder(center, self.builder_tag, None, retry.worker_tag) if retry else None
+        if worker is None:
+            worker = self.get_worker_builder(center, self.builder_tag)
 
         if worker is not None:
             position = await self.checked_position(expand_here.center_location, max_distance=4)
             if position is None:
+                if retry:
+                    self.ai.bench_expansion_retries[center] = retry._replace(paused=True)
+                    self.waiting_reason = "build_location_rejected"
                 return False
             self.print(f"Expanding to {position}")
             self.set_worker(worker)
             self._remember_build(worker, position)
+            self._last_build_order["site"] = center
             worker.build(self.townhall_type, position)
             return True
         return False

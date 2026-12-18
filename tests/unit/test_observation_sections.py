@@ -58,7 +58,7 @@ def test_reset_exposes_core_observation_sections() -> None:
     assert resource["zone_id"] == obs.zone_state[0]["zone_id"]
     assert resource["minerals_remaining"] == resource["minerals_initial"] == 10500
     assert resource["vespene_remaining"] == resource["vespene_initial"] == 4500
-    assert "- zone_0: minerals 10500; vespene 4500; own gas structures 0; free geysers 2" in "\n".join(observation_lines(obs))
+    assert "- zone_0: minerals 10500; vespene 4500; own gas structures 0; unoccupied geysers 2" in "\n".join(observation_lines(obs))
     assert "minerals_remaining" not in obs.zone_state[0]
     assert obs.own_forces.workers["scv"] == 12
     assert obs.own_forces.army == {}

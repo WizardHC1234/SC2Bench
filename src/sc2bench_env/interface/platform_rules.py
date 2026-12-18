@@ -1,7 +1,7 @@
 """Model-facing contract text; each rule has one presentation owner."""
 
 GAME_BACKGROUND = """StarCraft II is a real-time strategy game. Both sides act concurrently under fog of war.
-- Economy. Mineral and gas income depends on how many workers gather each resource. Additional workers increase income until saturation, with diminishing returns beyond saturation. New bases provide access to additional mineral fields and geysers. Gas extraction requires a gas structure and workers. Shifting workers to gas can reduce mineral income. Income falls as deposits run out.
+- Economy. Income rises with the number of gathering workers, with diminishing returns beyond saturation. New bases provide access to additional mineral fields and geysers. To maintain income as deposits run low, plan ahead for the mineral cost and construction time of a new base. Gas extraction requires a gas structure and workers. Gas structures can only be built on unoccupied geysers near completed friendly bases. Shifting workers to gas can reduce mineral income.
 - Production. Army composition determines mineral and gas demand. Sustained production depends on income of each resource and available production capacity.
 - Technology. Starting production requires a compatible producer and completed prerequisites. Completed upgrades affect existing and future eligible units.
 - Supply. Workers and troops share the supply cap. Supply providers raise the cap on completion. Total supply is capped at 200.
@@ -20,12 +20,10 @@ CONTROL_RULES = """Control boundary:
 - The backend does not automatically replace destroyed production. Production buildings add capacity; units and research still require explicit requests.
 """
 
-INTERACTION_RULES = """- Query and Action calls made before advance use the same frozen decision snapshot. Actions report staged, rejected or no-op. Staged actions await submission and have spent no resources. Rejections leave other staged actions intact.
-- Actions and advance may share a reply if advance is last. Use separate replies to inspect results or make corrections first. Call advance exactly once as the final tool call to submit and advance time. With no new actions, call advance by itself.
-"""
+DECISION_SNAPSHOT_RULES = "- Query and Action calls made before advance use the same frozen decision snapshot. Actions report staged, rejected or no-op. Staged actions await submission and have spent no resources. Rejections leave other staged actions intact."
 
-PLANNING_RULES = """Planning context:
-- Use the latest observation and feedback to track persistent accepted work. Plan spending around the current bank, continuing income, supply, prerequisites, completion times and existing unfinished work.
+INTERACTION_RULES = f"""{DECISION_SNAPSHOT_RULES}
+- Actions and advance may share a reply if advance is last. Use separate replies to inspect results or make corrections first. Call advance exactly once as the final tool call to submit and advance time. With no new actions, call advance by itself.
 """
 
 EXECUTION_RULES = """Execution model:
@@ -45,8 +43,9 @@ ARMY_RULES = """Army groups:
 - Zone numbers do not imply adjacency. Use query_route for paths.
 """
 
-GAME_RULES = """- Terran town halls train SCVs except while morphing. An SCV stops gathering while constructing a building and can resume work when construction finishes. SCVs harvest gas from Refineries built separately on geysers.
-- Each Barracks, Factory or Starport can have at most one add-on at a time, either a Reactor or a Tech Lab. A Reactor lets its host train two compatible units at once. A Tech Lab unlocks advanced units or research only at its host.
+GAME_RULES = """- Terran town halls train SCVs independently of army production, except while morphing. SCVs gather gas from Refineries. A builder stops harvesting and can resume work when construction finishes.
+- Each Barracks, Factory or Starport supports at most one add-on at a time, either a Reactor or a Tech Lab. A Reactor lets its host train two compatible units at once. A Tech Lab unlocks advanced units or research only at its host.
+- As income grows, the number of facilities equipped for each unit type limits how quickly you can expand the army and replace losses.
 - Each Orbital Command has its own energy reserve shared by scans, MULEs and Supply Drops.
 """
 
@@ -60,9 +59,10 @@ PROTOSS_CONTROL_RULES = """Control boundary:
 - The backend does not automatically replace destroyed production. Production buildings add capacity; units and research still require explicit requests.
 """
 
-PROTOSS_GAME_RULES = """- Nexuses train Probes. Probes harvest gas from Assimilators built separately on geysers. They can leave after starting construction and cannot repair.
-- Pylons power nearby Gateways, Warp Gates, Robotics Facilities and Stargates. A Nexus operates independently of Pylon power.
-- After warp_gate research, build warpgate converts one completed Gateway. Warp Gates warp in one unit per cooldown. Other production buildings use short queues. Train names stay the same and warp-ins join group_0.
+PROTOSS_GAME_RULES = """- A Nexus trains Probes and needs no Pylon power. Probes gather gas from Assimilators, can leave after starting construction and cannot repair.
+- Pylons power nearby Gateways, Warp Gates, Robotics Facilities and Stargates. After warp_gate research, build warpgate converts one completed Gateway.
+- Each Warp Gate produces one unit per cooldown. Several can warp in a wave while Robotics Facilities and Stargates train specialized units. Other producers use short queues. Unit names for train stay the same and warp-ins join group_0.
+- Chrono Boost speeds up training or research. Investing in technology leaves fewer resources for the next wave, but a key upgrade or new unit can change a matchup.
 """
 
 ZERG_ROLE_RULES = ROLE_RULES
@@ -75,10 +75,12 @@ ZERG_CONTROL_RULES = """Control boundary:
 - The backend does not automatically replace destroyed production. Production buildings add capacity; units and research still require explicit requests.
 """
 
-ZERG_GAME_RULES = """- Drones harvest gas from Extractors built separately on geysers. Construction consumes the Drone. Drones cannot repair. Most buildings need creep, except Hatcheries and Extractors.
-- Drones, Overlords and most army units compete for larva. Hatcheries, Lairs and Hives generate larva and train Queens without larva. Existing larva can hatch after a town hall is destroyed if prerequisites remain. One larva order may yield multiple units.
-- Banelings, Ravagers, Lurkers, Overseers, Brood Lords and transport Overlords consume existing source units. Request their source units separately.
-- Hatchery, Lair and Hive provide the same supply through successive morphs. Greater Spire replaces a Spire. A Drone builds a separate Lurker Den.
+ZERG_GAME_RULES = """- Drones gather gas from Extractors and cannot repair. Construction consumes the Drone. Most buildings require creep except Hatcheries and Extractors.
+- Each expansion adds a source of larva. Hatcheries, Lairs and Hives provide the same supply, generate larva and train Queens without using larva. Queen injections add extra larva after a delay.
+- Drones, Overlords and most army units compete for larva. Scouting helps judge when to shift from growing the workforce to massing troops.
+- One larva order may yield multiple units. Larva can survive the loss of a base and hatch if prerequisites remain.
+- Banelings, Ravagers, Lurkers, Overseers, Brood Lords and transport Overlords consume existing source units. Request those units separately.
+- Greater Spire replaces a Spire. A Drone builds a separate Lurker Den.
 """
 
 # Action-local behavior is exposed through each Action tool's schema.
@@ -87,7 +89,7 @@ COMBAT_RETARGET_RULES = "reinforce_group transfers a requested subset without ch
 COMBAT_STYLE_RULES = "attack advances toward the target zone and uses combat micro on contact. After arrival with the target visible and no visible enemies nearby, the group holds there. mode=clear instead searches continuously for enemy structures, using current sightings, last-seen positions and map search points; a completed sweep does not mean all enemies are destroyed. defend deploys near its target, prioritizes local combat on contact and resumes holding when contact ends. Acceptance is not arrival or success."
 
 ACTION_RULES = {
-    "build": "Request one additional structure or structure form. The platform chooses a legal placement or a valid source building. A town hall is placed as an expansion. Gas buildings require a free geyser at a ready owned town hall. Completes when construction or the structure morph starts.",
+    "build": "Request one additional structure or structure form. The platform chooses a legal placement or a valid source building. A town hall is placed as an expansion. Gas buildings require an unoccupied geyser near a completed friendly base. Completes when construction or the structure morph starts.",
     "train": "count is the minimum number of additional target units. The platform trains, warps, hatches, morphs or merges them. A game batch may finish more than requested; Feedback then reports the requested count and the actual count. The request stays active until that minimum is met. Later losses do not reopen completed production.",
     "research": "Queued, active or completed research is ignored. The request completes on queue entry. Effects apply only after Research reports it completed. Reissue if the queue is lost.",
     "cancel": "Remove matching unstarted build, train, research or morph_townhall work using target_action and target. Optional count removes up to that quantity from the newest matching requests first; omit count to remove all matching unstarted work. Started or paid work remains without a refund.",
@@ -117,5 +119,10 @@ Review the current Observation and Changes. Each Action immediately reports its 
 
 # Replaceable default advice. A harness may swap PromptParts.decision_guidance
 # and keep the platform contract above.
-AGENT_GUIDANCE = """- Use Read or Knowledge tools when the current decision requires information omitted from the Brief Observation. Reuse information that remains valid.
+PLANNING_RULES = (
+    "When planning production, account for available resources, expected income, "
+    "supply, prerequisites, completion times and pending orders."
+)
+AGENT_GUIDANCE = f"""- Use Read or Knowledge tools when the current decision requires information omitted from the Brief Observation. Reuse information that remains valid.
+- {PLANNING_RULES}
 """

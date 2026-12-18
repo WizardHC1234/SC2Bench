@@ -453,6 +453,7 @@ class Environment:
                 "baseline_owned": baselines,
                 "known_upgrades": upgrades,
                 "researching": researching,
+                "townhalls": snapshot.info.get("structures") or (),
                 "idle_army": dict(idle_army),
                 "source_pool": dict(source_pool),
                 "group_army": deepcopy(observed_groups),
@@ -524,6 +525,7 @@ class Environment:
         receipts = self.task_manager.submit_decision(
             batch, game_time=snapshot.game_time_seconds, baseline_owned=baselines,
             known_upgrades=upgrades, researching=researching,
+            townhalls=snapshot.info.get("structures") or (),
             idle_army=self._idle_army_counts(snapshot),
             source_pool=self._idle_army_counts(snapshot, include_morph_reservations=False),
             group_army=self._outbound_group_counts(snapshot),

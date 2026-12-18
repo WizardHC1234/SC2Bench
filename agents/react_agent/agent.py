@@ -8,19 +8,30 @@ from agents.llm_agent.agent import (
 )
 from agents.llm_agent.client import make_llm_call
 from agents.llm_agent.config import llm_api_key, llm_base_url, llm_model
-from agents.llm_agent.tools import tool_schemas
 from sc2bench_env.adapters.llm import LLMAdapter
 from sc2bench_env.interface.agent import AgentInput, AgentStopped, AgentTurn
 from sc2bench_env.interface.tools import ToolCall, ToolResult
 
-from .prompts import DECISION_REMINDER, NO_TOOLS, POLICY_GUIDANCE, react_prompt_parts
+from .prompts import DECISION_REMINDER, NO_TOOLS, POLICY_GUIDANCE, gameplay_tool_schemas, react_prompt_parts
 
 
 DEFAULT_TEMPERATURE = 0.2
 
 
+def query_receipt(seen, call, result, rendered):
+    """Only abbreviate identical successful reads within the current decision."""
+    if result.status != "ok" or not call.name.startswith("query_"):
+        return rendered
+    key = (call.name, json.dumps(call.arguments, sort_keys=True))
+    if seen.get(key) == rendered:
+        return ("Frozen decision snapshot. Same result as the earlier query. "
+                "Submit any remaining actions or call advance alone.")
+    seen[key] = rendered
+    return rendered
+
+
 class ReActAgent(LLMAgent):
-    """Reuse transport/recording; allow interleaved tools and advance last."""
+    """Allow interleaved tools and require a separate reply to advance."""
 
     def __init__(self, call_llm, *, strategic_guidance: bool = False, **agent_options):
         super().__init__(call_llm, **agent_options)
@@ -39,11 +50,11 @@ class ReActAgent(LLMAgent):
 
         race = str(request.observation.game.race or "terran").strip().lower()
         adapter = LLMAdapter(race=race)
-        schemas = tool_schemas(request.tool_specs)
+        schemas = gameplay_tool_schemas(request.tool_specs)
         self._sent_tools = schemas
         failures, decision_calls = [], []
         response, attempt = {}, 1
-        seen_queries = set()
+        seen_queries = {}
 
         def context():
             result = self._turn_context(response, request, attempt, failures)
@@ -90,7 +101,7 @@ class ReActAgent(LLMAgent):
             if response.get("finish_reason") == "length":
                 problem = "The reply was truncated. None of these calls was submitted. Submit a complete tool reply."
             elif advances and advances != [len(calls) - 1]:
-                problem = "None of these calls was submitted. Call advance only once, as the final call in a reply."
+                problem = "None of these calls was submitted. Call advance alone in a separate reply."
             elif any(not isinstance(c.get("arguments"), dict) for c in calls):
                 problem = "None of these calls was submitted. Tool arguments must be JSON objects."
             if problem:
@@ -101,6 +112,14 @@ class ReActAgent(LLMAgent):
                 continue
 
             for index, call in enumerate(calls):
+                # Preserve the preceding receipts, but never submit an advance
+                # chosen before the model could see them.
+                if call.get("name") == "advance" and len(calls) > 1:
+                    self._reject_tool_reply([call], (
+                        "Game time is unchanged. Review the results above. Staged actions are retained. "
+                        "Make any corrections, then call advance alone."
+                    ))
+                    break
                 tool_call = ToolCall(str(call.get("name") or ""), deepcopy(call["arguments"]))
                 if self.verbose:
                     _print_block(
@@ -112,13 +131,7 @@ class ReActAgent(LLMAgent):
                     if not isinstance(result, ToolResult):
                         raise TypeError("invalid tool result")
                     rendered = adapter.render_tool_result(tool_call, result)
-                    if str(call.get("name")).startswith("query_"):
-                        key = (tool_call.name, json.dumps(tool_call.arguments, sort_keys=True))
-                        if key in seen_queries:
-                            rendered += ("\nFrozen decision snapshot: this query has already been read. "
-                                         "Repeating it does not advance time or finish pending work. "
-                                         "Call advance when this decision is complete.")
-                        seen_queries.add(key)
+                    rendered = query_receipt(seen_queries, tool_call, result, rendered)
                 except Exception as error:
                     # The callback may have applied the action before failing.
                     # Stop rather than replaying an action of unknown outcome.

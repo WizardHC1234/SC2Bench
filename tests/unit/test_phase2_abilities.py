@@ -43,12 +43,20 @@ def test_upgrade_command_center_to_orbital() -> None:
         [{"name": "morph_townhall", "arguments": {'target': "townhall_0", 'to': "orbital_command"}}, _wait(5)]
     )
     assert feedback.receipts[0].result == "accepted"
+    assert obs.structures[0]["morphing_to"] == "orbital_command"
+    from sc2bench_env.interface.tools import ToolCall
+    turn = env.begin_tool_turn()
+    repeat = turn.call(ToolCall("morph_townhall", {"target": "townhall_0", "to": "orbital_command"}))
+    assert repeat.status == "no_op"
+    assert repeat.data["effect"]["reason"] == "townhall_morph_in_progress"
+    turn.abort()
     for _ in range(20):
         obs, _, _, _ = drive(env, [_wait(5)])
         assert_obs_consistent(obs)
         if obs.orbital_count >= 1:
             break
     assert obs.orbital_count >= 1
+    assert "morphing_to" not in obs.structures[0]
     assert any(row["id"] == "townhall_0" and row["type"] == "orbital_command" for row in obs.structures)
     assert obs.scan_ready >= 1 or obs.mule_ready >= 1
     env.close()

@@ -6,8 +6,8 @@ from types import SimpleNamespace
 
 import pytest
 
-from agents.llm_agent.tools import tool_schemas
 from agents.react_agent import ReActAgent
+from agents.react_agent.prompts import gameplay_tool_schemas
 from agents.react_agent.compacting_agent import CompactingReActAgent
 from sc2bench_env import Environment
 from sc2bench_env.interface.agent import AgentInput
@@ -138,7 +138,43 @@ def test_disabled_compaction_sends_original_native_context(tmp_path, race):
     assert trial.messages == baseline.messages
     assert trial_result.calls == baseline_result.calls
     assert summaries.seen == []
-    assert all(request["tools"] == tool_schemas(tool_specs(race)) for request in trial_seen)
+    assert all(request["tools"] == gameplay_tool_schemas(tool_specs(race)) for request in trial_seen)
+
+
+@pytest.mark.parametrize("compact", [False, True])
+def test_deferred_advance_and_receipt_remain_in_full_decision_history(tmp_path, compact):
+    mixed = _reply(("train", {"target": "scv", "count": 1}),
+                   ("train", {"target": "scv", "count": 0}),
+                   ("advance", {"seconds": 30}))
+    model, seen = _model(mixed, _advance(), mixed, _advance(), _advance())
+    if compact:
+        agent = CompactingReActAgent(
+            model, trigger_tokens=1, keep_recent_decisions=1, token_counter=_tokens,
+            summarize_llm=SummaryModel(_summary()), audit_dir=None, verbose=False, skill_name="none",
+        )
+    else:
+        agent = ReActAgent(model, verbose=False, skill_name="none")
+    result = _play(agent, 3, record_dir=tmp_path)
+    assert [c.name for c in result.calls] == ["train", "train", "advance"] * 2 + ["advance"]
+    for i, request in enumerate(seen):
+        view = request["messages"]
+        _assert_valid_tool_pairs(view)
+        expected = [0, 1, 1, 2, 1 if compact else 2][i]
+        assert json.dumps(view).count("not_submitted") == expected
+        assert sum(len(m.get("tool_calls") or []) == 3 for m in view) == expected
+        if i and not (compact and i == 4):
+            previous = seen[i - 1]["messages"]
+            assert view[:len(previous)] == previous
+    latest = seen[-1]["messages"]
+    assert "Status: staged" in json.dumps(latest)
+    assert "Status: rejected" in json.dumps(latest)
+    assert "Status: decision_ready" in json.dumps(latest)
+    if compact:
+        assert "[Earlier game history]" in json.dumps(latest)
+    raw = json.loads((result.directory / "session.json").read_text(encoding="utf-8"))["messages"]
+    _assert_valid_tool_pairs(raw)
+    assert json.dumps(raw).count("not_submitted") == 2
+    assert sum(len(m.get("tool_calls") or []) == 3 for m in raw) == 2
 
 
 @pytest.mark.parametrize("delta,expected", [(-1, True), (0, True), (1, False)])
@@ -268,7 +304,8 @@ def test_summary_retires_complete_multi_call_decision_including_original_feedbac
     model, seen = _model(
         _reply(("query_unit_data", {"race": "terran", "names": ["scv"]}),
                ("train", {"target": "scv", "count": 1}),
-               ("advance", {"seconds": 1}), note="FULL_NATIVE_DECISION"),
+               ("advance", {"seconds": 30}), note="FULL_NATIVE_DECISION"),
+        _advance("Submit after reviewing the worker request."),
         _advance("CURRENT_NATIVE_DECISION"),
     )
     summaries = SummaryModel(_summary("Earlier worker was queued."))
@@ -281,9 +318,11 @@ def test_summary_retires_complete_multi_call_decision_including_original_feedbac
     assert [call.name for call in result.calls] == ["query_unit_data", "train", "advance", "advance"]
     source = summaries.seen[0]["messages"]
     retired = [message for message in source if message.get("tool_calls")]
-    assert len(retired) == 1 and len(retired[0]["tool_calls"]) == 3
+    assert [len(reply["tool_calls"]) for reply in retired] == [3, 1]
     feedback = [message for message in source if message.get("role") == "tool"]
-    assert len(feedback) == 3
+    assert len(feedback) == 4
+    assert "not_submitted" in feedback[2]["content"]
+    assert "Status: decision_ready" in feedback[3]["content"]
     assert any("Status: staged" in message["content"] for message in feedback)
     _assert_valid_tool_pairs(source)
     _assert_valid_tool_pairs(seen[-1]["messages"])

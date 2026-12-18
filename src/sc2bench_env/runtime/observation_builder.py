@@ -414,6 +414,8 @@ def build_protoss_view(*, snapshot, scout_demand=None) -> RaceObservationView:
     }
     if 'recall_ready' in info:
         abilities['recall_ready'] = _known_int(info['recall_ready'])
+    if isinstance(info.get('chrono_targets'), Mapping):
+        abilities['chrono_targets'] = dict(info['chrono_targets'])
     return RaceObservationView(
         abilities=abilities,
         scouting=_scout_row(snapshot, scout_demand, 'probe'),
@@ -427,7 +429,7 @@ def build_zerg_view(*, snapshot, scout_demand=None) -> RaceObservationView:
         'inject_ready': _known_int(info.get('inject_ready', 0)),
         'queen_energies': None if energies is None else list(energies),
     }
-    for key in ('inject_targets', 'spawn_creep_tumor_ready'):
+    for key in ('inject_targets', 'inject_queens', 'inject_pending', 'spawn_creep_tumor_ready'):
         if key in info:
             abilities[key] = _known_int(info[key])
     return RaceObservationView(
@@ -572,7 +574,9 @@ def available_targets(
         ):
             grouped["research"].append(spec.name)
         elif spec.action == "morph_townhall" and ready(spec.morph_from, exact=True) and prereqs_met(spec):
-            grouped["morph_townhall"].append(spec.name)
+            sources = [s for s in structures if isinstance(s, Mapping) and s.get("type") == spec.morph_from]
+            if not sources or any(not s.get("morphing_to") for s in sources):
+                grouped["morph_townhall"].append(spec.name)
     from sc2bench_env.catalog.presentation import ordered_target_names
 
     return {action: ordered_target_names(names, race=race, action=action)
@@ -794,6 +798,7 @@ def compact_production_priority(
         key = (
             row.get("action"), row.get("target"), row.get("to"),
             row.get("state"), row.get("waiting_for"), row.get("mechanism"),
+            row.get("shortfall"),
         )
         if key != previous_key:
             item = dict(row)

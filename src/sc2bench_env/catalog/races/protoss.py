@@ -142,7 +142,7 @@ PROTOSS_TARGETS: Tuple[TargetSpec, ...] = (
     ),
     _building(
         "assimilator",
-        description="Lets Probes harvest gas from a geyser. The platform requires a free geyser near a completed friendly Nexus.",
+        description="Lets Probes harvest gas from a geyser. The platform requires an unoccupied geyser near a completed friendly Nexus.",
         minerals=75,
         seconds=21,
         prerequisites=("nexus",),

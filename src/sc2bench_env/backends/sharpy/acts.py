@@ -68,6 +68,16 @@ _UPGRADE_SPECS = {
 }
 
 
+def townhall_morph_destination(unit) -> Optional[str]:
+    """The source building remains visible while its upgrade is running."""
+    for order in getattr(unit, "orders", ()):
+        ability = getattr(getattr(order, "ability", None), "id", None)
+        for name, (source, upgrade, _) in _UPGRADE_SPECS.items():
+            if unit.type_id == source and ability == upgrade:
+                return name
+    return None
+
+
 def _scan_hotspot_position(hotspot) -> Optional[Point2]:
     """Sharpy returns HeatArea.center despite annotating its API as Point2.
 
@@ -202,7 +212,7 @@ class ActScanZone(_ObservedAbilityAct):
 
 
 class ActMorphTownhall(ActBase):
-    """Morph a specific Command Center identified by stable structure id."""
+    """Morph a specific town hall identified by stable structure id."""
 
     def __init__(self, structure_id: str, to: str):
         super().__init__()
@@ -223,11 +233,7 @@ class ActMorphTownhall(ActBase):
         unit = self.ai.structures.find_by_tag(tag) if tag is not None else None
         if unit is None:
             return False
-        _source, ability, result_type = spec
-        return unit.type_id == result_type or any(
-            getattr(getattr(order, "ability", None), "id", None) == ability
-            for order in unit.orders
-        )
+        return unit.type_id == spec[2] or townhall_morph_destination(unit) == self.to
 
     async def execute(self) -> bool:
         if self._done or self.failure_reason:
@@ -382,6 +388,37 @@ def _has_buff(unit, buff) -> bool:
     return buff in (getattr(unit, "buffs", ()) or ())
 
 
+def pending_casts(ai, *actions):
+    """Read live acts so a second request sees reservations even in the same frame."""
+    return [cast for task in getattr(ai, "_macro_tasks", ())
+            if task.get("action") in actions and not task.get("_disabled")
+            for cast in [getattr(task.get("_act"), "_pending_cast", None)] if cast]
+
+
+def chrono_targets(ai):
+    reserved = {cast["target"] for cast in pending_casts(ai, "chrono_boost")}
+    return [building for building in ai.structures.ready
+            if building.type_id not in {UnitTypeId.PYLON, UnitTypeId.ASSIMILATOR}
+            and getattr(building, "orders", None)
+            and (building.type_id == UnitTypeId.NEXUS or getattr(building, "is_powered", True))
+            and building.tag not in reserved
+            and not _has_buff(building, BuffId.CHRONOBOOSTENERGYCOST)]
+
+
+def available_queens(ai, energy):
+    reserved = {cast["caster"] for cast in pending_casts(ai, "inject_larva", "spawn_creep_tumor")}
+    return [queen for queen in ai.units(UnitTypeId.QUEEN).ready
+            if queen.tag not in reserved and float(getattr(queen, "energy", 0) or 0) >= energy
+            and unit_available_for_background(queen, ai, require_group0=False)]
+
+
+def inject_targets(ai):
+    reserved = {cast["target"] for cast in pending_casts(ai, "inject_larva")}
+    return [hall for hall in ai.townhalls.ready
+            if getattr(hall, "tag", None) not in reserved
+            and not _has_buff(hall, BuffId.QUEENSPAWNLARVATIMER)]
+
+
 class ActChrono(_ObservedAbilityAct):
     """Spend one Nexus Chrono Boost on a structure the backend chooses."""
 
@@ -389,6 +426,7 @@ class ActChrono(_ObservedAbilityAct):
         super().__init__()
         self._done = False
         self.failure_reason: Optional[str] = None
+        self._target_checks = 0
 
     async def execute(self) -> bool:
         if self._done or self.failure_reason:
@@ -397,29 +435,34 @@ class ActChrono(_ObservedAbilityAct):
         if observed is not None:
             return observed
         used = getattr(self.ai, "unit_tags_received_action", set())
+        reserved = {cast["caster"] for cast in pending_casts(self.ai, "chrono_boost")}
         nexuses = [
             nexus for nexus in self.ai.structures(UnitTypeId.NEXUS).ready
-            if nexus.tag not in used and float(getattr(nexus, "energy", 0) or 0) >= _CHRONO_ENERGY
+            if nexus.tag not in used and nexus.tag not in reserved
+            and float(getattr(nexus, "energy", 0) or 0) >= _CHRONO_ENERGY
         ]
         if not nexuses:
             return False
         target = self._target()
         if target is None:
+            # Newly submitted production appears in native orders on a later frame.
+            # Allow two observations when an order may be starting, even when
+            # Chrono appears first in the submitted list.
+            if self._target_checks < 2 and any(
+                task.get("action") in {"train", "research"} and not task.get("_disabled")
+                and not task.get("_execution_error") for task in getattr(self.ai, "_macro_tasks", ())
+            ):
+                self._target_checks += 1
+                self.waiting_reason = "awaiting_chrono_target"
+                return False
             self.failure_reason = "no_chrono_target"
             return True
+        self.waiting_reason = None
         caster = min(nexuses, key=lambda nexus: nexus.distance_to(target))
         return self._queue_cast(caster, AbilityId.EFFECT_CHRONOBOOSTENERGYCOST, target, buff=BuffId.CHRONOBOOSTENERGYCOST)
 
     def _target(self):
-        skipped = {UnitTypeId.PYLON, UnitTypeId.ASSIMILATOR}
-        open_targets = []
-        for structure in self.ai.structures.ready:
-            if structure.type_id in skipped or _has_buff(structure, BuffId.CHRONOBOOSTENERGYCOST):
-                continue
-            open_targets.append(structure)
-        if not open_targets:
-            return None
-        working = [structure for structure in open_targets if getattr(structure, "orders", None)]
+        working = chrono_targets(self.ai)
         if not working:
             return None
         producing = [structure for structure in working if structure.type_id != UnitTypeId.NEXUS]
@@ -434,28 +477,33 @@ class ActInject(_ObservedAbilityAct):
         self._done = False
         self.failure_reason: Optional[str] = None
         self.waiting_reason = None
+        self._retried_lost_order = False
 
     async def execute(self) -> bool:
         if self._done or self.failure_reason:
             return True
+        pending = self._pending_cast
         observed = self._observe_cast()
+        if (self.failure_reason == "cast_effect_not_observed" and pending
+                and not self._retried_lost_order):
+            # A cancelled approach can lose its order before reaching cast range.
+            # Retry once only if the same Queen still has the energy and no order.
+            caster = next((q for q in self.ai.units(UnitTypeId.QUEEN).ready
+                           if q.tag == pending["caster"]), None)
+            if caster is not None and not caster.orders and caster.energy >= pending["energy"]:
+                self._retried_lost_order = True
+                self.failure_reason = None
+                return False
         if observed is not None:
             return observed
         self.waiting_reason = None
-        queens = [
-            queen for queen in self.ai.units(UnitTypeId.QUEEN).ready
-            if float(getattr(queen, "energy", 0) or 0) >= _INJECT_ENERGY
-            and unit_available_for_background(queen, self.ai, require_group0=False)
-        ]
+        queens = available_queens(self.ai, _INJECT_ENERGY)
         if not queens:
             self.waiting_reason = (
                 "queen_unavailable" if list(self.ai.units(UnitTypeId.QUEEN).ready) else "prerequisite:queen"
             )
             return False
-        halls = [
-            hall for hall in self.ai.townhalls.ready
-            if not _has_buff(hall, BuffId.QUEENSPAWNLARVATIMER)
-        ]
+        halls = inject_targets(self.ai)
         if not halls:
             self.failure_reason = "no_inject_target"
             return True
@@ -513,11 +561,7 @@ class ActSpawnCreepTumor(_ObservedAbilityAct):
         for tumor, point in self._free_spreaders:
             if tumor.tag not in used:
                 return self._queue_cast(tumor, AbilityId.BUILD_CREEPTUMOR_TUMOR, point, unit_types=(UnitTypeId.CREEPTUMOR, UnitTypeId.CREEPTUMORQUEEN, UnitTypeId.CREEPTUMORBURROWED))
-        queens = [
-            queen for queen in self.ai.units(UnitTypeId.QUEEN).ready
-            if float(getattr(queen, "energy", 0) or 0) >= _TUMOR_ENERGY
-            and unit_available_for_background(queen, self.ai, require_group0=False)
-        ]
+        queens = available_queens(self.ai, _TUMOR_ENERGY)
         if not queens:
             self.waiting_reason = (
                 "queen_unavailable" if list(self.ai.units(UnitTypeId.QUEEN).ready) else "prerequisite:queen"

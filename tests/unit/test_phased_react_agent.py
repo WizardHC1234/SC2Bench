@@ -120,7 +120,7 @@ def test_query_and_action_phases_can_be_skipped_for_plain_waiting():
 def test_queries_and_corrections_remain_available_after_action_feedback():
     with _decision() as state:
         def correct(messages, _schemas):
-            assert "Unfinished: 0 -> 3" in _tool_texts(messages)[-1]
+            assert "Unstarted: 0 -> 3" in _tool_texts(messages)[-1]
             return _reply(("query_production_state", {}))
 
         model, seen = _script(

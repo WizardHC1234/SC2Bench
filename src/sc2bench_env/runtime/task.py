@@ -81,6 +81,7 @@ class Demand:
     mechanism: str = ""
     production_batch_size: int = 1
     in_flight: Optional[int] = None  # Exact queued production when backend reports it.
+    shortfall: Optional[dict] = None  # Next batch's available/required budget at the last observation.
     waiting_for: Optional[str] = None
     failure_reason: Optional[str] = None
     end_reason: Optional[str] = None

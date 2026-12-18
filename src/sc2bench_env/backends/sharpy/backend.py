@@ -12,6 +12,7 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 from uuid import uuid4
 
 from sc2bench_env.backends.base import Backend, BackendSnapshot
+from sc2bench_env.backends.sharpy.resource_feedback import ObservationBudget, ProductionCost
 from sc2bench_env.backends.sharpy.structures import StructureRegistry
 from sc2bench_env.backends.sharpy.zones import ZoneRegistry
 from sc2bench_env.interface.config import EpisodeConfig
@@ -74,6 +75,7 @@ class _Bridge:
     in_progress_research: Dict[str, int] = field(default_factory=dict)
     macro_errors: Dict[str, str] = field(default_factory=dict)
     waiting_reasons: Dict[str, str] = field(default_factory=dict)
+    production_costs: Dict[str, ProductionCost] = field(default_factory=dict)
     native_command_errors: Dict[Tuple[str, int, int], int] = field(default_factory=dict)
     act_completed: Dict[str, int] = field(default_factory=dict)
     active_task_ids: List[str] = field(default_factory=list)
@@ -230,6 +232,7 @@ class _Bridge:
         in_progress_research: Dict[str, int],
         macro_errors: Dict[str, str],
         waiting_reasons: Optional[Dict[str, str]] = None,
+        production_costs: Optional[Dict[str, ProductionCost]] = None,
         act_completed: Optional[Dict[str, int]] = None,
         scout_progress: Optional[Dict[str, Any]] = None,
         combat_progress: Optional[Dict[str, Any]] = None,
@@ -255,6 +258,7 @@ class _Bridge:
             self.in_progress_research = dict(in_progress_research)
             self.macro_errors = dict(macro_errors)
             self.waiting_reasons = dict(waiting_reasons or {})
+            self.production_costs = dict(production_costs or {})
             if act_completed is not None:
                 self.act_completed = dict(act_completed)
 
@@ -671,6 +675,9 @@ class SharpyBackend(Backend):
             # Remaining en-route slots per target, consumed by earliest demands.
             en_route_left = dict(en_route)
             in_prod_left = dict(self._bridge.in_production_units)
+            snapshot = self._bridge.snapshot
+            budget = ObservationBudget(snapshot.minerals, snapshot.vespene,
+                                       max(0, snapshot.supply_cap - snapshot.supply_used))
 
             # submit() already publishes order_index order. Living baselines
             # can decrease after casualties and must never reorder demands.
@@ -690,6 +697,7 @@ class SharpyBackend(Backend):
                 state: Optional[DemandState] = None
                 waiting_for: Optional[str] = self._bridge.waiting_reasons.get(task_id)
                 assigned_in_prod: Optional[int] = None
+                unpaid_remainder = False
                 transfer_ids = []
                 if failure:
                     state = DemandState.FAILED
@@ -712,10 +720,15 @@ class SharpyBackend(Backend):
                     in_prod = min(max(0, birth_goal - peak), int(in_prod_left.get(target, 0)))
                     in_prod_left[target] = max(0, int(in_prod_left.get(target, 0)) - in_prod)
                     assigned_in_prod = in_prod
+                    unpaid_remainder = peak + in_prod < birth_goal
                     if peak >= birth_goal:
                         state = DemandState.COMPLETED
                     elif in_prod > 0:
                         state = DemandState.IN_PRODUCTION
+                        if not unpaid_remainder:
+                            # Busy slots now belong to this paid order. Only
+                            # unstarted units can have a scheduling blocker.
+                            waiting_for = None
                     else:
                         state = DemandState.WAITING_TO_START
                 elif action == "research":
@@ -723,6 +736,7 @@ class SharpyBackend(Backend):
                         state = DemandState.COMPLETED
                     elif int(self._bridge.in_progress_research.get(target, 0)) > 0:
                         state = DemandState.IN_PROGRESS
+                        waiting_for = None
                     else:
                         state = DemandState.WAITING_TO_START
                 elif action in {"scan", "call_mule", "supply_drop", "chrono_boost", "inject_larva", "spawn_creep_tumor"}:
@@ -776,7 +790,24 @@ class SharpyBackend(Backend):
                 else:
                     state = DemandState.WAITING_TO_START
 
+                # The native frame arrives before the next scheduling pass.
+                # Reconcile paid/completed work first, then project only the
+                # outstanding holds in submission order. Never issue an order.
                 details = {}
+                cost = self._bridge.production_costs.get(task_id)
+                if cost is not None:
+                    if state == DemandState.WAITING_TO_START or unpaid_remainder:
+                        available = (budget.minerals, budget.vespene, budget.supply)
+                        waiting_for = budget.check_and_reserve(cost)
+                        if waiting_for:
+                            details["shortfall"] = {
+                                name: [left, need]
+                                for name, left, need in zip(("minerals", "gas", "supply"), available, cost)
+                                if left < need and (name == "supply") == (waiting_for == "supply")
+                            }
+                    elif state == DemandState.WORKER_EN_ROUTE:
+                        budget.check_and_reserve(cost)
+
                 if action == "combat" and transfer_ids:
                     details["applied_transfer_ids"] = list(transfer_ids)
                 if action == "scout" and state in {DemandState.COMPLETED, DemandState.FAILED}:
@@ -922,6 +953,7 @@ class SharpyBackend(Backend):
                 "in_progress_research": dict(bridge.in_progress_research),
                 "macro_errors": dict(bridge.macro_errors),
                 "waiting_reasons": dict(bridge.waiting_reasons),
+                "production_costs": dict(bridge.production_costs),
                 "native_command_errors": dict(bridge.native_command_errors),
                 "zone_registry": deepcopy(bridge.zone_registry),
                 "structure_registry": deepcopy(bridge.structure_registry),
@@ -949,6 +981,7 @@ class SharpyBackend(Backend):
             bridge.in_progress_research = dict(state.get("in_progress_research") or {})
             bridge.macro_errors = dict(state.get("macro_errors") or {})
             bridge.waiting_reasons = dict(state.get("waiting_reasons") or {})
+            bridge.production_costs = dict(state.get("production_costs") or {})
             if "zone_registry" in state:
                 bridge.zone_registry = deepcopy(state["zone_registry"])
             if "structure_registry" in state:

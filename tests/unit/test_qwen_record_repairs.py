@@ -138,7 +138,7 @@ def test_route_error_explains_double_encoded_array_without_accepting_it():
 def test_worker_travel_state_survives_resource_blocker_in_brief():
     text = '\n'.join(brief_priority_lines([dict(action='build', target='command_center',
         remaining=1, state='worker_en_route', cancellable_count=0, waiting_for='resources')]))
-    assert 'worker travelling' in text and 'waiting for resource budget unavailable' in text
+    assert 'worker travelling' in text and 'Blocked: resource budget unavailable' in text
 
 
 def test_native_errors_are_grouped_drained_and_visible_in_model_feedback():

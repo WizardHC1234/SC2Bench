@@ -113,8 +113,8 @@ def test_partial_production_remains_full_per_order_and_unknown_is_not_zero():
     assert "1. train marine; remaining 6; paid 3; unstarted 3" in text
     assert "2. train marine; remaining 8; paid unknown; unstarted unknown" in text
     assert text.count("Status: production active") == 2
-    assert "resource budget unavailable (including earlier spending priority)" in text
-    assert "Status: worker travelling; waiting: unknown" in text
+    assert "resource budget unavailable" in text and "earlier spending priority" not in text
+    assert "Status: construction not started (worker travelling); waiting: unknown" in text
     assert rows == original
 
 

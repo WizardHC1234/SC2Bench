@@ -508,6 +508,12 @@ def _training_capacity(spec, rows, observation, *, race, larva):
         yield dict(target=spec.name, facility=name, free_slots=free, capacity=total)
 
 
+def production_stockpile(observation):
+    """Actual decision-start values, before any projected queue spending."""
+    economy = observation.get("economy") or {}
+    return {key: economy[key] for key in ("minerals", "vespene", "supply_left") if key in economy}
+
+
 def query_production_state(
     observation: Mapping[str, Any],
     *,
@@ -544,13 +550,14 @@ def query_production_state(
             not target_filter or target in work_targets
         )
 
-    priority = [
-        dict(row) for row in observation.get("production_priority") or []
+    matches = [
+        (position, dict(row)) for position, row in enumerate(observation.get("production_priority") or [], 1)
         if isinstance(row, Mapping)
         and (wanted(str(row.get("action") or ""), str(row.get("target") or ""))
              or str(row.get("to") or "") in work_targets
              and (not action_filter or row.get("action") in action_filter))
     ]
+    priority = [row for _, row in matches]
     detail_targets = set(target_filter)
     detail_targets.update(str(row["to"]) for row in priority
                           if row.get("target") in target_filter and row.get("to"))
@@ -636,6 +643,10 @@ def query_production_state(
         "observed_work": observed_work,
         "larva_available": larva_available if not target_filter or "larva" in related_facilities else None,
     }
+    if any(row.get("shortfall") for row in priority):
+        result["stockpile"] = production_stockpile(observation)
+    if action_filter or target_filter:
+        result["queue_positions"] = [position for position, _ in matches]
     rows = {row.get("facility"): row for row in capacity or ()}
     compatible = [entry for spec in specs if spec.action == "train"
                   and (not action_filter or "train" in action_filter)

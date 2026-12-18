@@ -10,8 +10,9 @@ import json
 from pathlib import Path
 import time
 
-from agents.llm_agent.tools import tool_schemas
-from agents.react_agent.prompts import PLANNING_GUIDANCE, POLICY_GUIDANCE, guidance_settings, planning_prompt_parts
+from agents.react_agent.prompts import (
+    PLANNING_GUIDANCE, POLICY_GUIDANCE, gameplay_tool_schemas, guidance_settings, planning_prompt_parts,
+)
 from sc2bench_env.adapters.llm import LLMAdapter
 from sc2bench_env.catalog.knowledge import bound_snapshot, game_data, record_fields
 from sc2bench_env.interface.platform_prompt import render_prompt
@@ -191,7 +192,7 @@ def run_initialization(request, call_llm, directory, *, episode_instance,
     with game_data(snapshot):
         contract = render_prompt(planning_prompt_parts(race, strategic_guidance=strategic_guidance))
         knowledge = record_fields()
-    gameplay = tool_schemas([s for s in request.tool_specs if s.kind != "knowledge"])
+    gameplay = gameplay_tool_schemas([s for s in request.tool_specs if s.kind != "knowledge"])
     messages = [{"role": "system", "content": SYSTEM_PROMPT + contract},
                 {"role": "user", "content": USER_PROMPT.format(
                     match=json.dumps(match, ensure_ascii=False), economy=economy,

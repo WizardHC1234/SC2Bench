@@ -28,6 +28,10 @@ def label(key):
         "mule_target_count": "Eligible mineral lines for MULEs",
         "supply_drop_targets": "Supply depots eligible for supply drop",
         "chrono_ready": "Nexuses with Chrono energy",
+        "chrono_targets": "Eligible Chrono Boost targets",
+        "inject_queens": "Available Queens for Inject",
+        "inject_targets": "Eligible town halls for Inject",
+        "inject_pending": "Pending injections",
         "recall_ready": "Main Nexus with Recall energy",
         "spawn_creep_tumor_ready": "Available creep tumor casters",
     }
@@ -42,9 +46,26 @@ def counts(items):
     return ", ".join(f"{name} {value(count)}" for name, count in sorted(items.items())) or "none"
 
 
+def completed_buildings(items):
+    """Zone building counts include structures still under construction."""
+    pending = items.get("under_construction") or {}
+    return {name: n - pending.get(name, 0) for name, n in (items.get("buildings") or {}).items()
+            if n > pending.get(name, 0)}
+
+
 def content(items):
     if items is None:
         return "unknown"
+    if "under_construction" in items:
+        parts = []
+        if items.get("units"):
+            parts.append("units in this zone: " + counts(items["units"]))
+        ready = completed_buildings(items)
+        if ready:
+            parts.append("completed buildings: " + counts(ready))
+        if items["under_construction"]:
+            parts.append("under construction: " + counts(items["under_construction"]))
+        return "; ".join(parts) or "none"
     parts = [f"{key}: {counts(items.get(key))}" for key in ("units", "buildings")
              if items.get(key) is None or items.get(key)]
     return "; ".join(parts) or "none"
@@ -56,7 +77,7 @@ def fields(items, indent=""):
     for key, item in items.items():
         title = label(key)
         if isinstance(item, dict):
-            if key in {"requested", "available", "missing", "units", "alive"} and all(
+            if key in {"requested", "available", "missing", "units", "alive", "chrono_targets"} and all(
                     isinstance(number, (int, float)) for number in item.values()):
                 lines.append(f"{indent}{title}: {counts(item)}")
                 continue
@@ -124,7 +145,7 @@ def resource_lines(rows):
                 f"minerals {resource_amount(row.get('minerals_remaining'))}; "
                 f"vespene {resource_amount(row.get('vespene_remaining'))}; "
                 f"own gas structures {value(row.get('owned_gas_structure_count'))}; "
-                f"free geysers {value(row.get('available_geyser_slots'))}"
+                f"unoccupied geysers {value(row.get('available_geyser_slots'))}"
             )
             lines.extend(extras(row, {
                 "zone_id", "minerals_remaining", "vespene_remaining",
@@ -138,7 +159,7 @@ def resource_lines(rows):
                             for item in (remaining, initial))
         return f"depleted ({rendered})" if resource_depleted(remaining) else rendered
     lines = ["Base resources (remaining/initial; ? = unknown):",
-             "Zone | Minerals | Vespene gas | Geyser slots | Owned gas structures | Available geyser slots | Resource visibility"]
+             "Zone | Minerals | Vespene gas | Geyser slots | Owned gas structures | Unoccupied geysers | Resource visibility"]
     known = {"zone_id", "minerals_remaining", "minerals_initial", "vespene_remaining",
              "vespene_initial", "geyser_slots", "owned_gas_structure_count",
              "available_geyser_slots", "resource_visibility"}
@@ -271,6 +292,14 @@ def combat_lines(groups):
     return lines
 
 
+def _supply_status(economy):
+    cap, left = economy.get("supply_cap"), economy.get("supply_left")
+    if cap == 200:
+        status = "Maximum supply reached" if left == 0 else "Cap at maximum"
+        return f" | {status}. Supply providers cannot raise the cap above 200."
+    return "; SUPPLY BLOCKED" if type(left) is int and left <= 0 else ""
+
+
 def brief_economy_lines(economy, *, race="terran"):
     """Account balances and harvesting rates. Unmined deposits belong to zones."""
     if not isinstance(economy, dict):
@@ -278,14 +307,13 @@ def brief_economy_lines(economy, *, race="terran"):
     worker_name = {
         "terran": "SCVs", "protoss": "Probes", "zerg": "Drones",
     }.get(race, "workers")
-    supply_blocked = type(economy.get("supply_left")) is int and economy.get("supply_left") <= 0
     return [
         f"Current stockpile: {value(economy.get('minerals'))} minerals, {value(economy.get('vespene'))} gas",
         f"Collection rate: {value(economy.get('mineral_income_per_minute'))} minerals/min, "
         f"{value(economy.get('vespene_income_per_minute'))} gas/min",
         f"Supply: {value(economy.get('supply_used'))}/{value(economy.get('supply_cap'))} | "
         f"Available: {value(economy.get('supply_left'))}"
-        + ("; SUPPLY BLOCKED" if supply_blocked else ""),
+        + _supply_status(economy),
         f"Army supply (including production): {value(economy.get('army_supply'))}",
         f"Workers: {value(economy.get('worker_count'))} {worker_name} | "
         f"Workers not gathering: {value(economy.get('workers_other'))}",
@@ -337,7 +365,11 @@ def brief_combat_lines(groups):
         lines.extend(clear_search_lines(row))
         if group == "group_0":
             free = row.get("alive") if "alive" in row else row.get("free")
-            lines.append(f"  Free: {counts(free)}")
+            from sc2bench_env.interface.races import deployment_counts
+            general, restricted = deployment_counts(free)
+            lines.append(f"  Available for deployment: {counts(general)}")
+            if restricted:
+                lines.append(f"  Defense only: {counts(restricted)}")
             if row.get("unavailable"):
                 lines.append(f"  Unavailable: {counts(row.get('unavailable'))}")
         elif "alive" in row:
@@ -432,7 +464,7 @@ def brief_zone_lines(zones, base_resources=(), *, located=()):
                 f"  Remaining resource deposits: minerals {resource_amount(site.get('minerals_remaining'))}, "
                 f"gas {resource_amount(site.get('vespene_remaining'))}"
             )
-            lines[-1] += f" | Free geysers: {value(site.get('available_geyser_slots'))}"
+            lines[-1] += f" | Unoccupied geysers: {value(site.get('available_geyser_slots'))}"
         elif owner == "self":
             lines.append("  Remaining resource deposits: unknown")
     return lines
@@ -519,8 +551,16 @@ def brief_infrastructure(buildings, zones):
     return lines, located
 
 
+def _cast_status(casters, targets):
+    if casters == 0 or targets == 0:
+        return "unavailable"
+    if casters is None or targets is None:
+        return "unknown"
+    return "available"
+
+
 def brief_ability_lines(abilities, race):
-    if race != "terran" or not abilities:
+    if not abilities:
         return section("abilities", abilities, race=race)
     data = dict(abilities)
     lines = []
@@ -529,9 +569,23 @@ def brief_ability_lines(abilities, race):
         lines.append("Orbital energies: " + (
             (", ".join(map(value, energies)) or "none") if isinstance(energies, (list, tuple))
             else value(energies)))
-    if "scan_ready" in data and "mule_ready" in data:
-        lines.append(f"Orbitals with enough energy: scan {value(data.pop('scan_ready'))}, "
-                     f"call_mule {value(data.pop('mule_ready'))}")
+    if race == "terran" and "mule_ready" in data:
+        ready = data.pop("mule_ready")
+        targets = data.pop("mule_target_count", None)
+        lines.append(f"call_mule: {_cast_status(ready, targets)} | Orbitals with enough energy: "
+                     f"{value(ready)} | Eligible mineral lines: {value(targets)}")
+    elif race == "protoss" and "chrono_ready" in data:
+        ready = data.pop("chrono_ready")
+        targets = data.pop("chrono_targets", None)
+        total = sum(targets.values()) if targets is not None else None
+        lines.append(f"chrono_boost: {_cast_status(ready, total)} | Nexuses with enough energy: "
+                     f"{value(ready)} | Eligible targets: {counts(targets)}")
+    elif race == "zerg" and "inject_queens" in data and "inject_targets" in data:
+        queens = data.pop("inject_queens")
+        targets = data.pop("inject_targets")
+        data.pop("inject_ready", None)
+        lines.append(f"inject_larva: {_cast_status(queens, targets)} | Available Queens: "
+                     f"{value(queens)} | Eligible town halls: {value(targets)}")
     if data:
         lines.extend(section("abilities", data, race=race))
     return lines or ["none"]
@@ -626,107 +680,69 @@ def brief_forces_lines(data, *, race="terran"):
     return lines or ["none"]
 
 
-def brief_priority_lines(data):
-    if not data:
-        return ["none"]
-    request_count = sum(int(row.get("request_count", 1)) for row in data if isinstance(row, dict))
-    remaining_values = [
-        row.get("remaining") for row in data
-        if isinstance(row, dict) and type(row.get("remaining")) is int
-    ]
-    cancellable_values = [
-        row.get("cancellable_count") for row in data
-        if isinstance(row, dict) and type(row.get("cancellable_count")) is int
-    ]
-    unknown_cancellable = sum(
-        isinstance(row, dict) and row.get("cancellable_count") is None
-        for row in data
-    )
-    blocked = {}
-    for row in data:
-        if not isinstance(row, dict):
-            continue
-        reason = row.get("waiting_for")
-        if not isinstance(reason, str) or not reason:
-            continue
-        if reason == "supply":
-            category = "supply"
-        elif reason in {"minerals", "vespene", "minerals_and_vespene", "resources"}:
-            category = {
-                "minerals": "minerals", "vespene": "gas",
-                "minerals_and_vespene": "minerals+gas", "resources": "resources",
-            }[reason]
-        elif reason == "energy":
-            category = "energy"
-        elif reason.startswith("prerequisite:"):
-            category = "prerequisites"
-        elif reason in {
-            "producer_busy", "production_slot", "producer_unavailable",
-            "producer_techlab_unavailable", "waiting_for_queue",
-        }:
-            category = "production"
-        elif reason.startswith("builder_unavailable:") or reason in {
-            "no_available_geyser", "addon_host_unavailable", "addon_host_busy",
-            "source_unit_reserved", "source_unit_unavailable",
-        }:
-            category = "availability"
+def production_wait(row, economy=None, *, queue_edited=False):
+    """Explain each missing input without displaying a projected budget as game stock."""
+    reason = row.get("waiting_for")
+    limits = row.get("shortfall")
+    if not limits:
+        return "Blocked: " + blocker_text(reason)
+    fields = {"minerals": "minerals", "gas": "vespene", "supply": "supply_left"}
+    basis = ""
+    if row.get("action") == "train":
+        basis = " per batch" if (row.get("production_batch_size") or 1) > 1 else " per unit"
+    parts = []
+    for name, (available, required) in limits.items():
+        stock = (economy or {}).get(fields[name])
+        if isinstance(stock, (int, float)) and available < required <= stock:
+            if queue_edited:
+                parts.append(f"{name} (higher-priority requests at decision start, queue since edited)")
+            else:
+                parts.append(f"{name} due to higher-priority requests")
         else:
-            category = "other"
-        amount = (
-            row.get("waiting_to_produce")
-            if row.get("action") == "train" else row.get("cancellable_count")
-        )
-        if type(amount) is not int:
-            amount = row.get("remaining")
-        if type(amount) is int and amount > 0:
-            blocked[category] = blocked.get(category, 0) + amount
-    lines = [
-        f"{request_count} requests"
-        + (f" grouped into {len(data)} lines" if request_count != len(data) else "")
-        + (f"; {sum(remaining_values)} items remaining" if remaining_values else ""),
-    ]
-    cancellable_total = sum(cancellable_values)
-    if cancellable_total > 0 or unknown_cancellable:
-        cancellable_text = f"Unstarted and cancellable: {cancellable_total}"
-        if unknown_cancellable:
-            cancellable_text += f"; unknown for {unknown_cancellable} grouped lines"
-        lines.append(cancellable_text)
-    if blocked:
-        causes = {
-            "minerals": "mineral budget", "gas": "gas budget", "minerals+gas": "mineral and gas budget",
-            "resources": "resource budget", "production": "production capacity",
-            "availability": "a producer, worker or site", "other": "other conditions",
-        }
-        lines.append("Blocked items: " + "; ".join(
-            f"{amount} awaiting {causes.get(name, name)}" for name, amount in blocked.items()
-        ))
+            parts.append(f"{name} ({required:g} required{basis})")
+    return "Waiting for " + " and ".join(parts)
+
+
+def brief_priority_lines(data, *, economy=None):
+    """Show each queue entry in priority order, keeping the paid/unstarted split."""
+    if not data:
+        return ["Production queue: none"]
+    lines = ["Production queue (highest priority first):"]
     for index, row in enumerate(data, 1):
         target = value(row.get("target"))
         if row.get("to"):
-            target += " -> " + value(row.get("to"))
+            target += " -> " + value(row["to"])
         remaining = row.get("remaining")
         qty = f" x{remaining}" if type(remaining) is int else ""
-        summary = []
-        if row.get("action") != "train" and row.get("state") not in {None, "", "unknown"}:
-            summary.append(execution_state_text(row["state"]))
-        if row.get("action") == "train":
-            summary.append(f"paid {value(row.get('in_production'))}")
-            summary.append(f"unstarted {value(row.get('waiting_to_produce'))}")
-        cancellable = row.get("cancellable_count")
-        if type(cancellable) is int and cancellable > 0:
-            summary.append(f"cancellable {cancellable}")
-        waiting_for = row.get("waiting_for")
-        blocker = blocker_text(waiting_for)
+        parts = [f"{index}. {value(row.get('action'))} {target}{qty}"]
         state = row.get("state")
+        unstarted = None
+        if row.get("action") == "train":
+            paid = row.get("in_production")
+            unstarted = row.get("waiting_to_produce")
+            if paid:
+                parts.append(f"In production: {paid}")
+            if paid is None or unstarted is None:
+                parts.append("Production split unknown")
+        elif state == "waiting_to_start":
+            unstarted = remaining
+        elif state not in {None, "", "unknown", "failed"}:
+            parts.append(execution_state_text(state))
+        if unstarted:
+            parts.append(f"Unstarted: {unstarted}")
+        cancellable = row.get("cancellable_count")
+        if cancellable is None and "cancellable_count" in row:
+            parts.append("Cancellable: unknown")
+        elif cancellable and cancellable != unstarted:
+            parts.append(f"Cancellable: {cancellable}")
+        elif cancellable == 0 and unstarted:
+            parts.append("Not cancellable")
+        waiting_for = row.get("waiting_for")
         if state == "failed":
-            summary.append(f"FAILED; reason: {blocker}")
-        elif waiting_for not in {None, "", "unknown"}:
-            summary.append(f"waiting for {blocker}")
-        elif state not in {None, "", "unknown"} and row.get("action") == "train":
-            summary.append(execution_state_text(state))
-        lines.append(
-            f"{index}. {value(row.get('action'))} {target}{qty}: " + "; ".join(summary)
-        )
+            parts.append(f"Failed: {blocker_text(waiting_for)}")
+        elif waiting_for not in {None, "", "unknown"} and unstarted != 0:
+            parts.append(production_wait(row, economy))
+        lines.append(" | ".join(parts))
     return lines
 
 
@@ -787,6 +803,8 @@ def brief_change_lines(events, priority, mule_arrivals):
         elif kind == "group_order_updated" and row.get("action") == "combat" and row.get("target") and (
                 row.keys() == {"type", "group", "action", "style", "target"}):
             lines.append(f"{row['group']} {row['style']} order updated to {row['target']}")
+        elif kind == "morph_townhall" and row.get("target") and row.get("to"):
+            lines.append(f"Town hall morph started: {row['target']} -> {row['to']}")
         elif kind == "call_mule" and len(row) == 1:
             if not mule_arrivals:
                 lines.append("call_mule: cast confirmed")
@@ -825,6 +843,8 @@ def event_lines(events, *, omit_types=(), historical=False, production_priority=
             pending = _pending_build_count(target, production_priority)
             if pending:
                 lines.append(f"{index}. build_status{stamp}")
+                if target in {"command_center", "nexus", "hatchery"} and row.get("reason") == "CouldntReachTarget":
+                    lines.append(f"  Builder could not reach the expansion site ({row.get('count', 1)} failed attempts).")
                 lines.append(f"  {target} x{pending} is still active. The platform handles placement retries "
                              f"automatically. No resubmission needed. A new build would request another {target}.")
                 continue
@@ -869,11 +889,12 @@ def blocker_text(reason):
     if not isinstance(reason, str):
         return value(reason)
     explanations = {
-        "no_available_geyser": "no eligible free geyser at a ready own base",
-        "resources": "resource budget unavailable (including earlier spending priority)",
-        "minerals": "mineral budget (after earlier requests)",
-        "vespene": "gas budget (after earlier requests)",
-        "minerals_and_vespene": "mineral and gas budget (after earlier requests)",
+        "no_available_geyser": "no eligible unoccupied geyser near a completed friendly base",
+        "awaiting_chrono_target": "an active production or research order to appear",
+        "resources": "resource budget unavailable",
+        "minerals": "mineral budget",
+        "vespene": "gas budget",
+        "minerals_and_vespene": "mineral and gas budget",
         "supply": "insufficient available supply",
         "energy": "insufficient available energy",
         "producer_busy": "all compatible production lanes are currently occupied",
@@ -980,7 +1001,7 @@ def execution_state_text(state):
     """Explain reported phases only; never infer counts or completion."""
     return {
         "waiting_to_start": "not started",
-        "worker_en_route": "worker travelling",
+        "worker_en_route": "construction not started (worker travelling)",
         "under_construction": "construction underway",
         "in_production": "production active",
         "in_progress": "execution active",
@@ -1170,11 +1191,10 @@ def section(key, data, *, production_priority=None, buildings=None, training=Non
             "protoss": "Probes",
             "zerg": "Drones",
         }.get(race, "workers")
-        supply_blocked = type(data.get("supply_left")) is int and data.get("supply_left") <= 0
         return [f"Minerals: {value(data.get('minerals'))}; Vespene gas: {value(data.get('vespene'))}",
                 f"Supply: {value(data.get('supply_used'))}/{value(data.get('supply_cap'))}; "
                 f"Available supply: {value(data.get('supply_left'))}; Army supply: {value(data.get('army_supply'))}"
-                + ("; SUPPLY BLOCKED" if supply_blocked else ""),
+                + _supply_status(data),
                 f"Workers ({worker_name}): {value(data.get('worker_count'))}",
                 f"Mineral workers: {value(data.get('workers_on_minerals'))} / saturation "
                 f"{value(data.get('mineral_worker_saturation'))}",
@@ -1291,7 +1311,10 @@ def section(key, data, *, production_priority=None, buildings=None, training=Non
                  "bunker_garrison": "Bunker garrison"}
         return [f"{names.get(name, label(name))}: {counts(item)}" for name, item in data.items()]
     if key == "structures":
-        return table(data, [("Object ID", "id"), ("Type", "type")])
+        columns = [("Object ID", "id"), ("Type", "type")]
+        if any(row.get("morphing_to") for row in data):
+            columns.append(("Morphing to", "morphing_to", lambda name: name or "-"))
+        return table(data, columns)
     if key == "research":
         return [f"{name}: {value(status)}" for name, status in data.items()]
     if key == "combat":

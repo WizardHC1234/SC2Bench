@@ -34,6 +34,19 @@ def entity(tag, raw="ZERGLING", *, name="Zergling", structure=False,
               passengers=list(passengers or []))
 
 
+def test_own_building_status_splits_counts_without_changing_enemy_inventory():
+    from sc2bench_env.interface.observation_text import content
+    complete = entity(1, "COMMANDCENTER", structure=True)
+    partial = entity(2, "COMMANDCENTER", structure=True)
+    complete.build_progress, partial.build_progress = 1, 0.42
+    buildings = [complete, partial, partial]
+    own = summarize_entities(buildings, Adapter(), own=True)
+    assert own["buildings"] == {"command_center": 2}
+    assert own["under_construction"] == {"command_center": 1}
+    assert content(own) == "completed buildings: command_center 1; under construction: command_center 1"
+    assert "under_construction" not in summarize_entities(buildings, Adapter())
+
+
 def test_own_contents_include_structures_forms_and_loaded_passengers_once():
     passenger = entity(3, "SIEGETANKSIEGED", name="Siege Tank (Sieged)")
     transport = entity(2, "MEDIVAC", name="Medivac", passengers=[passenger])

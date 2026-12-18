@@ -31,12 +31,13 @@ def test_queue_includes_prior_staged_work_and_cancel_without_advancing(tmp_path,
         assert env.backend.snapshot().game_time_seconds == 0
         text = LLMAdapter(race=race).render_tool_result(ToolCall("train", {"target": worker, "count": 2}), result)
         assert f"Status: staged | train {worker} x2" in text
-        assert "Unfinished: 3 -> 5" in text
+        assert "Living: 12 | In production: 0 | Unstarted: 3 -> 5" in text
         assert f"1. train {worker} x3 | Staged | Cancellable: 3" in text
         assert f"2. train {worker} x2 | Staged (+2) | Cancellable: 2" in text
         cancel_text = LLMAdapter(race=race).render_tool_result(ToolCall("cancel", {}), cancelled)
         assert f"cancel train {worker}" in cancel_text
         assert "Unstarted: 5 -> 3 (removed 2)" in cancel_text
+        assert "returns no resources" in cancel_text
         assert f"1. train {worker} x3 | Staged" in cancel_text and "(+" not in cancel_text
     finally:
         env.close()

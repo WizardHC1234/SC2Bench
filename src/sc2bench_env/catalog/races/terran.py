@@ -231,7 +231,7 @@ TERRAN_TARGETS: Tuple[TargetSpec, ...] = (
     ),
     _building(
         "refinery",
-        description="Lets SCVs harvest gas from a geyser. The platform requires a free geyser near a completed friendly town hall and assigns workers automatically.",
+        description="Lets SCVs harvest gas from a geyser. The platform requires an unoccupied geyser near a completed friendly town hall and assigns workers automatically.",
         minerals=75,
         seconds=21,
         prerequisites=("command_center",),

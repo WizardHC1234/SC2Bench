@@ -13,10 +13,14 @@ from sharpy.plans.acts.grid_building import GridBuilding
 from sc2bench_env.catalog.registry import get_target
 from sc2bench_env.interface.races import require_supported_own_race
 from sc2bench_env.backends.sharpy.races import get_adapter
-from sc2bench_env.backends.sharpy.resource_feedback import resource_shortfall
+from sc2bench_env.backends.sharpy.resource_feedback import RESOURCE_WAITS, resource_shortfall
 
 logger = logging.getLogger("sc2bench_env.backends.sharpy.macro")
 _REJECTED_BUILDS = {"build_location_rejected", "build_order_rejected"}
+_RECHECKABLE_WAITS = RESOURCE_WAITS | {
+    "producer_busy", "producer_unavailable", "producer_techlab_unavailable",
+    "no_larva", "addon_host_busy", "addon_host_unavailable",
+}
 
 def _estimate_cost(task: Dict[str, Any], *, race: str = "terran") -> Dict[str, float]:
     action = str(task.get("action") or "")
@@ -47,6 +51,56 @@ def _catalog_key(task: Dict[str, Any]) -> str:
     if action == "combat":
         return str(task.get("style") or "")
     return str(task.get("target") or "")
+
+
+def production_feedback(ai, adapter, tasks):
+    """Publish current evidence without running acts or their placement selectors."""
+    from sc2bench_env.backends.sharpy.races.base import research_host_blocker
+
+    reasons, costs = {}, {}
+    for task in tasks:
+        reason = task.get("_waiting_for")
+        hold = task.get("_budget_hold")
+        action = task["action"]
+        # A successful train may clear the last hold while more units are
+        # outstanding. The bridge reconciles paid units before using this cost.
+        training = action == "train" and not task.get("_disabled")
+        if not reason and not hold and not training:
+            continue
+        key = str(task["task_id"])
+        if action in {"train", "build", "research", "morph_townhall"}:
+            recheck = reason in _RECHECKABLE_WAITS or (reason or "").startswith("builder_unavailable:")
+            if reason == "unpowered" and action in {"train", "research"}:
+                recheck = True
+            if training and not reason:
+                recheck = True
+            if (reason or "").startswith("prerequisite:") or (training and recheck):
+                spec = get_target(_catalog_key(task), race=adapter.race_name)
+                requirements = list(spec.prerequisites if spec else ())
+                if (reason or "").startswith("prerequisite:"):
+                    requirements.insert(0, reason.split(":", 1)[1])
+                for req in dict.fromkeys(requirements):
+                    if not any(adapter.count_ready(ai, name) for name in adapter.prerequisite_count_keys(req)):
+                        reason = f"prerequisite:{req}"
+                        recheck = False
+                        break
+                else:
+                    recheck = True
+            # Only probe constraints available from native units. The live
+            # act may still contain a previous reason or mutate its locks.
+            if recheck:
+                blocker = research_host_blocker(ai, task, race=adapter.race_name)
+                if not blocker:
+                    blocker = adapter.execution_blocker(ai, {"action": action, "target": task["target"]})
+                reason = blocker
+                if not blocker and hold is None:
+                    cost = _estimate_cost(task, race=adapter.race_name)
+                    hold = (cost["minerals"], cost["vespene"], cost["supply"])
+            if hold and not reason:
+                costs[key] = hold
+        if reason:
+            reasons[key] = reason
+    return reasons, costs
 
 
 class ActOngoingMacroTasks(ActBase):
@@ -276,6 +330,7 @@ class ActOngoingMacroTasks(ActBase):
             self.ai.bench_warp_reserve_tags = set()
 
         for task in ordered:
+            task.pop("_budget_hold", None)
             if task.get("_disabled", False):
                 continue
             task.pop("_waiting_for", None)
@@ -386,6 +441,9 @@ class ActOngoingMacroTasks(ActBase):
 
             def _soft_reserve(*, include_supply: bool = True) -> None:
                 nonlocal budget_m, budget_v, budget_supply, budget_e
+                # Carry actual scheduler holds into the next observation. An
+                # unpaid order can hold budget even without a waiting reason.
+                task["_budget_hold"] = (cost["minerals"], cost["vespene"], cost["supply"])
                 budget_m = max(0.0, budget_m - cost["minerals"])
                 budget_v = max(0.0, budget_v - cost["vespene"])
                 if include_supply:

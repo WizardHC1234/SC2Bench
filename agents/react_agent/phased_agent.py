@@ -11,7 +11,7 @@ from sc2bench_env.adapters.llm import LLMAdapter
 from sc2bench_env.interface.agent import AgentInput, AgentStopped, AgentTurn
 from sc2bench_env.interface.tools import ToolCall, ToolResult
 
-from .agent import ReActAgent
+from .agent import ReActAgent, query_receipt
 from .prompts import NO_TOOLS
 
 
@@ -116,7 +116,7 @@ class PhasedReActAgent(ReActAgent):
         self._sent_tools = schemas
         failures, decision_calls = [], []
         response, attempt = {}, 1
-        seen_queries = set()
+        seen_queries = {}
 
         def context():
             value = self._turn_context(response, request, attempt, failures)
@@ -165,12 +165,7 @@ class PhasedReActAgent(ReActAgent):
                 texts = consolidated_receipts(adapter, entries)
                 for source, (tool_call, _result), rendered in zip(calls, entries, texts):
                     if kind == "query":
-                        key = (tool_call.name, json.dumps(tool_call.arguments, sort_keys=True))
-                        if key in seen_queries:
-                            rendered += ("\nFrozen decision snapshot: this query has already been read. "
-                                         "Repeating it does not advance time or finish pending work. "
-                                         "Call advance when this decision is complete.")
-                        seen_queries.add(key)
+                        rendered = query_receipt(seen_queries, tool_call, _result, rendered)
                     self.messages.append({"role": "tool", "tool_call_id": source["id"], "content": rendered})
                     if self.verbose:
                         _print_block("Tool result", rendered)

@@ -160,7 +160,7 @@ def _combat(name: str, *, description: str) -> TargetSpec:
 
 ZERG_TARGETS: Tuple[TargetSpec, ...] = (
     _building("hatchery", description="Drones deliver resources here. A Hatchery generates larva and can be built off creep. Morphing into a Lair or Hive preserves its supply contribution.", minerals=300, seconds=71),
-    _building("extractor", description="Lets Drones harvest gas from a geyser. Does not require creep.", minerals=25, seconds=21, prerequisites=("hatchery",)),
+    _building("extractor", description="Lets Drones harvest gas. Requires an unoccupied geyser near a completed friendly base. Does not require creep.", minerals=25, seconds=21, prerequisites=("hatchery",)),
     _building("spawning_pool", description="Zergling and Queen tech.", minerals=200, seconds=46, prerequisites=("hatchery",)),
     _building("evolution_chamber", description="Ground upgrades.", minerals=75, seconds=25, prerequisites=("hatchery",)),
     _building("spine_crawler", description="Static ground weapon. It roots on creep and is not uprooted.", minerals=100, seconds=36, prerequisites=("spawning_pool",)),
