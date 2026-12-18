@@ -63,6 +63,62 @@ def test_budget_matches_in_obs_command_and_filtered_read(race, unit, worker, gas
             assert expected in text and "shortfall=" not in text and "after earlier requests" not in text
 
 
+@pytest.mark.parametrize("race,base,cost", [
+    ("terran", "command_center", 400), ("protoss", "nexus", 400), ("zerg", "hatchery", 300),
+])
+def test_multiple_blockers_in_obs_receipt_and_query(race, base, cost):
+    from sc2bench_env.interface.observation_text import brief_priority_lines, priority_lines
+    rows = [dict(action="build", target=base, remaining=1, state="waiting_to_start",
+                 waiting_for="expansion_unsafe", shortfall={"minerals": [15, cost]})]
+    economy = {"minerals": 15}
+    current = ToolTurn(
+        race=race, specs=tool_specs(race), game_time_seconds=795, decision_index=5,
+        observation={"production_priority": rows, "economy": economy},
+        preview_actions=lambda _: {"before_priority": rows, "after_priority": rows},
+    )
+    _, receipt = invoke(current, "build", target=base)
+    _, detail = invoke(current, "query_production_state", targets=[base])
+    for text in [brief_priority_lines(rows, economy=economy)[-1], priority_lines(rows)[-1],
+                 receipt, detail]:
+        assert "known enemy forces" in text and f"minerals ({cost} required)" in text
+
+
+@pytest.mark.parametrize("race,ability,facts,limit,failure", [
+    ("terran", "supply_drop", {"orbital_energies": [75], "supply_drop_targets": 0},
+     "No eligible Supply Depot", "no_legal_depot"),
+    ("protoss", "chrono_boost", {"chrono_ready": 1, "chrono_targets": {}},
+     "active production or research", "no_chrono_target"),
+    ("zerg", "inject_larva", {"inject_queens": 1, "inject_targets": 0},
+     "No eligible town hall", "no_inject_target"),
+])
+def test_cast_registration_pending_and_outcome(race, ability, facts, limit, failure):
+    from sc2bench_env.backends.base import BackendSnapshot
+    from sc2bench_env.interface.config import EpisodeConfig
+    from sc2bench_env.interface.observation_text import brief_ability_lines, brief_change_lines
+    from sc2bench_env.runtime.observation_builder import build_observation
+    from sc2bench_env.runtime.task import Demand, DemandState
+    from sc2bench_env.runtime.task_manager import DemandUpdate, TaskManager
+    result, text = invoke(turn(race, facts), ability)
+    assert result.status == "staged" and limit in text and "not cast" in text
+    assert "cast confirmed" not in text
+    config = EpisodeConfig(race=race)
+    snapshot = BackendSnapshot(info=facts)
+    for outcome in (DemandState.COMPLETED, DemandState.FAILED):
+        manager = TaskManager(race=race)
+        demand = Demand(ability, "")
+        manager.demands[demand.demand_id] = demand
+        abilities = build_observation(snapshot, manager, config).abilities
+        assert abilities["pending_casts"] == {ability: 1}
+        assert "awaiting confirmation" in " ".join(brief_ability_lines(abilities, race))
+        failed = outcome == DemandState.FAILED
+        update = DemandUpdate(demand_id=demand.demand_id, action=ability, target="", state=outcome,
+                              failure_reason=failure if failed else None)
+        manager.apply_updates([update], game_time=125)
+        assert "pending_casts" not in build_observation(snapshot, manager, config).abilities
+        feedback = " ".join(brief_change_lines(manager.recent_events, [], {}))
+        assert f"{ability}: cast " + ("failed" if failed else "confirmed") in feedback
+
+
 def test_mule_rejection_does_not_spend_energy_or_invalidate_turn():
     current = turn("terran", {"orbital_energies": [80, 20], "mule_target_count": 0,
                               "supply_drop_targets": 1})

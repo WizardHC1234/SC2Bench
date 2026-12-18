@@ -676,8 +676,9 @@ class SharpyBackend(Backend):
             en_route_left = dict(en_route)
             in_prod_left = dict(self._bridge.in_production_units)
             snapshot = self._bridge.snapshot
-            budget = ObservationBudget(snapshot.minerals, snapshot.vespene,
-                                       max(0, snapshot.supply_cap - snapshot.supply_used))
+            stock = (snapshot.minerals, snapshot.vespene,
+                     max(0, snapshot.supply_cap - snapshot.supply_used))
+            budget = ObservationBudget(*stock)
 
             # submit() already publishes order_index order. Living baselines
             # can decrease after casualties and must never reorder demands.
@@ -797,15 +798,20 @@ class SharpyBackend(Backend):
                 cost = self._bridge.production_costs.get(task_id)
                 if cost is not None:
                     if state == DemandState.WAITING_TO_START or unpaid_remainder:
-                        available = (budget.minerals, budget.vespene, budget.supply)
-                        waiting_for = budget.check_and_reserve(cost)
-                        if waiting_for:
-                            details["shortfall"] = {
-                                name: [left, need]
-                                for name, left, need in zip(("minerals", "gas", "supply"), available, cost)
-                                if left < need and (name == "supply") == (waiting_for == "supply")
-                            }
-                    elif state == DemandState.WORKER_EN_ROUTE:
+                        # A site, prerequisite or producer block holds no budget.
+                        # Report independent shortages against the actual bank.
+                        available = stock
+                        if not waiting_for:
+                            available = (budget.minerals, budget.vespene, budget.supply)
+                            waiting_for = budget.check_and_reserve(cost)
+                        missing = {
+                            name: [left, need]
+                            for name, left, need in zip(("minerals", "gas", "supply"), available, cost)
+                            if left < need
+                        }
+                        if missing:
+                            details["shortfall"] = missing
+                    elif state == DemandState.WORKER_EN_ROUTE and not waiting_for:
                         budget.check_and_reserve(cost)
 
                 if action == "combat" and transfer_ids:

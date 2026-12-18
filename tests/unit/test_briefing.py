@@ -243,7 +243,7 @@ def test_stockpile_excludes_deposits_and_missing_sight_is_not_depletion():
         })
         economy = text.split("[Economy]")[1].split("[Production]")[0]
         assert "Current stockpile: 66 minerals, 314 gas" in economy
-        assert "Collection rate: 0 minerals/min, 313 gas/min" in economy
+        assert "Estimated collection rate: 0 minerals/min, 313 gas/min" in economy
         assert f"Workers: 10 {workers}" in economy and "Army supply (including production): 50" in economy
         assert "1364" not in economy and "4980" not in economy
         zones = text.split("[Relevant Zones]")[1]

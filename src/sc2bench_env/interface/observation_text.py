@@ -5,6 +5,8 @@ dependency on Commander and no strategic recommendations or derived intel.
 """
 from typing import Any
 
+from sc2bench_env.interface.feedback import CAST_ACTIONS
+
 
 def value(item: Any) -> str:
     if item is None:
@@ -32,6 +34,7 @@ def label(key):
         "inject_queens": "Available Queens for Inject",
         "inject_targets": "Eligible town halls for Inject",
         "inject_pending": "Pending injections",
+        "pending_casts": "Submitted casts awaiting confirmation",
         "recall_ready": "Main Nexus with Recall energy",
         "spawn_creep_tumor_ready": "Available creep tumor casters",
     }
@@ -77,7 +80,7 @@ def fields(items, indent=""):
     for key, item in items.items():
         title = label(key)
         if isinstance(item, dict):
-            if key in {"requested", "available", "missing", "units", "alive", "chrono_targets"} and all(
+            if key in {"requested", "available", "missing", "units", "alive", "chrono_targets", "pending_casts"} and all(
                     isinstance(number, (int, float)) for number in item.values()):
                 lines.append(f"{indent}{title}: {counts(item)}")
                 continue
@@ -309,7 +312,7 @@ def brief_economy_lines(economy, *, race="terran"):
     }.get(race, "workers")
     return [
         f"Current stockpile: {value(economy.get('minerals'))} minerals, {value(economy.get('vespene'))} gas",
-        f"Collection rate: {value(economy.get('mineral_income_per_minute'))} minerals/min, "
+        f"Estimated collection rate: {value(economy.get('mineral_income_per_minute'))} minerals/min, "
         f"{value(economy.get('vespene_income_per_minute'))} gas/min",
         f"Supply: {value(economy.get('supply_used'))}/{value(economy.get('supply_cap'))} | "
         f"Available: {value(economy.get('supply_left'))}"
@@ -586,6 +589,9 @@ def brief_ability_lines(abilities, race):
         data.pop("inject_ready", None)
         lines.append(f"inject_larva: {_cast_status(queens, targets)} | Available Queens: "
                      f"{value(queens)} | Eligible town halls: {value(targets)}")
+        if (data.get("pending_casts") or {}).get("inject_larva") and "inject_pending" in data:
+            # Native casts in flight are a subset of submitted requests.
+            lines[-1] += f" | Casts in flight: {value(data.pop('inject_pending'))}"
     if data:
         lines.extend(section("abilities", data, race=race))
     return lines or ["none"]
@@ -700,7 +706,10 @@ def production_wait(row, economy=None, *, queue_edited=False):
                 parts.append(f"{name} due to higher-priority requests")
         else:
             parts.append(f"{name} ({required:g} required{basis})")
-    return "Waiting for " + " and ".join(parts)
+    wait = "Waiting for " + " and ".join(parts)
+    if reason and reason not in {"minerals", "vespene", "minerals_and_vespene", "resources", "supply"}:
+        return f"Blocked: {blocker_text(reason)} | {wait}"
+    return wait
 
 
 def brief_priority_lines(data, *, economy=None):
@@ -848,7 +857,21 @@ def event_lines(events, *, omit_types=(), historical=False, production_priority=
                 lines.append(f"  {target} x{pending} is still active. The platform handles placement retries "
                              f"automatically. No resubmission needed. A new build would request another {target}.")
                 continue
-        lines.append(f"{index}. {value(row.get('type'))}{stamp}")
+        kind = row.get("type")
+        if kind == "demand_failed" and row.get("action") in CAST_ACTIONS:
+            reason = row.get("reason")
+            detail = {
+                "no_chrono_target": "no eligible building with active production or research",
+                "no_inject_target": "no eligible town hall",
+                "no_tumor_location": "no legal creep tumor location",
+                "no_safe_mineral_target": "no safe mineral target",
+                "no_legal_depot": "no eligible Supply Depot",
+            }.get(reason, value(reason))
+            lines.append(f"{index}. {row['action']}: cast failed ({detail}){stamp}")
+            lines.extend(extras(row, {"type", "event_id", "game_time_seconds", "action", "reason"}))
+            continue
+        confirmation = ": cast confirmed" if kind in CAST_ACTIONS else ""
+        lines.append(f"{index}. {value(kind)}{confirmation}{stamp}")
         known = {"type", "event_id", "game_time_seconds"}
         if row.get("type") == "combat_ended" and "units" in row:
             lines.append(f"  Requested units: {counts(row['units'])}")
@@ -912,7 +935,7 @@ def blocker_text(reason):
         "no_powered_build_location": "Pylon power at a usable building location",
         "no_tumor_location": "no legal nearby creep tumor placement",
         "no_available_expansion": "an eligible expansion site",
-        "expansion_unsafe": "the selected expansion site to be clear of known enemy forces",
+        "expansion_unsafe": "known enemy forces at the selected expansion site",
         "source_unit_reserved": "source already reserved by another demand",
         "source_unit_unavailable": "no eligible source building or unit",
     }
@@ -945,7 +968,7 @@ def waiting_summary(action, target, priority, fallback):
     return "; ".join(f"{reason}: {value(amount)}" for reason, amount in amounts.items()) or "none"
 
 
-def priority_lines(data):
+def priority_lines(data, economy=None):
     """Compact text for persistent macro work; structured rows keep full detail."""
     if not data:
         return ["none"]
@@ -988,6 +1011,8 @@ def priority_lines(data):
         blocker = blocker_text(waiting_for)
         if state == "failed":
             status = f"FAILED; reason: {blocker}"
+        elif row.get("shortfall"):
+            status = f"{execution_state_text(state)}; {production_wait(row, economy)}"
         elif waiting_for not in {None, "", "unknown"}:
             qualifier = "BLOCKED remainder" if state in {"in_production", "in_progress"} else "BLOCKED"
             status = f"{execution_state_text(state)}; {qualifier}: {blocker}"
@@ -1153,7 +1178,7 @@ def production_lines(data, buildings, training, *, race="terran"):
     return table(rows, columns)
 
 
-def section(key, data, *, production_priority=None, buildings=None, training=None, race="terran"):
+def section(key, data, *, production_priority=None, buildings=None, training=None, race="terran", economy=None):
     if data is None:
         return ["unknown"]
     if key == "terminated":
@@ -1201,8 +1226,8 @@ def section(key, data, *, production_priority=None, buildings=None, training=Non
                 f"Vespene workers: {value(data.get('workers_on_vespene'))} / saturation "
                 f"{value(data.get('vespene_worker_saturation'))}",
                 f"Workers not gathering: {value(data.get('workers_other'))}",
-                f"Income per minute: minerals {value(data.get('mineral_income_per_minute'))}; "
-                f"vespene gas {value(data.get('vespene_income_per_minute'))}",
+                f"Estimated collection rate: {value(data.get('mineral_income_per_minute'))} minerals/min, "
+                f"{value(data.get('vespene_income_per_minute'))} gas/min",
                 *extras(data, {"minerals", "vespene", "supply_used", "supply_cap", "supply_left",
                                "army_supply", "worker_count", "workers_on_minerals",
                                "mineral_worker_saturation", "workers_on_vespene",
@@ -1230,7 +1255,7 @@ def section(key, data, *, production_priority=None, buildings=None, training=Non
                 *extras(data, {"distance_basis", "neighbor_basis", "verified_path_pair_count",
                                "total_path_pair_count", "zones"}, "")]
     if key == "production_priority":
-        return priority_lines(data)
+        return priority_lines(data, economy)
     if key == "production":
         return production_lines(data, buildings, training, race=race)
     if key == "available_targets":
@@ -1352,6 +1377,7 @@ def render_text(observation, sections, *, race=None):
     for key, title in sections:
         lines.extend([f"[{title}]", *section(key, observation.get(key),
                       production_priority=observation.get("production_priority"),
+                      economy=observation.get("economy"),
                       buildings=observation.get("building"), training=observation.get("training"),
                       race=race), ""])
     return "\n".join(lines).rstrip()

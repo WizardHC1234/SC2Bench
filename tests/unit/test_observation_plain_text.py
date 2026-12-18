@@ -50,7 +50,7 @@ def test_model_input_has_no_serialized_json_and_keeps_unknown_zero_empty_distinc
         original = copy.deepcopy(obs.to_dict())
         user = platform_messages("rules", original, {"receipts": [], "events": []})[1]["content"]
         assert "{" not in user and "}" not in user and '"marine"' not in user
-        assert "Collection rate: unknown minerals/min" in user
+        assert "Estimated collection rate: unknown minerals/min" in user
         assert "Visible enemies nearby now: none" in user
         assert "Members with active weapon cooldown" not in user
         assert "Peak loaded units" not in user and "Drop unloaded" not in user

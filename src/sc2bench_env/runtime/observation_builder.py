@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+from collections import Counter
+
+from sc2bench_env.interface.feedback import CAST_ACTIONS
 from sc2bench_env.interface.observations import (
     EconomyView, GameView, MapControlView, Observation, ResourcesView, split_own_forces,
 )
@@ -19,13 +22,17 @@ def build_observation(snapshot, task_manager, config, previous=None) -> Observat
     building = task_manager.building_summary(snapshot.buildings, under)
     training = task_manager.training_summary(in_prod)
     research = task_manager.research_summary(upgrades, in_research)
+    active = task_manager.active_demands()
     scout_demand = next(
-        (d for d in task_manager.active_demands() if d.action == "scout"),
+        (d for d in active if d.action == "scout"),
         None,
     )
     race_view = build_race_view(
         race=config.race, snapshot=snapshot, scout_demand=scout_demand,
     )
+    pending_casts = Counter(d.action for d in active if d.action in CAST_ACTIONS)
+    if pending_casts:
+        race_view.abilities["pending_casts"] = dict(pending_casts)
     combat = combat_summary(snapshot, task_manager)
     limit = config.game_time_limit_seconds
     remaining = None

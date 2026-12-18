@@ -55,7 +55,7 @@ def _queue_state(row, *, added=None, stockpile=None, queue_edited=False):
     # A preview can carry the previous blocker after the entire unpaid
     # remainder has been cancelled. The paid units are still training.
     if reason and not (row.get("action") == "train" and row.get("waiting_to_produce") == 0):
-        blocker = ("Blocked: producer busy" if reason == "producer_busy" else
+        blocker = ("Blocked: producer busy" if reason == "producer_busy" and not row.get("shortfall") else
                    production_wait(row, stockpile, queue_edited=queue_edited))
         if state == "Submitted, waiting" and row.get("shortfall"):
             state = "Submitted"
@@ -121,7 +121,7 @@ def _available_counts(items):
     return _army_counts(general) + (f" | Defense only: {_army_counts(restricted)}" if restricted else "")
 
 
-def _ability_lines(facts):
+def _ability_lines(facts, tool):
     def shown(key):
         return _compact_value(facts.get(key))
 
@@ -136,12 +136,16 @@ def _ability_lines(facts):
         if "eligible_depots" in facts:
             yield (f"Supply Drop: +{facts['supply_per_drop']} capacity per depot, "
                    f"{shown('eligible_depots')} eligible at decision start, {facts['requested_drops']} requested")
+            if facts["eligible_depots"] == 0:
+                yield "No eligible Supply Depot now."
         if "eligible_mineral_lines" in facts:
             yield f"Eligible mineral lines: {shown('eligible_mineral_lines')}"
     elif "chrono_ready" in facts:
         yield (f"Nexus at decision start: {shown('chrono_ready')} with Chrono energy, "
                f"main Nexus Recall ready={shown('recall_ready')}")
-        if facts.get("chrono_targets") is not None:
+        if tool == "chrono_boost" and facts.get("chrono_targets") == {}:
+            yield "No eligible target now. Chrono Boost requires a completed building with active production or research."
+        elif facts.get("chrono_targets") is not None:
             from sc2bench_env.interface.observation_text import counts
             yield "Eligible Chrono Boost targets at decision start: " + counts(facts["chrono_targets"])
         yield f"Requested this turn: Chrono Boost {facts['chrono_requests']}, Recall {facts['recall_requests']}"
@@ -152,6 +156,10 @@ def _ability_lines(facts):
         else:
             inject = f"Inject ready={shown('inject_ready')} (targets={shown('inject_targets')})"
         yield f"At decision start: {inject}, creep spread sources={shown('creep_ready')} including tumors"
+        if tool == "inject_larva" and facts.get("inject_targets") == 0:
+            yield "No eligible town hall now."
+        if tool == "spawn_creep_tumor" and facts.get("creep_ready") == 0:
+            yield "No available creep spread source now."
         yield f"Requested this turn: Inject {facts['inject_requests']}, creep spread {facts['creep_requests']}"
 
 
@@ -203,6 +211,8 @@ def _action_result_text(status: str, data: Mapping[str, Any]) -> str:
             lines.append(f"Units: {_army_counts(arguments.get('units'))}")
         else:
             lines[0] += f" | {tool}"
+    elif status == "staged" and effect.get("ability"):
+        lines[0] += f" | {tool} request" + (f" for {target}" if target else "")
     elif status == "staged":
         subject = " ".join(str(item) for item in (tool, target) if item not in {None, ""})
         if type(count) is int:
@@ -213,7 +223,7 @@ def _action_result_text(status: str, data: Mapping[str, Any]) -> str:
         shown = "automatic expansion sweep" if route == "all" else " -> ".join(route or ())
         lines.append(f"Route: {shown} | Will replace active scout: {'yes' if effect['replaces_scout'] else 'no'}")
     if effect.get("ability"):
-        lines.extend(_ability_lines(effect["ability"]))
+        lines.extend(_ability_lines(effect["ability"], tool))
     if not staged_group and effect.get("group") is not None:
         lines.append(f"Group: {effect['group']}")
     if isinstance(effect, Mapping):
@@ -249,7 +259,7 @@ def _action_result_text(status: str, data: Mapping[str, Any]) -> str:
     }.get(str(execution), str(execution) if execution else None)
     if execution_text:
         if effect.get("ability") and status == "staged":
-            execution_text += " (no energy spent yet)"
+            execution_text += " (not cast, no energy spent yet)"
         lines.append(f"Execution: {execution_text}")
     lines.extend(_production_lines(data, added=added if status == "staged" else None))
     combat = data.get("combat_state")

@@ -5,6 +5,11 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Any, List, Optional
 
+# These one-shot demands emit an event of the same name on completion.
+CAST_ACTIONS = frozenset({
+    "scan", "call_mule", "supply_drop", "chrono_boost", "inject_larva", "spawn_creep_tumor",
+})
+
 
 @dataclass(frozen=True)
 class ActionReceipt:

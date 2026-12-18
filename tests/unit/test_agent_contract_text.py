@@ -118,7 +118,7 @@ def test_observation_context_and_section_lines_use_one_complete_view():
         assert "Vespene workers: 0 / saturation 0" in text
         assert "Workers not gathering: 0" in text
         assert "mining worker capacity" not in text.lower()
-        assert "Income per minute: minerals 1234.5" in text
+        assert "Estimated collection rate: 1234.5 minerals/min" in text
         assert "group_1: marine 5" in text
         assert "Moving to: zone_2" in text
         assert "requires ready supply_depot" in text

@@ -93,11 +93,12 @@ def production_feedback(ai, adapter, tasks):
                 if not blocker:
                     blocker = adapter.execution_blocker(ai, {"action": action, "target": task["target"]})
                 reason = blocker
-                if not blocker and hold is None:
-                    cost = _estimate_cost(task, race=adapter.race_name)
-                    hold = (cost["minerals"], cost["vespene"], cost["supply"])
-            if hold and not reason:
-                costs[key] = hold
+            # Even blocked work has a price. Only runnable work reserves
+            # budget when the bridge reconciles this frame's unpaid orders.
+            if hold is None:
+                cost = _estimate_cost(task, race=adapter.race_name)
+                hold = (cost["minerals"], cost["vespene"], cost["supply"])
+            costs[key] = hold
         if reason:
             reasons[key] = reason
     return reasons, costs

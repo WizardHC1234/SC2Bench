@@ -201,6 +201,49 @@ def test_newly_completed_prerequisite_exposes_current_mineral_shortfall():
     assert "waiting_for" not in observe(macro, 50, 0)[0]
 
 
+@pytest.mark.parametrize("race,base,worker", [
+    ("terran", "command_center", "scv"),
+    ("protoss", "nexus", "probe"),
+    ("zerg", "hatchery", "drone"),
+])
+def test_unsafe_expansion_shows_cost_without_reserving_it(race, base, worker):
+    from sc2bench_env.catalog.registry import get_target
+    cost = get_target(base, race=race).minerals
+    expansion = task("build", base, _waiting_for="expansion_unsafe")
+    macro = scheduler([expansion, task("train", worker, 2)], race)
+    rows = observe(macro, 50, 0)
+    assert rows[0]["waiting_for"] == "expansion_unsafe"
+    assert rows[0]["shortfall"] == {"minerals": [50, cost]}
+    assert "waiting_for" not in rows[1]
+    assert "shortfall" not in observe(macro, cost, 0)[0]
+    assert "shortfall" not in observe(macro, 0, 0, en_route={base: 1})[0]
+
+
+def test_server_snapshot_expansion_costs_with_site_blocker():
+    from sc2bench_env.catalog.knowledge import game_data, require_snapshot_match
+    snapshot = require_snapshot_match(game_version="4.10.0.75689", base_build=75689,
+                                      data_version="B89B5D6FA7CBF6452E721311BFBC6CB2")
+    with game_data(snapshot):
+        for race, base, price in [("terran", "command_center", 400),
+                                  ("protoss", "nexus", 400), ("zerg", "hatchery", 300)]:
+            request = task("build", base, _waiting_for="expansion_unsafe")
+            row = observe(scheduler([request], race), 15, 965)[0]
+            assert row["shortfall"] == {"minerals": [15, price]}
+            assert row["waiting_for"] == "expansion_unsafe"
+
+
+@pytest.mark.parametrize("race,unit", [
+    ("terran", "siege_tank"), ("protoss", "stalker"), ("zerg", "roach"),
+])
+def test_partial_order_retains_all_independent_shortages(race, unit):
+    macro = scheduler([task("train", unit, count=2)], race)
+    row = observe(macro, 0, 0, supply=0, in_prod={unit: 1})[0]
+    assert row["waiting_for"] == "supply"
+    assert set(row["shortfall"]) == {"minerals", "gas", "supply"}
+    paid = observe(macro, 0, 0, supply=0, in_prod={unit: 2})[0]
+    assert "shortfall" not in paid and "waiting_for" not in paid
+
+
 @pytest.mark.parametrize("race,target", [
     ("terran", "siege_tank"), ("protoss", "stalker"), ("zerg", "roach")])
 @pytest.mark.parametrize("missing,expected", [

@@ -38,7 +38,7 @@ BRIEF_CORE_PHRASES = (
     "Supply:",
     "Workers:",
     "Harvesters (current/ideal):",
-    "Collection rate:",
+    "Estimated collection rate:",
     "Remaining resource deposits:",
     "Map zones:",
     "Production queue",
