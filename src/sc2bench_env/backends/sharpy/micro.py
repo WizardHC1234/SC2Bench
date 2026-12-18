@@ -665,7 +665,15 @@ class MissionMicroRules(MicroRules):
                         return command
                 except (AttributeError,TypeError,ValueError):
                     pass
-            if isinstance(command,NoAction) and self.boundary(unit.position):
+            passage = getattr(getattr(self, "ai", None), "bench_passage", None)
+            if (passage and unit.tag in passage.yielding and not enemies
+                    and self.boundary(unit.position) and command.ability is None
+                    and not command.is_final and self._stationary(unit)):
+                action = passage.yield_station(self.ai, unit)
+                if action is not None:
+                    return action
+            if (isinstance(command, NoAction) and self.boundary(unit.position)
+                    and not (passage and unit.tag in passage.released)):
                 if (not self.compact_station or getattr(unit, 'is_flying', False)
                         or (self.at_station(unit, group_units=group_units) and self._stationary(unit))):
                     return command

@@ -148,6 +148,7 @@ def test_bot_refreshes_submitted_tasks_before_executing_resumed_frame(monkeypatc
 
     bot = SimpleNamespace(
         bridge=MagicMock(), _record_engine_observation=MagicMock(), _macro_tasks=[], _sync_macro_tasks=MagicMock(),
+        bench_passage=MagicMock(),
         _collect_macro_errors=MagicMock(return_value={}),
         _collect_act_completed=MagicMock(return_value={}),
         _collect_scout_progress=MagicMock(return_value={}),

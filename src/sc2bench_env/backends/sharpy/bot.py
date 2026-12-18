@@ -16,6 +16,7 @@ from sc2.ids.ability_id import AbilityId
 
 from sc2bench_env.backends.sharpy.macro import ActOngoingMacroTasks, production_feedback
 from sc2bench_env.backends.sharpy.log_manager import BenchLogManager
+from sc2bench_env.backends.sharpy.passage import ArmyPassage
 from sc2bench_env.backends.sharpy.state_reader import read_snapshot
 
 if TYPE_CHECKING:
@@ -165,6 +166,7 @@ class BenchBot(KnowledgeBot):
         self.adapter = adapter
         self._reset_attack_feedback()
         self._macro_tasks: List[Dict[str, Any]] = []
+        self.bench_passage = ArmyPassage()
         self._replay_saved = False
         # The independent Sharpy fork has no secondary Commander recorder.
         # SC2Bench owns episode recording through TrajectoryRecorder.
@@ -224,6 +226,7 @@ class BenchBot(KnowledgeBot):
                     self._sync_macro_tasks()
                 else:
                     await self._wait_for_release()
+            self.bench_passage.update(self)
             if self.bridge.should_leave():
                 # Explicit leave can bypass BurnySC2's post-game replay saver.
                 await self._save_replay_once("before leave")
@@ -961,6 +964,7 @@ class BenchBot(KnowledgeBot):
 
     def _drop_branch_memory(self) -> None:
         """Drop the replaced branch's assignments. Sightings return to the save."""
+        self.bench_passage = ArmyPassage()
         self._bench_ground_attack_rejections = {}
         self._bench_unit_attack_rejections = {}
         self._bench_recent_locusts = {}
