@@ -22,7 +22,7 @@ if str(ROOT) not in sys.path:
 from agents.react_agent.benchmark import atomic_json, coordinator_lock
 from agents.react_agent.benchmark_runtime import reasoning_options
 from agents.react_agent.prompts import add_guidance_argument, guidance_settings
-from agents.react_agent.token_counting import DEFAULT_TOKENIZER_DIR
+from agents.react_agent.token_counting import DEFAULT_TRIGGER_TOKENS, reference_counter_info
 from agents.run_suite import agent_fingerprint, load_model
 from sc2bench_env.benchmark import BenchmarkSuite
 from sc2bench_env.recording.trajectory import source_fingerprints
@@ -38,11 +38,11 @@ def parser():
     result.add_argument("--config", type=Path, default=ROOT / "agents/config.json")
     result.add_argument("--model-key", default="deepseek-v4.1-flash")
     result.add_argument("--suite", type=Path, default=ROOT / "benchmarks/kairos_tvt_200.json")
-    result.add_argument("--tokenizer-dir", type=Path, default=DEFAULT_TOKENIZER_DIR)
+    result.add_argument("--tokenizer-dir", help=argparse.SUPPRESS)
     result.add_argument("--max-parallel", type=int, default=10)
     result.add_argument("--max-attempts-per-task", type=int, default=10)
     result.add_argument("--temperature", type=float, default=.2)
-    result.add_argument("--trigger-tokens", type=int, default=32768)
+    result.add_argument("--trigger-tokens", type=int, default=DEFAULT_TRIGGER_TOKENS)
     add_guidance_argument(result)
     result.add_argument("--keep-recent-decisions", type=int, default=4)
     result.add_argument("--summary-max-tokens", type=int, default=1600)
@@ -62,7 +62,6 @@ def child_command(args, record_dir, *, pregame):
     for flag, value in (
         ("config", args.config.resolve()), ("model-key", args.model_key),
         ("suite", args.suite.resolve()), ("record-dir", Path(record_dir).resolve()),
-        ("tokenizer-dir", args.tokenizer_dir.resolve()),
         ("max-parallel", args.max_parallel), ("max-attempts-per-task", args.max_attempts_per_task),
         ("temperature", args.temperature), ("trigger-tokens", args.trigger_tokens),
         ("keep-recent-decisions", args.keep_recent_decisions),
@@ -163,7 +162,7 @@ def run(args, suite, model):
         "summary_max_tokens": args.summary_max_tokens, "max_tool_rounds": args.max_tool_rounds,
         "api_timeout": args.api_timeout, "api_attempts": args.api_attempts,
         "max_attempts_per_task": args.max_attempts_per_task, "max_decisions": suite.max_decisions,
-        "tokenizer_dir": str(args.tokenizer_dir.resolve()), "backend": args.backend,
+        "reference_counter": reference_counter_info(), "backend": args.backend,
         "direct_http": args.direct_http, "debug_requests": args.debug_requests, "debug_logs": True,
     }
     stages = [{"name": name, "pregame_strategy": pregame, "status": "pending", "attempts": [],

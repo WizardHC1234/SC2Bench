@@ -18,6 +18,11 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from agents.react_agent import ReActAgent
+from agents.react_agent.cli import compaction_options
+from agents.react_agent.compacting_agent import CompactingReActAgent
+from agents.react_agent.token_counting import (
+    ReferenceTokenCounter, add_trigger_argument, reference_counter_info, resolve_trigger,
+)
 from agents.react_agent.agent import DEFAULT_TEMPERATURE
 from agents.react_agent.prompts import add_guidance_argument, guidance_settings
 from agents.llm_agent.agent import CONVERSATION_MODES
@@ -60,15 +65,22 @@ def main(argv=None) -> int:
     parser.add_argument("--conversation-mode", choices=CONVERSATION_MODES, default="full_session")
     parser.add_argument("--backend", choices=("sharpy", "fake"), default="sharpy")
     parser.add_argument("--quiet", action="store_true")
+    add_trigger_argument(parser)
     add_guidance_argument(parser)
     parser.add_argument("--dry-run", action="store_true")
     args = parser.parse_args(argv)
+    trigger = resolve_trigger(parser, args)
+    agent_type = CompactingReActAgent if trigger else ReActAgent
+    implementation = ("agents.react_agent.compacting_agent.CompactingReActAgent"
+                      if trigger else "agents.react_agent.ReActAgent")
     try:
         if args.model_key is None:
             args.model_key = json.loads(args.config.read_text(encoding="utf-8-sig")).get(
                 "default_model_key", "deepseek-v4-flash")
         model = load_model(args.config, args.model_key)
         suite = BenchmarkSuite.load(args.suite)
+        if trigger:
+            ReferenceTokenCounter()
     except (OSError, ValueError, TypeError) as error:
         parser.error(str(error))
     thinking = bool(model.get("is_reasoning"))
@@ -76,7 +88,8 @@ def main(argv=None) -> int:
     root = resolve_record_dir(args.record_dir)
     if args.dry_run:
         print(json.dumps({
-            "agent": "agents.react_agent.ReActAgent",
+            "agent": implementation, "trigger_tokens": trigger,
+            "reference_counter": reference_counter_info() if trigger else None,
             "suite": str(args.suite.resolve()),
             "suite_id": suite.to_dict()["suite_id"],
             "episode_count": len(suite.episode_plan()),
@@ -103,7 +116,7 @@ def main(argv=None) -> int:
             thinking=thinking,
             preserve_think_tags=True,
         )
-        return ReActAgent(
+        return agent_type(
             call_llm,
             thinking_requested=thinking,
             max_api_attempts=args.api_attempts,
@@ -114,6 +127,7 @@ def main(argv=None) -> int:
             skill_name="none",
             strategic_guidance=args.strategic_guidance,
             conversation_mode=args.conversation_mode,
+            **compaction_options(call_llm, trigger),
         )
 
     metadata = {
@@ -121,9 +135,11 @@ def main(argv=None) -> int:
         "version": "1",
         "model": model["model_name"],
         "kind": "llm",
-        "implementation": "agents.react_agent.ReActAgent",
+        "implementation": implementation,
         "model_requested": model["model_name"],
         "settings": {
+            "compaction_trigger_tokens": trigger,
+            "reference_counter": reference_counter_info() if trigger else None,
             "skill": "none", "thinking": thinking, "temperature": temperature,
             **guidance_settings(args.strategic_guidance),
             "conversation_mode": args.conversation_mode,

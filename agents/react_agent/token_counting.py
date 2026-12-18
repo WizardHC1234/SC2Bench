@@ -1,34 +1,56 @@
-"""Offline reference token counting with shared, explicitly supplied assets."""
+"""One model-independent context measure for SC2Bench ReAct experiments."""
 from __future__ import annotations
 
-import hashlib
-import importlib.util
+import argparse
+import json
+import os
 from pathlib import Path
 
 
-DEFAULT_TOKENIZER_DIR = Path(__file__).resolve().parents[2] / "cache" / "tokenizers" / "deepseek-v4"
+DEFAULT_TRIGGER_TOKENS = 48 * 1024
+ENCODING_NAME = "o200k_base"
+
+
+def _tiktoken():
+    try:
+        import tiktoken
+    except ImportError:
+        raise ValueError('Install the optional dependency: pip install -e ".[compaction]"') from None
+    return tiktoken
+
+
+def reference_counter_info():
+    return {"library": "tiktoken", "version": _tiktoken().__version__, "encoding": ENCODING_NAME,
+            "format": "compact_json_messages_tools_v1"}
+
+
+def add_trigger_argument(parser):
+    parser.add_argument("--trigger-tokens", type=int, default=None,
+                        help=f"Full-session compaction threshold (default {DEFAULT_TRIGGER_TOKENS}, 0 disables)")
+    # Older launch scripts pass this path. Never load a model-specific tokenizer.
+    parser.add_argument("--tokenizer-dir", help=argparse.SUPPRESS)
+
+
+def resolve_trigger(parser, args):
+    full_session = getattr(args, "conversation_mode", "full_session") == "full_session"
+    if args.trigger_tokens is None:
+        return DEFAULT_TRIGGER_TOKENS if full_session else 0
+    if args.trigger_tokens < 0:
+        parser.error("--trigger-tokens must be nonnegative")
+    if args.trigger_tokens and not full_session:
+        parser.error("--trigger-tokens requires --conversation-mode full_session")
+    return args.trigger_tokens
 
 
 class ReferenceTokenCounter:
-    def __init__(self, directory=DEFAULT_TOKENIZER_DIR):
-        self.directory = Path(directory).resolve()
-        files = [self.directory / name for name in ("tokenizer.json", "encoding_dsv4.py")]
-        if not all(path.is_file() for path in files):
-            raise ValueError(f"Missing reference tokenizer assets in {self.directory}; "
-                             "provide tokenizer.json and encoding_dsv4.py via --tokenizer-dir")
-        try:
-            from tokenizers import Tokenizer
-        except ImportError:
-            raise ValueError('Install the optional dependency: pip install -e ".[compaction]"') from None
+    """Count the same UTF-8 JSON payload for every provider, including tool schemas."""
 
-        self.tokenizer = Tokenizer.from_file(str(files[0]))
-        spec = importlib.util.spec_from_file_location("sc2bench_reference_encoding", files[1])
-        self.encoder = importlib.util.module_from_spec(spec)
-        # Avoid putting compiled copies of external assets inside experiment records.
-        exec(compile(files[1].read_text(encoding="utf-8"), str(files[1]), "exec"), self.encoder.__dict__)
-        self.asset_hashes = {path.name: hashlib.sha256(path.read_bytes()).hexdigest() for path in files}
+    def __init__(self):
+        # Worker processes use different temporary directories. Share the verified BPE cache.
+        os.environ.setdefault("TIKTOKEN_CACHE_DIR", str(Path(__file__).resolve().parents[2] / "cache" / "tiktoken"))
+        self.encoding = _tiktoken().get_encoding(ENCODING_NAME)
 
     def __call__(self, messages, tools):
-        data = [dict(messages[0], tools=tools), *messages[1:]]
-        encoded = self.encoder.encode_messages(data, thinking_mode="chat")
-        return len(self.tokenizer.encode(encoded, add_special_tokens=False).ids) + 2
+        payload = json.dumps({"messages": messages, "tools": tools}, ensure_ascii=False,
+                             separators=(",", ":"), sort_keys=True)
+        return len(self.encoding.encode_ordinary(payload))

@@ -2,7 +2,6 @@
 from copy import deepcopy
 from hashlib import sha256
 import json
-from types import SimpleNamespace
 
 import pytest
 
@@ -16,7 +15,7 @@ SKILL = "terran/two-base-tanks"
 
 
 def options(tmp_path, **overrides):
-    return {"record_dir": str(tmp_path), "tokenizer_dir": "unused", "trigger_tokens": 1,
+    return {"record_dir": str(tmp_path), "trigger_tokens": 1,
             "keep_recent_decisions": 4, "summary_max_tokens": 1600,
             "api_attempts": 5, "max_tool_rounds": 200, "debug_logs": False,
             **overrides}
@@ -25,7 +24,7 @@ def options(tmp_path, **overrides):
 @pytest.mark.parametrize("guidance", [False, True])
 @pytest.mark.parametrize("skill", ["none", SKILL, "terran/tvt-tank-timing", "terran/production-efficiency"])
 def test_native_skill_system_injection_survives_compaction(tmp_path, monkeypatch, skill, guidance):
-    monkeypatch.setattr(benchmark_runtime, "ReferenceTokenCounter", lambda _: _tokens)
+    monkeypatch.setattr(benchmark_runtime, "ReferenceTokenCounter", lambda: _tokens)
     seen = []
 
     def call(messages, tools=None):
@@ -56,7 +55,7 @@ def test_native_skill_system_injection_survives_compaction(tmp_path, monkeypatch
     ({"skill_name": SKILL, "pregame_strategy": True}, "cannot be combined"),
 ])
 def test_runtime_rejects_changed_skill_or_mixed_strategy(tmp_path, monkeypatch, overrides, match):
-    monkeypatch.setattr(benchmark_runtime, "ReferenceTokenCounter", lambda _: _tokens)
+    monkeypatch.setattr(benchmark_runtime, "ReferenceTokenCounter", lambda: _tokens)
 
     def call(*_args, **_kwargs):
         pytest.fail("Construction must not call the model")
@@ -68,7 +67,7 @@ def test_runtime_rejects_changed_skill_or_mixed_strategy(tmp_path, monkeypatch, 
 
 
 def cli_args(tmp_path, monkeypatch, *, race="terran"):
-    monkeypatch.setattr(benchmark, "ReferenceTokenCounter", lambda _: SimpleNamespace(asset_hashes={}))
+    monkeypatch.setattr(benchmark, "ReferenceTokenCounter", lambda: _tokens)
     config = tmp_path / "models.json"
     config.write_text(json.dumps({"default_model_key": "mock", "llm_agents_pool": {"mock": {
         "model_name": "mock", "api_url": "http://unused.invalid/v1", "api_key": "never-record-this-key",

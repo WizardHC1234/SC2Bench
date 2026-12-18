@@ -95,7 +95,7 @@ def test_two_groups_use_existing_benchmark_identically_and_run_sequentially(tmp_
     for command in commands:
         assert ("--strategic-guidance" in command) == guidance
         assert ("--no-strategic-guidance" in command) == (not guidance)
-        expected = {"--temperature": "0.2", "--max-parallel": "10", "--trigger-tokens": "32768",
+        expected = {"--temperature": "0.2", "--max-parallel": "10", "--trigger-tokens": "49152",
                     "--keep-recent-decisions": "4", "--summary-max-tokens": "1600",
                     "--max-tool-rounds": "200", "--api-timeout": "600", "--api-attempts": "5"}
         assert all(command[command.index(flag) + 1] == value for flag, value in expected.items())

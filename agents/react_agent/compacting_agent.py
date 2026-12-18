@@ -40,7 +40,7 @@ def _fingerprint(value: Any) -> str:
 class CompactingReActAgent(ReActAgent):
     """Summarize retired complete decisions before a new decision's first call.
 
-    ``token_counter(messages, tools)`` counts the actual outgoing request format.
+    ``token_counter(messages, tools)`` measures the active messages and tools in reference tokens.
     ``summarize_llm`` has the same messages/tools signature as ``call_llm``.
     Its transport should enforce ``summary_max_tokens``. The summarizer sees
     historical tool calls and results without any callable tools.

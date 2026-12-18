@@ -30,15 +30,7 @@ def test_console_capture_can_be_disabled_without_losing_records(tmp_path, parall
 
 @pytest.mark.parametrize("reasoning_effort", [None, "medium"])
 def test_shared_tokenizer_compaction_usage_and_resume_end_to_end(tmp_path, reasoning_effort):
-    tokenizers = pytest.importorskip("tokenizers")
     pytest.importorskip("cloudpickle")
-    assets = tmp_path / "shared-tokenizer"
-    assets.mkdir()
-    tokenizer = tokenizers.Tokenizer(tokenizers.models.WordLevel({"[UNK]": 0}, unk_token="[UNK]"))
-    tokenizer.pre_tokenizer = tokenizers.pre_tokenizers.Whitespace()
-    tokenizer.save(str(assets / "tokenizer.json"))
-    (assets / "encoding_dsv4.py").write_text(
-        "import json\ndef encode_messages(messages, thinking_mode):\n    return json.dumps(messages)\n")
     received = []
 
     class Handler(BaseHTTPRequestHandler):
@@ -86,7 +78,7 @@ def test_shared_tokenizer_compaction_usage_and_resume_end_to_end(tmp_path, reaso
     root = Path(__file__).resolve().parents[2]
     command = [sys.executable, str(root / "scripts/run_react_benchmark.py"),
                "--config", str(config), "--suite", str(suite), "--record-dir", str(record),
-               "--tokenizer-dir", str(assets), "--backend", "fake", "--max-parallel", "2",
+               "--backend", "fake", "--max-parallel", "2",
                "--trigger-tokens", "1", "--direct-http"]
     try:
         dry = subprocess.run(command + ["--dry-run"], cwd=root, capture_output=True, text=True, timeout=30)
@@ -128,7 +120,10 @@ def test_shared_tokenizer_compaction_usage_and_resume_end_to_end(tmp_path, reaso
             assert "[Agent input]" in text
             assert "[Model note]" in text
             assert "advance" in text and "[Tool result]" in text
-        assert json.loads((record / "protocol.json").read_text(encoding="utf-8"))["debug_logs"] is True
+        protocol = json.loads((record / "protocol.json").read_text(encoding="utf-8"))
+        assert protocol["debug_logs"] is True
+        assert protocol["reference_counter"]["encoding"] == "o200k_base"
+        assert "tokenizer_assets" not in protocol
         assert not (record / "worker_audit").exists()
         assert not (record / "concurrency.jsonl").exists()
         assert len(list((record / "audits").glob("*.jsonl"))) == 2

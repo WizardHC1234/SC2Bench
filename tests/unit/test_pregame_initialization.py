@@ -338,7 +338,7 @@ def test_multi_tool_reply_cannot_exceed_total_tool_budget(tmp_path):
 @pytest.mark.parametrize("guidance", [False, True])
 def test_gameplay_stays_fresh_and_policy_survives_compaction(tmp_path, monkeypatch, enabled, guidance):
     from tests.unit.test_compacting_react_agent import _play, _tokens
-    monkeypatch.setattr(benchmark_runtime, "ReferenceTokenCounter", lambda _path: _tokens)
+    monkeypatch.setattr(benchmark_runtime, "ReferenceTokenCounter", lambda: _tokens)
     gameplay_requests, initialization_requests = [], []
     gameplay_tools = []
     def call(messages, tools=None):
@@ -353,7 +353,7 @@ def test_gameplay_stays_fresh_and_policy_survives_compaction(tmp_path, monkeypat
                      ("submit_strategy", {"path": "policy.md"}), content="initialization-only marker")
     call.initialize = initialize
     call.summarize = lambda *_args, **_kwargs: {"content": "Earlier production continues.", "tool_calls": []}
-    options = {"record_dir": str(tmp_path), "tokenizer_dir": "unused", "trigger_tokens": 1,
+    options = {"record_dir": str(tmp_path), "trigger_tokens": 1,
                "keep_recent_decisions": 4, "summary_max_tokens": 1600,
                "api_attempts": 5, "max_tool_rounds": 200, "debug_logs": False,
                "pregame_strategy": enabled, "strategic_guidance": guidance}
@@ -432,7 +432,7 @@ def test_pregame_thinking_payload_is_scoped_to_initialization(tmp_path, monkeypa
 @pytest.mark.parametrize("pregame_thinking", [False, True])
 def test_native_callback_audits_initialization_retries_with_same_instance(tmp_path, monkeypatch, pregame_thinking):
     from tests.unit.test_compacting_react_agent import _play, _tokens
-    monkeypatch.setattr(benchmark_runtime, "ReferenceTokenCounter", lambda _path: _tokens)
+    monkeypatch.setattr(benchmark_runtime, "ReferenceTokenCounter", lambda: _tokens)
     monkeypatch.setattr(benchmark_runtime, "install_worker_hooks", lambda _options: None)
     roles = []
     def native_factory(**settings):
@@ -451,7 +451,7 @@ def test_native_callback_audits_initialization_retries_with_same_instance(tmp_pa
             return reply(("advance", {"seconds": 1}))
         return native
     monkeypatch.setattr(benchmark_runtime, "_NATIVE_CALL", native_factory)
-    options = {"record_dir": str(tmp_path), "tokenizer_dir": "unused", "trigger_tokens": 32768,
+    options = {"record_dir": str(tmp_path), "trigger_tokens": 32768,
                "keep_recent_decisions": 4, "summary_max_tokens": 1600, "api_attempts": 5,
                "api_timeout": 600, "max_tool_rounds": 200, "debug_logs": False, "pregame_strategy": True}
     options["pregame_thinking"] = pregame_thinking
@@ -471,7 +471,7 @@ def test_native_callback_audits_initialization_retries_with_same_instance(tmp_pa
 @pytest.mark.parametrize("mixed_maps", [False, True])
 def test_cli_records_explicit_condition_hashes_and_only_a_known_public_map(tmp_path, monkeypatch, capsys, mixed_maps):
     from agents.react_agent import benchmark
-    monkeypatch.setattr(benchmark, "ReferenceTokenCounter", lambda _path: object())
+    monkeypatch.setattr(benchmark, "ReferenceTokenCounter", lambda: object())
     config = tmp_path / "config.json"
     config.write_text(json.dumps({"llm_agents_pool": {"mock": {
         "model_name": "mock", "api_url": "http://unused.invalid/v1", "api_key": "not-for-records",
@@ -501,14 +501,14 @@ def test_cli_records_explicit_condition_hashes_and_only_a_known_public_map(tmp_p
 
 
 def test_initialization_failure_stops_attempt_and_never_calls_gameplay(tmp_path, monkeypatch):
-    monkeypatch.setattr(benchmark_runtime, "ReferenceTokenCounter", lambda _path: lambda *_args: 1)
+    monkeypatch.setattr(benchmark_runtime, "ReferenceTokenCounter", lambda: lambda *_args: 1)
     called = []
     def call(*_args, **_kwargs):
         called.append(True)
         return reply(("advance", {"seconds": 1}))
     call.initialize = lambda *_args, **_kwargs: {"error": "HTTPError", "http_status": 401, "retryable": False}
     call.summarize = lambda *_args, **_kwargs: {}
-    options = {"record_dir": str(tmp_path), "tokenizer_dir": "unused", "trigger_tokens": 32768,
+    options = {"record_dir": str(tmp_path), "trigger_tokens": 32768,
                "keep_recent_decisions": 4, "summary_max_tokens": 1600, "api_attempts": 5,
                "max_tool_rounds": 200, "debug_logs": False, "pregame_strategy": True}
     audit = benchmark_runtime.EpisodeAudit(tmp_path, "failed-instance")

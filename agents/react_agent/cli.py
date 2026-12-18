@@ -26,7 +26,19 @@ from sc2bench_env.paths import resolve_record_dir
 from .agent import DEFAULT_TEMPERATURE, ReActAgent
 from .compacting_agent import CompactingReActAgent
 from .prompts import add_guidance_argument, guidance_settings
-from .token_counting import DEFAULT_TOKENIZER_DIR, ReferenceTokenCounter
+from .token_counting import (
+    ReferenceTokenCounter, add_trigger_argument, reference_counter_info, resolve_trigger,
+)
+
+
+def compaction_options(call_llm, trigger_tokens):
+    if not trigger_tokens:
+        return {}
+    return dict(
+        trigger_tokens=trigger_tokens, keep_recent_decisions=4,
+        token_counter=ReferenceTokenCounter(), audit_dir=None,
+        summary_max_tokens=1600, summarize_llm=partial(call_llm, max_tokens=1600),
+    )
 
 
 def main(argv=None) -> int:
@@ -51,9 +63,7 @@ def main(argv=None) -> int:
     parser.add_argument("--thinking", action=argparse.BooleanOptionalAction, default=None)
     add_guidance_argument(parser)
     parser.add_argument("--conversation-mode", choices=CONVERSATION_MODES, default="full_session")
-    parser.add_argument("--trigger-tokens", type=positive_int, default=0,
-                        help="Enable history compaction at this token count (e.g. 49152)")
-    parser.add_argument("--tokenizer-dir", type=Path, default=DEFAULT_TOKENIZER_DIR)
+    add_trigger_argument(parser)
     parser.add_argument("--model-key", default=None,
                         help="select an existing entry from agents/config.json")
     parser.add_argument("--config", type=Path,
@@ -63,8 +73,7 @@ def main(argv=None) -> int:
     parser.add_argument("--record-dir", type=Path, default=Path("records/react_agent"))
     parser.add_argument("--dry-run", action="store_true")
     args = parser.parse_args(argv)
-    if args.trigger_tokens and args.conversation_mode != "full_session":
-        parser.error("--trigger-tokens requires --conversation-mode full_session")
+    args.trigger_tokens = resolve_trigger(parser, args)
     if args.skill != "none" and skill_race(args.skill) != args.race:
         parser.error(f"{args.skill} is a {skill_race(args.skill)} strategy, not {args.race}")
 
@@ -92,6 +101,7 @@ def main(argv=None) -> int:
             "agent": ("agents.react_agent.compacting_agent.CompactingReActAgent"
                       if args.trigger_tokens else "agents.react_agent.ReActAgent"),
             "trigger_tokens": args.trigger_tokens,
+            "reference_counter": reference_counter_info() if args.trigger_tokens else None,
             "episode": config.to_dict(), "model": model_name, "base_url": base_url,
             "temperature": temperature, "thinking": thinking, "skill": args.skill,
             **guidance_settings(args.strategic_guidance),
@@ -108,13 +118,7 @@ def main(argv=None) -> int:
             temperature=temperature, thinking=thinking,
             preserve_think_tags=True,
         )
-        compaction = {}
-        if args.trigger_tokens:
-            compaction = dict(
-                trigger_tokens=args.trigger_tokens, keep_recent_decisions=4,
-                token_counter=ReferenceTokenCounter(args.tokenizer_dir), audit_dir=None,
-                summary_max_tokens=1600, summarize_llm=partial(call_llm, max_tokens=1600),
-            )
+        compaction = compaction_options(call_llm, args.trigger_tokens)
     except (OSError, ValueError) as error:
         parser.error(str(error))
     agent = agent_type(

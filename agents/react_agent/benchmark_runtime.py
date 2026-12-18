@@ -143,7 +143,7 @@ class RecordedCompactingAgent(CompactingReActAgent):
         self._policy = None
         super().__init__(
             call, trigger_tokens=options["trigger_tokens"],
-            token_counter=ReferenceTokenCounter(options["tokenizer_dir"]),
+            token_counter=ReferenceTokenCounter(),
             summarize_llm=call.summarize,
             keep_recent_decisions=options["keep_recent_decisions"],
             summary_max_tokens=options["summary_max_tokens"],

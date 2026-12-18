@@ -35,7 +35,9 @@ from agents.react_agent.benchmark_runtime import (
     agent_factory as create_recorded_agent, backend_factory as create_backend, CLEAR_NOTE,
     reasoning_options,
 )
-from agents.react_agent.token_counting import ReferenceTokenCounter, DEFAULT_TOKENIZER_DIR
+from agents.react_agent.token_counting import (
+    DEFAULT_TRIGGER_TOKENS, ReferenceTokenCounter, reference_counter_info,
+)
 from agents.react_agent.agent import DEFAULT_TEMPERATURE
 from agents.react_agent.prompts import add_guidance_argument, guidance_settings
 from agents.llm_agent.config import parse_temperature
@@ -295,9 +297,9 @@ def main(argv=None):
     parser.add_argument("--max-parallel", type=int, default=5)
     parser.add_argument("--max-attempts-per-task", type=int, default=10)
     parser.add_argument("--record-dir", type=Path, required=True)
-    parser.add_argument("--tokenizer-dir", type=Path, default=DEFAULT_TOKENIZER_DIR)
+    parser.add_argument("--tokenizer-dir", help=argparse.SUPPRESS)
     parser.add_argument("--temperature", type=parse_temperature, default=DEFAULT_TEMPERATURE)
-    parser.add_argument("--trigger-tokens", type=int, default=32768)
+    parser.add_argument("--trigger-tokens", type=int, default=DEFAULT_TRIGGER_TOKENS)
     parser.add_argument("--keep-recent-decisions", type=int, default=4)
     parser.add_argument("--summary-max-tokens", type=int, default=1600)
     parser.add_argument("--max-tool-rounds", type=int, default=DEFAULT_TOOL_ROUNDS)
@@ -349,11 +351,8 @@ def main(argv=None):
             or args.api_attempts < 1 or not 0 < args.api_timeout < float("inf")):
         parser.error("Invalid compaction, tool or API budget")
     HERE = args.record_dir.resolve()
-    tokenizer_dir = args.tokenizer_dir.resolve()
-    if tokenizer_dir == HERE or HERE in tokenizer_dir.parents:
-        parser.error("Tokenizer assets must be outside the experiment record directory")
     try:
-        counter = ReferenceTokenCounter(tokenizer_dir)
+        ReferenceTokenCounter()
     except (OSError, ValueError) as error:
         parser.error(str(error))
     TRIGGER_TOKENS, KEEP_RECENT_DECISIONS = args.trigger_tokens, args.keep_recent_decisions
@@ -369,7 +368,7 @@ def main(argv=None):
             skill_source=f"agents/llm_agent/skills/{loaded_skill[0]}.md",
             skill_snapshot="skill.md",
         )
-    options = dict(record_dir=str(HERE), tokenizer_dir=str(tokenizer_dir),
+    options = dict(record_dir=str(HERE),
                    trigger_tokens=TRIGGER_TOKENS, keep_recent_decisions=KEEP_RECENT_DECISIONS,
                    summary_max_tokens=SUMMARY_MAX_TOKENS, max_tool_rounds=MAX_TOOL_ROUNDS,
                    api_timeout=args.api_timeout, api_attempts=args.api_attempts,
@@ -392,6 +391,7 @@ def main(argv=None):
                           "max_attempts_per_task": args.max_attempts_per_task,
                           "model": model["model_name"], "temperature": model.get("temperature", .2),
                           "thinking": reasoning["thinking_requested"], "reasoning_effort": reasoning["reasoning_effort"],
+                          "reference_counter": reference_counter_info(),
                           "trigger_tokens": TRIGGER_TOKENS, "keep_recent_decisions": KEEP_RECENT_DECISIONS,
                           "summary_max_tokens": SUMMARY_MAX_TOKENS, "max_tool_rounds": MAX_TOOL_ROUNDS,
                           "pregame_strategy": args.pregame_strategy, "initialization": initialization,
@@ -420,7 +420,7 @@ def main(argv=None):
                     "summary_token_budget_scope": "Completion tokens, including provider reasoning when applicable",
                     "max_decisions": suite.max_decisions, "clear_mode_usage_note": CLEAR_NOTE,
                     "terran_formation_modes": formation_modes,
-                    "reference_counter": "DeepSeek V4 reference encoding plus two framing tokens",
+                    "reference_counter": reference_counter_info(),
                     "pregame_strategy": args.pregame_strategy, "initialization": initialization,
                     "initialization_public_map_name": public_map_name,
                     "summary_model": "same configured model", "summary_prompt": "brief faithful summary; exact action status, quantity scope, units, evidence priority and no added advice"}}
@@ -438,8 +438,7 @@ def main(argv=None):
         existing_suite = HERE / "suite.json"
         if existing_suite.exists() and BenchmarkSuite.load(existing_suite).sha256 != suite.sha256:
             raise ValueError("Record directory belongs to a different suite")
-        metadata["settings"].update(tokenizer_assets=counter.asset_hashes,
-                                    debug_logs=args.debug_logs, debug_requests=args.debug_requests)
+        metadata["settings"].update(debug_logs=args.debug_logs, debug_requests=args.debug_requests)
         ensure_run_identity(matches, suite, metadata, service_url=model["api_url"])
         if loaded_skill:
             save_skill_snapshot(HERE, loaded_skill[1], skill_settings["skill_sha256"])
@@ -458,7 +457,7 @@ def main(argv=None):
             "terran_formation_modes": formation_modes,
             "keep_recent_completed_decisions": KEEP_RECENT_DECISIONS,
             "summary_max_output_tokens": SUMMARY_MAX_TOKENS, "max_parallel": args.max_parallel,
-            "tokenizer_assets": counter.asset_hashes, "tokenizer_directory": str(tokenizer_dir),
+            "reference_counter": reference_counter_info(),
             "source_fingerprints": __import__("sc2bench_env.recording.trajectory", fromlist=["source_fingerprints"]).source_fingerprints(),
             "summary_system_source": "gameplay",
             "summary_instruction": SUMMARY_INSTRUCTION.format(max_tokens=SUMMARY_MAX_TOKENS),

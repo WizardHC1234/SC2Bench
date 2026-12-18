@@ -182,7 +182,9 @@ def test_cli_selects_model_without_printing_secret(tmp_path, capsys, temperature
     data = json.loads(text)
     assert "private-test-value" not in text
     assert data["temperature"] == expected_temperature and data["thinking"] is False
-    assert data["agent"] == "agents.react_agent.ReActAgent"
+    assert data["agent"] == "agents.react_agent.compacting_agent.CompactingReActAgent"
+    assert data["trigger_tokens"] == 49152
+    assert data["reference_counter"]["encoding"] == "o200k_base"
     assert data["conversation_mode"] == "full_session"
 
 
@@ -300,7 +302,7 @@ def test_single_game_compaction_keeps_full_record_without_batch_files(tmp_path, 
         return BytesIO(json.dumps({"choices": [{"message": message}]}).encode())
 
     monkeypatch.setattr(cli, "Environment", lambda backend, **kwargs: Environment("fake", **kwargs))
-    monkeypatch.setattr(cli, "ReferenceTokenCounter", lambda _: lambda messages, tools: len(json.dumps(messages)))
+    monkeypatch.setattr(cli, "ReferenceTokenCounter", lambda: lambda messages, tools: len(json.dumps(messages)))
     monkeypatch.setattr(cli, "llm_api_key", lambda: "test-key")
     monkeypatch.setattr(cli, "llm_base_url", lambda: "http://example.invalid/v1")
     monkeypatch.setattr(client, "urlopen", serve)

@@ -30,7 +30,7 @@ def main():
     parser.add_argument('--model-key', default='qwen4-35b-a3b')
     parser.add_argument('--race', choices=('terran', 'protoss', 'zerg'), default='protoss')
     parser.add_argument('--record-dir', type=Path, required=True)
-    parser.add_argument('--tokenizer-dir', type=Path, required=True)
+    parser.add_argument('--tokenizer-dir', help=argparse.SUPPRESS)
     parser.add_argument('--dry-run', action='store_true')
     args = parser.parse_args()
     source = args.source_root.resolve()
@@ -39,7 +39,7 @@ def main():
         sys.path.insert(0, str(directory))
     from agents.run_suite import load_model
     from agents.react_agent.benchmark_runtime import agent_factory, backend_factory, CLEAR_NOTE
-    from agents.react_agent.token_counting import ReferenceTokenCounter
+    from agents.react_agent.token_counting import DEFAULT_TRIGGER_TOKENS, ReferenceTokenCounter, reference_counter_info
     from sc2bench_env.benchmark.runner import BenchmarkRunner
     from sc2bench_env.interface.config import EpisodeConfig
 
@@ -51,9 +51,9 @@ def main():
                            enemy_style='power', map_name='KairosJunctionLE', seed=1,
                            blocking_decisions=True, realtime=False,
                            game_time_limit_seconds=1800, terran_formation='legacy')
-    ReferenceTokenCounter(args.tokenizer_dir.resolve())
-    settings = dict(temperature=0.2, thinking=False, skill='none', pregame_strategy=False,
-                    trigger_tokens=49152, keep_recent_decisions=4, summary_max_tokens=1600,
+    ReferenceTokenCounter()
+    settings = dict(reference_counter=reference_counter_info(), temperature=0.2, thinking=False, skill='none', pregame_strategy=False,
+                    trigger_tokens=DEFAULT_TRIGGER_TOKENS, keep_recent_decisions=4, summary_max_tokens=1600,
                     max_tool_rounds=200, max_decisions=500, api_timeout=600, api_attempts=5,
                     max_parallel=1, episodes=1, automatic_episode_reruns=False,
                     decision_requirement=DECISION_REQUIREMENT,
@@ -68,8 +68,8 @@ def main():
     output.mkdir(parents=True, exist_ok=True)
     if (output / 'pilot.json').exists():
         raise RuntimeError('This diagnostic record directory is already in use')
-    options = dict(record_dir=str(output), tokenizer_dir=str(args.tokenizer_dir.resolve()),
-                   trigger_tokens=49152, keep_recent_decisions=4, summary_max_tokens=1600,
+    options = dict(record_dir=str(output),
+                   trigger_tokens=DEFAULT_TRIGGER_TOKENS, keep_recent_decisions=4, summary_max_tokens=1600,
                    max_tool_rounds=200, api_timeout=600, api_attempts=5,
                    debug_logs=False, debug_requests=False, backend='sharpy', direct_http=True,
                    temp_dir=str(source.parent / 'decision_live/temp'),

@@ -13,9 +13,10 @@ sys.path.insert(0, str(ROOT))
 
 from agents.react_agent.benchmark import atomic_json, coordinator_lock
 from agents.react_agent.prompts import add_guidance_argument, guidance_settings
+from agents.react_agent.token_counting import DEFAULT_TRIGGER_TOKENS, reference_counter_info
 from sc2bench_env.benchmark import BenchmarkSuite
 
-VARIANTS = (("24k", 24576), ("32k", 32768), ("48k", 49152), ("full", 0))
+VARIANTS = (("24k", 24576), ("32k", 32768), ("48k", DEFAULT_TRIGGER_TOKENS), ("full", 0))
 
 
 def now():
@@ -28,7 +29,7 @@ def main(argv=None):
     parser.add_argument("--model-key", default="deepseek-v4.1-flash")
     parser.add_argument("--suite", type=Path, default=ROOT / "benchmarks/kairos_tvt_context_100.json")
     parser.add_argument("--record-dir", type=Path, required=True)
-    parser.add_argument("--tokenizer-dir", type=Path, required=True)
+    parser.add_argument("--tokenizer-dir", help=argparse.SUPPRESS)
     parser.add_argument("--max-parallel", type=int, default=10)
     parser.add_argument("--temperature", type=float, default=0.2)
     parser.add_argument("--summary-max-tokens", type=int, default=1600)
@@ -43,7 +44,7 @@ def main(argv=None):
         **guidance_settings(args.strategic_guidance),
         "max_parallel": args.max_parallel, "configuration_order": [name for name, _ in VARIANTS],
         "variants": dict(VARIANTS), "keep_recent_completed_decisions": 4,
-        "summary_max_output_tokens": args.summary_max_tokens,
+        "summary_max_output_tokens": args.summary_max_tokens, "reference_counter": reference_counter_info(),
         "expected_games_per_configuration": len(suite.episode_plan()),
         "expected_games_total": len(VARIANTS) * len(suite.episode_plan()),
         "token_usage": "Actual returned usage; main and compaction separately, including rejected summaries.",
@@ -55,7 +56,6 @@ def main(argv=None):
             sys.executable, "-u", str(ROOT / "scripts/run_react_benchmark.py"),
             "--config", str(args.config.resolve()), "--model-key", args.model_key,
             "--suite", str(args.suite.resolve()), "--record-dir", str(directory / name),
-            "--tokenizer-dir", str(args.tokenizer_dir.resolve()),
             "--temperature", str(args.temperature), "--max-parallel", str(args.max_parallel),
             "--trigger-tokens", str(threshold), "--keep-recent-decisions", "4",
             "--summary-max-tokens", str(args.summary_max_tokens), "--max-tool-rounds", "200",

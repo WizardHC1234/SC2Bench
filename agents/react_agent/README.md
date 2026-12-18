@@ -36,7 +36,7 @@ ReAct 默认关闭 `Strategic guidance`。需要时用 `--strategic-guidance` �
 
 记录默认写入 `records/react_agent/` 下每局独立目录，可用 `--record-dir` 更改。平台保存 `session.json` 和 `metrics.json`，正常启动时 `log.txt` 记录模型正文和工具结果；`--quiet` 关闭正文打印。API 单独返回的 reasoning 字段也保存在会话中并打印到日志，供开启 Thinking 时使用。默认游戏上限 30 分钟、500 次环境决策、每次决策最多 24 轮模型回复。不额外设置输出 token 上限。
 
-单局试玩可加 `--trigger-tokens 49152` 开启 48K 历史压缩。该选项要求 `full_session` 模式，保留最近四个已完成决策步，并将更早的历史摘要限制在 1600 个输出 token 以内。可用 `--tokenizer-dir` 指定分词器目录。单局记录保留完整的 `session.json`，不生成批量调度文件和单独的压缩审计日志。需要统计每次 API 调用和压缩开销时，请使用 benchmark 入口。
+单局和 Suite 的 `full_session` 模式默认启用 48K（49,152 tokens）历史压缩。用 `--trigger-tokens` 调整阈值，传入 `0` 关闭压缩。单局记录保留完整的 `session.json`，不生成批量调度文件和单独的压缩审计日志。需要统计每次 API 调用和压缩开销时，请使用 benchmark 入口。
 
 ## Suite 批量入口
 
@@ -62,10 +62,10 @@ Suite 入口默认读取配置中的 `default_model_key`；公开示例未设置
 | `phased_agent.py` | 显式接入的分阶段子类；同一回复分组查询或动作，查看回执后单独 `advance` |
 | `benchmark.py` | 压缩实验的配置、全局并发队列、有效局配额和重试 |
 | `benchmark_runtime.py` | 模型接入、跨平台启动锁、每局用量与压缩审计 |
-| `token_counting.py` | 从项目共享缓存加载离线参考 tokenizer |
+| `token_counting.py` | 用 `tiktoken` 的 `o200k_base` 统一计算上下文长度 |
 | `benchmark_report.py` | 离线汇总结果、token、缓存命中与压缩次数 |
 
-`CompactingReActAgent` 保留完整原始会话用于记录，只压缩实际发送给模型的历史。摘要请求沿用本局系统提示词，保留历史工具调用和执行结果，不注册可调用工具。恢复对局时继续使用原有系统提示词和工具。单局通过 `--trigger-tokens` 启用压缩，保留最近四个已完成的决策步和当前观测。摘要按需使用 1000–1400 tokens，信息较少时可以更短。单局的输出上限为 1600 tokens。
+`CompactingReActAgent` 保留完整原始会话用于记录，只压缩实际发送给模型的历史。摘要请求沿用本局系统提示词，保留历史工具调用和执行结果，不注册可调用工具。恢复对局时继续使用原有系统提示词和工具。压缩时保留最近四个已完成的决策步和当前观测。摘要按需使用 1000–1400 tokens，信息较少时可以更短。单局的输出上限为 1600 tokens。
 
 跨局的对局、分析和策略更新原型位于 [`agents/evolution_agent`](../evolution_agent/README.md)，文本回放导出位于 `sc2bench_env.recording.text_replay`。它们通过独立入口运行。
 
@@ -73,7 +73,7 @@ Suite 入口默认读取配置中的 `default_model_key`；公开示例未设置
 
 `scripts/run_react_benchmark.py` 是薄入口，运行代码均在本目录。它复用平台的 `run_parallel`，按全局队列补充空闲槽位；中断局按相同配置和种子重试，不计入有效局配额。
 
-安装 `pip install -e ".[compaction]"`，并将经确认的 DeepSeek V4 参考文件 `tokenizer.json`、`encoding_dsv4.py` 一次性放在 `cache/tokenizers/deepseek-v4/`，或使用 `--tokenizer-dir` 指定项目外的共享位置。入口不自动下载或复制这些资源；每次实验只记录资源哈希。它使用该参考编码计数，服务端实际 token 以返回的 usage 为准。
+安装 `pip install -e ".[compaction]"`。所有模型统一使用 `tiktoken` 的 `o200k_base` 编码。首次加载时，`tiktoken` 下载并校验词表，默认缓存到 `cache/tiktoken/`，可用 `TIKTOKEN_CACHE_DIR` 指定共享缓存。旧脚本中的 `--tokenizer-dir` 参数仅为兼容保留。
 
 ```bash
 python scripts/run_react_benchmark.py --model-key deepseek-v4.1-flash \
@@ -83,21 +83,21 @@ python scripts/run_react_benchmark.py --model-key deepseek-v4.1-flash \
 python scripts/analyze_react_benchmark.py --record-dir records/my_run
 ```
 
-默认非 Thinking，压缩阈值 32768，保留最近 4 个完整决策，摘要上限 1600 token，每个决策最多 200 次模型回复。温度沿用选中模型配置，可显式覆盖。公共 Suite 示例仅一局，实际组数、风格、种子、游戏时限和重复次数由 `--suite` 决定。
+默认非 Thinking，压缩阈值 49,152，保留最近 4 个完整决策，摘要上限 1600 token，每个决策最多 200 次模型回复。温度沿用选中模型配置，可显式覆盖。公共 Suite 示例仅一局，实际组数、风格、种子、游戏时限和重复次数由 `--suite` 决定。
 
 使用接受 OpenAI 风格 `reasoning_effort` 的模型时，在私有模型配置中设置
 `"reasoning_effort": "medium"`（支持 low、medium、high、xhigh、max）。入口会记录
 Thinking 和强度，并使用该参数代替 DeepSeek 的思考开关；普通非 Thinking 配置保持原有请求格式。
 此模式的摘要上限通过 `max_completion_tokens` 传递，包含供应商计入输出的思考 token。
-压缩阈值仍使用统一的 DeepSeek V4 参考计数，实际计费以接口返回的 usage 为准。
+每个决策步开始时，将当前 `messages` 和 `tools` 序列化为紧凑 JSON（键排序，保留 Unicode），统一计算参考 token 数。达到阈值且有可压缩的历史时才进行摘要。实验记录包含编码名称、库版本和计数格式。实际用量以 API 返回的 `usage` 为准。
 
 ```text
 agents/react_agent/                 公共代码
-cache/tokenizers/deepseek-v4/        共享 tokenizer，不提交 Git
+cache/tiktoken/                    共享 o200k_base 词表，不提交 Git
 temp/                              SC2 运行临时文件，不提交 Git
 records/my_run/
   suite.json                       本次配置快照
-  protocol.json                    参数、版本指纹及 tokenizer 哈希，无密钥
+  protocol.json                    参数、版本指纹及 参考编码信息，无密钥
   progress.json                    唯一实时进度
   process.json                     本次协调进程信息
   report.json                      唯一默认统计汇总
