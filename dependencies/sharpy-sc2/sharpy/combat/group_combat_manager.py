@@ -245,6 +245,10 @@ class GroupCombatManager(ManagerBase, ICombatManager):
             relocations = self.ai._bench_siege_relocations = {}
         if unit.type_id == UnitTypeId.SIEGETANKSIEGED:
             relocations.pop(unit.tag, None)
+            # A rally correction cannot move a deployed tank. Keep its
+            # native weapon active until the tank micro chooses to unsiege.
+            if action.ability is None and not action.is_attack and action.position is not None:
+                return NoAction()
             return action
         if any(getattr(getattr(order, 'ability', None), 'id', None) in {
                 AbilityId.SIEGEMODE_SIEGEMODE, AbilityId.UNSIEGE_UNSIEGE}

@@ -271,6 +271,8 @@ class ToolTurn:
             )
         ability = _ability_preview(action, self._staged, abilities, self.race)
         if ability is not None:
+            if action.action == "supply_drop":
+                ability["supply_cap"] = (self._observation.get("economy") or {}).get("supply_cap")
             data["effect"]["ability"] = ability
         self._normalizations.extend(changes)
         self._staged.append(action)

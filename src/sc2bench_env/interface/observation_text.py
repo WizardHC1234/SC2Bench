@@ -24,6 +24,15 @@ def combat_phase_text(phase):
     return {"engaging": "enemy contact", "guarding": "no enemy contact reported"}.get(phase, value(phase))
 
 
+def home_contact_text(row):
+    """The home pool's contact flag only describes its own members."""
+    if not row.get("alive", row.get("free")):
+        return ""
+    phase = row.get("phase")
+    return {"engaging": "enemy contact near group_0 or its rally point",
+            "guarding": "no enemy contact reported by group_0"}.get(phase, "")
+
+
 def label(key):
     ability_labels = {
         "scan_ready": "Orbitals with scan energy",
@@ -189,7 +198,7 @@ def army_order_text(style, target):
 
 def clear_search_lines(row):
     search = row.get("search")
-    if not isinstance(search, dict):
+    if row.get("phase") == "withdrawing" or not isinstance(search, dict):
         return []
     detail = []
     if search.get("target_kind"):
@@ -216,6 +225,8 @@ def clear_search_lines(row):
 
 def group_position_lines(row, *, brief=False):
     lines = []
+    if row.get("auto_defense_units"):
+        lines.append(f"  Of these, assigned to automatic defense: {counts(row['auto_defense_units'])}")
     zones = row.get("members_by_zone")
     if zones:
         distribution = ", ".join(f"{z} {n}" for z, n in zones.items())
@@ -241,12 +252,13 @@ def combat_lines(groups):
         )
         members = counts(row.get("alive")) if "alive" in row else None
         lines.append(f"{group}: {members}" if members is not None else f"{group}:")
-        if row.get("auto_defense_units"):
-            lines.append(f"  Auto-defending: {counts(row['auto_defense_units'])}")
         lines.extend(group_position_lines(row))
         if group == "group_0":
             lines.append(f"  Home rally target: {value(row.get('target'))}; not an observed unit location")
-            lines.append(f"  Contact: {combat_phase_text(row.get('phase'))}")
+            if contact := home_contact_text(row):
+                lines.append(f"  Contact: {contact}")
+        elif row.get("phase") == "withdrawing":
+            lines.append("  Current activity: withdrawing to home")
         elif holding_after_attack:
             lines.append(f"  Current activity: holding at {value(row.get('target'))}")
             if "holding_seconds" in row:
@@ -353,18 +365,22 @@ def brief_combat_lines(groups):
         phase = combat_phase_text(row.get("phase") or row.get("status"))
         header = f"{group}: {army_order_text(row.get('style'), row.get('target'))}; {phase}"
         if group == "group_0":
-            header = f"{group}: home pool; rally target {target}; {phase}"
+            header = f"{group}: home pool; rally target {target}"
+            if contact := home_contact_text(row):
+                header += f"; {contact}"
         nearest = None if row.get("members_by_zone") else row.get("nearest_zone")
-        if nearest and nearest != row.get("target"):
-            header += f"; near {value(nearest)}"
-        if holding_after_attack:
+        withdrawing = row.get("phase") == "withdrawing"
+        if withdrawing:
+            header = f"{group}: withdrawing to home"
+        elif holding_after_attack:
             header = f"{group}: defend {target}; holding_after_attack"
-            if nearest and nearest != row.get("target"):
-                header += f"; near {value(nearest)}"
-            if "holding_seconds" in row:
+        if nearest and (withdrawing or nearest != row.get("target")):
+            header += f"; near {value(nearest)}"
+        if not withdrawing:
+            if holding_after_attack and "holding_seconds" in row:
                 header += f"; holding {value(row.get('holding_seconds'))} s"
-        elif group != "group_0" and "order_seconds" in row:
-            header += f"; order active {value(row.get('order_seconds'))} s"
+            elif not holding_after_attack and group != "group_0" and "order_seconds" in row:
+                header += f"; order active {value(row.get('order_seconds'))} s"
         lines.append(header)
         lines.extend(clear_search_lines(row))
         if group == "group_0":
@@ -377,10 +393,8 @@ def brief_combat_lines(groups):
             if row.get("unavailable"):
                 lines.append(f"  Unavailable: {counts(row.get('unavailable'))}")
         elif "alive" in row:
-            lines.append(f"  Living: {counts(row.get('alive'))}")
+            lines.append(f"  Group members: {counts(row.get('alive'))}")
         lines.extend(group_position_lines(row, brief=True))
-        if row.get("auto_defense_units"):
-            lines.append(f"  Auto-defending: {counts(row['auto_defense_units'])}")
         if row.get("pending_transfers"):
             for transfer in row["pending_transfers"]:
                 lines.append(
@@ -647,6 +661,16 @@ def brief_available_target_lines(data):
     return lines or ["none"]
 
 
+def dispatch_status(data, assigned, render_counts=counts):
+    home = data.get("home_defense")
+    if home and home == assigned:
+        return f"Unavailable for dispatch (assigned to automatic defense): {render_counts(assigned)}"
+    line = f"Unavailable for dispatch: {render_counts(assigned)}"
+    if home:
+        line += f" | Of these, assigned to automatic defense outside groups: {render_counts(home)}"
+    return line
+
+
 def brief_forces_lines(data, *, race="terran"):
     if not isinstance(data, dict) or not data:
         return ["none"]
@@ -672,13 +696,13 @@ def brief_forces_lines(data, *, race="terran"):
         if name not in non_dispatchable and int(count) > 0
     }
     if army:
-        lines.append(f"Total: {counts(army)}")
+        lines.append(f"Total across all locations: {counts(army)}")
     assigned = {
         name: int(count) for name, count in dict(data.get("assigned") or {}).items()
         if name not in non_dispatchable and int(count) > 0
     }
     if assigned:
-        lines.append(f"Unavailable: {counts(assigned)}")
+        lines.append(dispatch_status(data, assigned))
     if support:
         lines.append(f"Non-combat support: {counts(support)}")
     garrison = data.get("bunker_garrison")
@@ -811,12 +835,27 @@ def _scout_outcome(row):
     return outcome
 
 
+def _current_build_events(events, priority):
+    """A placement attempt can fail and recover within one decision step."""
+    if not events or priority is None:
+        return events
+    started = {e["target"] for e in events if e.get("type") == "build_started" and e.get("target")}
+    if not started:
+        return events
+    # Native warnings identify a building type, not an individual order.
+    started.difference_update(e.get("target") for e in events if e.get("type") == "demand_failed")
+    return [e for e in events if not (
+        e.get("type") == "execution_warning" and e.get("placement_target") in started
+        and not _pending_build_count(e["placement_target"], priority)
+    )]
+
+
 def brief_change_lines(events, priority, mule_arrivals):
     """Shorten routine notices while keeping failure and scouting details intact."""
     lines = []
     labels = {"train_completed": "Training completed", "build_started": "Construction started",
               "research_queued": "Research queued"}
-    for raw in events or ():
+    for raw in _current_build_events(events, priority) or ():
         kind = raw.get("type")
         if kind in {"demand_accepted", "decision_rejected"}:
             continue
@@ -845,6 +884,8 @@ def event_lines(events, *, omit_types=(), historical=False, production_priority=
     if not events:
         return ["none"]
     events = [row for row in events if row.get("type") not in omit_types]
+    if not historical:
+        events = _current_build_events(events, production_priority)
     if not events:
         return ["none"]
     lines = []
@@ -1334,6 +1375,7 @@ def section(key, data, *, production_priority=None, buildings=None, training=Non
     if key == "own_forces":
         names = {"workers": "Living workers", "army": "Living army", "assigned": "Unavailable for dispatch",
                  "free": "Available for dispatch from home pool",
+                 "home_defense": "Assigned to automatic defense outside groups",
                  "bunker_garrison": "Bunker garrison"}
         return [f"{names.get(name, label(name))}: {counts(item)}" for name, item in data.items()]
     if key == "structures":

@@ -314,9 +314,9 @@ def test_zerg_brief_separates_overlords_from_controllable_army():
 
     text = render_brief_observation_text(observation)
 
-    assert "Total: zergling 8" in text
-    assert "Total: overlord" not in text
-    assert "Unavailable: zergling 2" in text
+    assert "Total across all locations: zergling 8" in text
+    assert "Total across all locations: overlord" not in text
+    assert "Unavailable for dispatch: zergling 2" in text
     assert "Non-combat support: overlord 3" in text
 
 

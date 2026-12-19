@@ -359,8 +359,11 @@ class ActSupplyDrop(_ObservedAbilityAct):
         orbitals = available_orbitals(self.ai, _SUPPLY_DROP_ENERGY)
         if not orbitals:
             return False
-        depots = _eligible_supply_depots(self.ai)
+        depots = supply_drop_targets(self.ai)
         if not depots:
+            if pending_casts(self.ai, "supply_drop"):
+                # A rejected cast may free the last reserved depot next frame.
+                return False
             self.failure_reason = "no_legal_depot"
             return True
         orbital = max(orbitals, key=lambda unit: float(getattr(unit, "energy", 0) or 0))
@@ -368,21 +371,13 @@ class ActSupplyDrop(_ObservedAbilityAct):
         return self._queue_cast(orbital, AbilityId.SUPPLYDROP_SUPPLYDROP, depot, buff=BuffId.SUPPLYDROP)
 
 
-def _eligible_supply_depots(ai):
-    """Completed living depots that have not already received a drop. Lowered depots count."""
-    found = []
-    for type_id in (UnitTypeId.SUPPLYDEPOT, UnitTypeId.SUPPLYDEPOTLOWERED):
-        structures = ai.structures(type_id)
-        ready = getattr(structures, "ready", structures)
-        for depot in ready:
-            if float(getattr(depot, "health", 1) or 0) <= 0:
-                continue
-            if not getattr(depot, "is_ready", True):
-                continue
-            if BuffId.SUPPLYDROP in (getattr(depot, "buffs", ()) or ()):
-                continue
-            found.append(depot)
-    return found
+def supply_drop_targets(ai):
+    """A depot is reserved from the cast request until its buff or rejection is observed."""
+    reserved = {cast["target"] for cast in pending_casts(ai, "supply_drop")}
+    return [depot for depot in ai.structures.ready
+            if depot.type_id in (UnitTypeId.SUPPLYDEPOT, UnitTypeId.SUPPLYDEPOTLOWERED)
+            and depot.tag not in reserved and depot.health > 0
+            and not _has_buff(depot, BuffId.SUPPLYDROP)]
 
 
 def _has_buff(unit, buff) -> bool:
@@ -874,6 +869,7 @@ class ActCombatMission(ActBase):
         self._ranged_spacing = None
         self._load_started_at: Optional[float] = None
         self._unload_started_at: Optional[float] = None
+        self._landing_sites: Dict[int, Point2] = {}
         self._last_unload: Dict[int, Point2] = {}
         self._unload_retries: Dict[int, List[tuple[Point2, float]]] = {}
         self.cloaked_counts: Dict[str, int] = {}
@@ -1866,27 +1862,54 @@ class ActCombatMission(ActBase):
 
         carriers = self._mission_carriers(free_units)
         drop_point = target if self.style == "defend" else transport_drop_point(target, self.ai.start_location)
-        still_loaded = False
+        remaining = 0
+        farthest = 0.0
+        transforming = False
         now = float(self.ai.time)
         if self._unload_started_at is None:
             self._unload_started_at = now
+            # Finish this drop even if clear search finds a new objective.
+            # An explicit order starts a new transport phase.
+            self._landing_sites.clear()
+            self._drop_origin = drop_point
+            self._unload_progress = None
         for carrier in carriers:
             if carrier.type_id == UnitTypeId.WARPPRISMPHASING:
                 carrier(AbilityId.MORPH_WARPPRISMTRANSPORTMODE)
-                still_loaded = True
+                transforming = True
                 continue
             if int(getattr(carrier, "cargo_used", 0) or 0) > 0:
-                still_loaded = True
+                remaining += carrier.cargo_used
                 avoid = self._rejected_unload_sites(carrier)
-                point = self._unload_point(carrier.position if self._unload_here else drop_point, avoid)
+                if self._unload_here:
+                    # Contact or an interrupted pickup calls for a local unload.
+                    point = self._unload_point(carrier.position, avoid)
+                elif carrier.tag in self._landing_sites and self._landing_sites[carrier.tag] not in avoid:
+                    point = self._landing_sites[carrier.tag]
+                else:
+                    # Spread simultaneous landings when there is room.
+                    reserved = list(self._landing_sites.values())
+                    point = self._unload_point(self._drop_origin, avoid + reserved)
+                    if point is None and reserved:
+                        point = self._unload_point(self._drop_origin, avoid)
+                    if point is not None:
+                        self._landing_sites[carrier.tag] = point
                 if point is None:
                     continue
                 ability = _CARRIER_UNLOAD.get(carrier.type_id)
-                if carrier.distance_to(point) > (1 if avoid else _UNLOAD_RADIUS) or ability is None:
+                distance = carrier.distance_to(point)
+                farthest = max(farthest, distance)
+                if distance > (1 if avoid else _UNLOAD_RADIUS) or ability is None:
                     carrier.move(point)
                 else:
                     self._issue_unload(carrier, point)
-        if not still_loaded:
+        # Time out a stalled drop, not a slow approach. Only a new best
+        # distance or less cargo counts, so oscillation cannot reset the clock.
+        if (self._unload_progress is None or remaining < self._unload_progress[0]
+                or (remaining == self._unload_progress[0] and farthest <= self._unload_progress[1] - 1)):
+            self._unload_progress = remaining, farthest
+            self._unload_started_at = now
+        if not remaining and not transforming:
             self.drop_unloaded = self.peak_loaded_units > 0
             self.phase = "fight"
         elif now - self._unload_started_at >= DROP_UNLOAD_TIMEOUT_SECONDS:

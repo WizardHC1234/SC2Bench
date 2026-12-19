@@ -58,7 +58,9 @@ def test_empty_home_pool_is_explicit_even_when_other_groups_have_troops():
     data['group_0']['alive'] = {}
     data['group_3'] = dict(style='defend', target='zone_2', phase='executing', alive={'marine': 9})
     text = '\n'.join(brief_combat_lines(data))
-    assert 'Available for deployment: none' in text and 'Living: marine 9' in text
+    assert 'Available for deployment: none' in text and 'Group members: marine 9' in text
+    for view in (text, '\n'.join(combat_lines(data)), _render_army_state({'groups': data})):
+        assert 'no enemy contact' not in view
 
 
 def test_actual_model_input_keeps_zero_home_count_after_compaction():

@@ -192,6 +192,8 @@ def own_forces_view(snapshot, task_manager, *, combat=None):
         race=getattr(task_manager, "race", None),
     )
     forces.losses = dict(snapshot.info.get("army_losses") or {})
+    forces.home_defense = {name: count for name, count in snapshot.info.get("home_defense", {}).items()
+                           if name in forces.assigned}
     forces.mule_arrivals = dict(snapshot.info.get("mule_arrivals") or {})
     return forces
 

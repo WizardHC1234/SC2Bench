@@ -5,13 +5,14 @@ from pathlib import Path
 import pytest
 from sc2.position import Point2
 from sc2.ids.unit_typeid import UnitTypeId as U
-from sharpy.combat import Action
+from sharpy.combat import Action, NoAction
+from sc2.ids.ability_id import AbilityId as A
 from tests.unit.test_combat_execution import UnitStub
 from tests.unit.test_station_combat_priority import rules
 
 
 def scene(kind):
-    r=rules();unit=UnitStub(1,kind,position=(11,10))
+    r=rules();unit=UnitStub(1,kind,position=(11,10),is_burrowed=False,movement_speed=3,weapon_cooldown=0)
     worker=UnitStub(2,U.DRONE,position=(10,10));worker.is_constructing_scv=False
     r.ai.workers=[worker];r.ai.in_pathing_grid=lambda _:True
     r.ai._macro_tasks=[{'action':'build','_act':NS(builder_tag=2,_last_build_order={'point':Point2((20,10))})}]
@@ -36,6 +37,31 @@ def test_builder_yield_never_overrides_visible_combat():
     r.ai.all_enemy_units=[enemy]
     command=Action(enemy,True)
     assert r.guard_action(unit,command) is command
+    assert not r._builder_yields
+
+
+@pytest.mark.parametrize('kind', [U.SIEGETANKSIEGED, U.WIDOWMINEBURROWED, U.LURKERMPBURROWED])
+def test_builder_does_not_unpack_a_deployed_defender(kind):
+    r, unit, worker = scene(kind)
+    worker.type_id = U.SCV
+    command = NoAction()
+    assert r.guard_action(unit, command) is command
+    assert not r._builder_yields
+
+
+def test_builder_does_not_interrupt_tank_deployment():
+    r, tank, _ = scene(U.SIEGETANK)
+    deploy = Action(None, False, A.SIEGEMODE_SIEGEMODE)
+    assert r.guard_action(tank, deploy) is deploy
+    assert not r._builder_yields
+
+
+@pytest.mark.parametrize('kind', [U.MARINE, U.STALKER, U.ROACH])
+def test_builder_does_not_move_emergency_defenders(kind):
+    r, unit, _ = scene(kind)
+    r.ai.bench_emergency_defense_tags = {unit.tag}
+    command = NoAction()
+    assert r.guard_action(unit, command) is command
     assert not r._builder_yields
 
 
@@ -68,6 +94,7 @@ def test_recorded_queen_crowd_clears_multiple_rows_without_colliding_destination
     r.ai.workers = []
     r.ai.in_pathing_grid = lambda _: True
     units = [UnitStub(row['tag'], getattr(U, row['type']), position=row['position'],
+                      is_burrowed=False, movement_speed=3, weapon_cooldown=0,
                       radius=row['radius'], orders=[]) for row in fixture['nearby_ground']]
     r.ai.units = units
     queen = next(u for u in units if u.tag == fixture['caster'])

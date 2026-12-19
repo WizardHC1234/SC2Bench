@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from collections import Counter
 from copy import deepcopy
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any, Dict, List, Optional
@@ -214,7 +215,7 @@ class BenchBot(KnowledgeBot):
                 production_costs=costs,
                 act_completed=self._collect_act_completed(),
                 scout_progress=self._collect_scout_progress(),
-                combat_progress=self._collect_combat_progress(),
+                combat_progress=self._collect_combat_progress(snapshot.info.get("ready_unit_tags")),
             )
             if not opening_frame:
                 self._record_engine_observation(snapshot)
@@ -1147,7 +1148,9 @@ class BenchBot(KnowledgeBot):
             return row
         return None
 
-    def _collect_combat_progress(self) -> Optional[Dict[str, Any]]:
+    def _collect_combat_progress(self, ready_unit_tags=None) -> Optional[Dict[str, Any]]:
+        live = ({tag: name for name, tags in ready_unit_tags.items() for tag in tags}
+                if ready_unit_tags is not None else None)
         progress: Dict[str, Any] = {}
         for task in self._macro_tasks:
             if task.get("action") != "combat" or task.get("_disabled"):
@@ -1175,6 +1178,10 @@ class BenchBot(KnowledgeBot):
                 row["member_tags"] = sorted(int(tag) for tag in member_tags)
                 cargo_tags = {p.tag for u in self.units if u.tag in member_tags
                               for p in getattr(u, "passengers", [])}
+                # Orders ran on the previous frame. Use the same live inventory
+                # as the home pool, including passengers exactly once.
+                if live is not None and row["assigned"]:
+                    row["alive"] = dict(Counter(live[tag] for tag in member_tags if tag in live))
                 members = [u for u in self.units if u.tag in member_tags and u.tag not in cargo_tags]
                 defense_tags = getattr(self, "bench_emergency_defense_tags", ())
                 auto_defense_units = {}
@@ -1231,6 +1238,10 @@ class BenchBot(KnowledgeBot):
                     "peak_loaded_units": int(getattr(act, "peak_loaded_units", 0)),
                     "drop_unloaded": bool(getattr(act, "drop_unloaded", False)),
                 }
+                if live is not None and row["assigned"]:
+                    row["transport"]["loaded_units"] = dict(Counter(
+                        live[tag] for tag in cargo_tags & member_tags if tag in live
+                    ))
                 end_reason = getattr(act, "end_reason", None)
                 if end_reason:
                     row["end_reason"] = str(end_reason)

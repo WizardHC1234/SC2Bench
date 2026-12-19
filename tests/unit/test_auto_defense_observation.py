@@ -21,6 +21,20 @@ from sc2bench_env.runtime.observation_builder import (
 from tests.unit.test_combat_execution import UnitStub
 
 
+@pytest.mark.parametrize("style", ["attack", "clear", "defend"])
+def test_withdrawing_group_does_not_advertise_an_obsolete_destination(style):
+    from sc2bench_env.adapters.llm.tool_results import _render_army_state
+    groups = {"group_1": {
+        "style": style, "phase": "withdrawing", "target": "zone_13", "nearest_zone": "zone_4",
+        "order_seconds": 50, "search": {"target_kind": "visible_structure"}, "alive": {"marine": 2},
+    }}
+    brief = "\n".join(brief_combat_lines(groups))
+    assert "withdrawing to home; near zone_4" in brief
+    for text in (brief, "\n".join(combat_lines(groups)), _render_army_state({"groups": groups})):
+        assert "withdrawing to home" in text
+        assert "zone_13" not in text and "Search:" not in text and "50 s" not in text
+
+
 def backend_progress():
     passenger = UnitStub(5)
     members = [UnitStub(1, U.SIEGETANKSIEGED), UnitStub(2),
@@ -56,6 +70,24 @@ def test_backend_counts_only_live_on_map_members_and_normalizes_alternate_forms(
     assert row["member_tags"] == [1, 2, 3, 5, 99]
 
 
+@pytest.mark.parametrize("name", ["marine", "stalker", "mutalisk"])
+def test_current_frame_casualty_is_not_replaced_by_home_unit_of_same_type(name):
+    bot, act = backend_progress()
+    act._tags = [2, 99]
+    act.alive_counts = {name: 2}
+    row = BenchBot._collect_combat_progress(bot, {name: [2, 4]})["task"]
+    assert row["alive"] == {name: 1}
+    assert act.alive_counts == {name: 2}
+
+
+def test_live_group_counts_include_passengers_once():
+    bot, _ = backend_progress()
+    ready = {"marine": [2, 4, 5], "siege_tank": [1], "medivac": [3]}
+    row = BenchBot._collect_combat_progress(bot, ready)["task"]
+    assert row["alive"] == {"marine": 2, "siege_tank": 1, "medivac": 1}
+    assert row["transport"]["loaded_units"] == {"marine": 1}
+
+
 @pytest.mark.parametrize("tags", [set(), {4, 99}])
 def test_backend_omits_empty_auto_defense_counts(tags):
     bot, _ = backend_progress()
@@ -74,6 +106,39 @@ def test_auto_defense_preserves_living_ownership_and_does_not_duplicate_home_poo
     assert forces.free == {"marine": 2}
 
 
+@pytest.mark.parametrize("race,unit", [("terran", "marine"), ("protoss", "stalker"), ("zerg", "hydralisk")])
+def test_home_defense_reports_only_unavailable_non_mission_members(race, unit, monkeypatch):
+    from sc2bench_env.adapters.llm.tool_results import _render_army_state
+    from sc2bench_env.backends.sharpy.races import get_adapter
+    from sc2bench_env.backends.sharpy.state_reader import read_snapshot
+    from sc2bench_env.interface.observation_text import brief_forces_lines
+    from tests.unit.test_platform_information import building
+    from tests.unit.test_race_production_orders import Units
+
+    units = Units(building(unit.upper(), tag) for tag in (1, 2, 3))
+    for u in units:
+        u.is_structure = False
+    ai = NS(structures=Units(), units=units, gas_buildings=Units(), townhalls=Units(),
+            state=NS(upgrades=[]), bench_group0_tags={3}, bench_combat_tags={2},
+            bench_emergency_defense_tags={1, 2, 99})
+    manager = NS(race=race, active_demands=lambda: [])
+    adapter = get_adapter(race)
+    monkeypatch.setattr(adapter, "read_ability_facts", lambda *_: {})
+    monkeypatch.setattr(adapter, "read_production_capacity", lambda *_: {})
+    snapshot = read_snapshot(ai, adapter)[0]
+    data = own_forces_view(snapshot, manager).to_dict()
+    assert data["home_defense"] == {unit: 1}
+    assert data["assigned"] == {unit: 2} and data["free"] == {unit: 1}
+    for text in ("\n".join(brief_forces_lines(data, race=race)), _render_army_state({"own_forces": data})):
+        assert "assigned to automatic defense outside groups" in text
+    ai.bench_combat_tags.clear()
+    data = own_forces_view(read_snapshot(ai, adapter)[0], manager).to_dict()
+    assert data["assigned"] == data["home_defense"] == {unit: 2}
+    assert "Unavailable for dispatch (assigned to automatic defense)" in "\n".join(brief_forces_lines(data, race=race))
+    ai.bench_emergency_defense_tags.clear()
+    assert "home_defense" not in own_forces_view(read_snapshot(ai, adapter)[0], manager).to_dict()
+
+
 def test_auto_defense_survives_compaction_and_reaches_actual_model_text():
     bot, _ = backend_progress()
     row = BenchBot._collect_combat_progress(bot)["task"]
@@ -82,8 +147,10 @@ def test_auto_defense_survives_compaction_and_reaches_actual_model_text():
     before = deepcopy(data)
     compact = compact_observation(data)
     assert compact["combat"]["group_1"]["auto_defense_units"] == {"marine": 1, "siege_tank": 1}
-    expected = "Auto-defending: marine 1, siege_tank 1"
+    from sc2bench_env.adapters.llm.tool_results import _render_army_state
+    expected = "Of these, assigned to automatic defense: marine 1, siege_tank 1"
     for text in ("\n".join(combat_lines(groups)), "\n".join(brief_combat_lines(groups)),
+                 _render_army_state({"groups": groups}),
                  platform_messages("contract", data)[1]["content"]):
         assert text.count(expected) == 1
         assert "Auto defense units:" not in text
@@ -98,5 +165,5 @@ def test_empty_auto_defense_adds_no_text(counts):
     groups = {"group_1": row}
     for render in (combat_lines, brief_combat_lines):
         text = "\n".join(render(groups))
-        assert "Auto-defending" not in text
+        assert "assigned to automatic defense" not in text
         assert "Auto defense units" not in text

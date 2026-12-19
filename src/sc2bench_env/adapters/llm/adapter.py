@@ -94,7 +94,9 @@ def _ability_lines(facts, tool):
                      else f", short by {requested - available} at current energy")
         yield line
         if "eligible_depots" in facts:
-            yield (f"Supply Drop: +{facts['supply_per_drop']} capacity per depot, "
+            capacity = ("cap already at 200" if facts.get("supply_cap") == 200
+                        else f"+{facts['supply_per_drop']} capacity per depot up to 200")
+            yield (f"Supply Drop: {capacity}, "
                    f"{shown('eligible_depots')} eligible at decision start, {facts['requested_drops']} requested")
             if facts["eligible_depots"] == 0:
                 yield "No eligible Supply Depot now."

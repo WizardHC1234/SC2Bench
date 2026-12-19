@@ -88,6 +88,28 @@ def test_native_rejection_does_not_end_a_pending_expansion(race, worker, ability
     assert "CouldntReachTarget" in render_feedback_text({"events": events})
 
 
+@pytest.mark.parametrize("race,target", [
+    ("terran", "supply_depot"), ("protoss", "stargate"), ("zerg", "spawning_pool"),
+])
+def test_placement_recovered_in_same_step_only_hides_resolved_warning(race, target):
+    warning = dict(type="execution_warning", placement_target=target, reason="CouldntReachTarget")
+    events = [warning, dict(type="build_started", target=target)]
+    obs = {"game": {"race": race}, "production_priority": [], "recent_events": events}
+
+    def views():
+        return (platform_messages("", obs, {"events": events})[-1]["content"], render_observation_text(obs))
+
+    for text in views():
+        assert target in text and "CouldntReachTarget" not in text
+    assert "CouldntReachTarget" in render_feedback_text({"events": events})
+    events.append(dict(type="demand_failed", target=target, action="build", reason="placement_failed"))
+    for text in views():
+        assert "placement_failed" in text and "CouldntReachTarget" in text
+    events[:] = [dict(type="build_started", target="other"), warning]
+    for text in views():
+        assert "CouldntReachTarget" in text
+
+
 @pytest.mark.parametrize("outcome", ["build_started", "demand_failed"])
 def test_build_warning_reports_only_current_outstanding_work(outcome):
     warning = dict(type="execution_warning", unit_type="scv", placement_target="command_center",
@@ -287,6 +309,50 @@ def test_terran_default_and_cached_slots_require_a_legal_addon_pad(kind):
     act.clear_worker = MagicMock()
     assert asyncio.run(act.checked_position(bad)) == good
     act.ai.find_placement.assert_not_awaited()
+
+
+@pytest.mark.parametrize("ability", [
+    A.TERRANBUILD_COMMANDCENTER, A.PROTOSSBUILD_NEXUS, A.ZERGBUILD_HATCHERY,
+])
+def test_expansion_only_crosses_a_stalled_friendly_line_for_its_live_order(ability):
+    act = Expand(2)
+    site = Point2((20, 20))
+    current = NS(ability=NS(id=ability), target=site)
+    worker = NS(tag=1, orders=[current], gather=MagicMock(), position=Point2((20, 5)))
+    worker.distance_to = lambda point: worker.position.distance_to(point)
+    act._last_build_order = dict(worker=1, site=site, point=site, abilities={ability.value})
+    act.cache = NS(by_tag=lambda tag: worker)
+    act.roles = MagicMock()
+    zone = NS(center_location=site, safe_expand_here=True)
+    act.zone_manager = NS(expansion_zones=[zone])
+    act.ai = NS(time=1, units=[], mineral_field=MagicMock(), unit_tags_received_action=set(),
+                state=NS(action_errors=[]))
+    assert not act._cross_friendly_line()
+    act.ai.time = 5
+    assert not act._cross_friendly_line()  # No friendly traffic.
+    guard = NS(type_id=U.SIEGETANKSIEGED, is_flying=False, distance_to=lambda _: 1)
+    act.ai.units = [guard]
+    worker.position = Point2((20, 8))
+    assert not act._cross_friendly_line()  # Making progress.
+    act.ai.time = 9
+    current.target = Point2((32, 32))
+    assert not act._cross_friendly_line()
+    current.target = site
+    zone.safe_expand_here = False
+    assert not act._cross_friendly_line()
+    zone.safe_expand_here = True
+    assert act._cross_friendly_line()
+    assert not act._cross_friendly_line()
+    worker.gather.assert_called_once()
+    assert act.builder_tag == worker.tag
+    # The engine can drop the order before the stall timer expires.
+    worker.orders = []
+    act._last_build_order = dict(worker=1, site=site, point=site, abilities={ability.value})
+    assert not act._cross_friendly_line()
+    act.ai.state.action_errors = [NS(unit_tag=1, ability_id=ability.value,
+                                     result=ActionResult.CouldntReachTarget.value)]
+    assert act._cross_friendly_line()
+    assert worker.gather.call_count == 2
 
 
 @pytest.mark.parametrize("race,kind,ability", [

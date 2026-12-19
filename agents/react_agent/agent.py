@@ -10,9 +10,10 @@ from agents.llm_agent.client import make_llm_call
 from agents.llm_agent.config import llm_api_key, llm_base_url, llm_model
 from sc2bench_env.adapters.llm import LLMAdapter
 from sc2bench_env.interface.agent import AgentInput, AgentStopped, AgentTurn
+from sc2bench_env.interface.observation_text import time_clock
 from sc2bench_env.interface.tools import ToolCall, ToolResult
 
-from .prompts import DECISION_REMINDER, NO_TOOLS, POLICY_GUIDANCE, gameplay_tool_schemas, react_prompt_parts
+from .prompts import ADVANCE_REMINDER, DECISION_REMINDER, NO_TOOLS, POLICY_GUIDANCE, gameplay_tool_schemas, react_prompt_parts
 
 
 DEFAULT_TEMPERATURE = 0.2
@@ -24,8 +25,10 @@ def query_receipt(seen, call, result, rendered):
         return rendered
     key = (call.name, json.dumps(call.arguments, sort_keys=True))
     if seen.get(key) == rendered:
-        return ("Frozen decision snapshot. Same result as the earlier query. "
-                "Submit any remaining actions or call advance alone.")
+        timestamp = (result.data or {}).get("as_of_game_time")
+        if timestamp is None:
+            return f"{call.name} already answered. Same result."
+        return f"{call.name} already answered at {time_clock(timestamp)}. No new data until advance."
     seen[key] = rendered
     return rendered
 
@@ -36,6 +39,7 @@ class ReActAgent(LLMAgent):
     def __init__(self, call_llm, *, strategic_guidance: bool = False, **agent_options):
         super().__init__(call_llm, **agent_options)
         self.strategic_guidance = strategic_guidance
+        self._mixed_advance = False
 
     def __call__(self, request: AgentInput) -> AgentTurn:
         self._append_turn_input(request)
@@ -101,6 +105,7 @@ class ReActAgent(LLMAgent):
             if response.get("finish_reason") == "length":
                 problem = "The reply was truncated. None of these calls was submitted. Submit a complete tool reply."
             elif advances and advances != [len(calls) - 1]:
+                self._mixed_advance = True
                 problem = "None of these calls was submitted. Call advance alone in a separate reply."
             elif any(not isinstance(c.get("arguments"), dict) for c in calls):
                 problem = "None of these calls was submitted. Tool arguments must be JSON objects."
@@ -115,6 +120,7 @@ class ReActAgent(LLMAgent):
                 # Preserve the preceding receipts, but never submit an advance
                 # chosen before the model could see them.
                 if call.get("name") == "advance" and len(calls) > 1:
+                    self._mixed_advance = True
                     self._reject_tool_reply([call], (
                         "Game time is unchanged. Review the results above. Staged actions are retained. "
                         "Make any corrections, then call advance alone."
@@ -158,6 +164,9 @@ class ReActAgent(LLMAgent):
         fresh = not self.messages or self.conversation_mode == "per_decision"
         super()._append_turn_input(request)
         self.messages[-1]["content"] += "\n\n" + DECISION_REMINDER
+        if self._mixed_advance and not fresh:
+            self.messages[-1]["content"] += " " + ADVANCE_REMINDER
+        self._mixed_advance = False
         if fresh:
             race = str(request.observation.game.race or "terran").strip().lower()
             parts = react_prompt_parts(race, strategic_guidance=self.strategic_guidance)

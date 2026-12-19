@@ -2,6 +2,7 @@
 import json
 import os
 from pathlib import Path
+from statistics import median
 import pytest
 from sc2.ids.unit_typeid import UnitTypeId as U
 from sc2bench_env import Environment, EpisodeConfig
@@ -9,6 +10,68 @@ from tests.e2e.test_expanded_micro_e2e import _install_debug_adapter
 from tests.helpers.drive import drive
 
 pytestmark = pytest.mark.skipif(os.environ.get('SC2BENCH_E2E') != '1', reason='real SC2 opt-in')
+
+
+@pytest.mark.parametrize("race,base,kind,key", [
+    ("terran", U.COMMANDCENTER, U.SIEGETANK, "siege_tank"),
+    ("protoss", U.NEXUS, U.STALKER, "stalker"),
+    ("zerg", U.HATCHERY, U.HYDRALISK, "hydralisk"),
+])
+def test_borrowed_expedition_moves_back_despite_frontline_targets(monkeypatch, tmp_path, race, base, kind, key):
+    from tests.e2e.test_base_abilities_e2e import _install
+
+    state, progress = {}, []
+
+    async def collect(act):
+        ai = act.ai
+        natural = act.zone_manager.own_natural
+        goal = natural.center_location
+        if not state:
+            state["setup"] = ai.time
+            await ai.client.debug_create_unit([
+                [base, 1, goal, 1], [kind, 5, ai.start_location.towards(ai.game_info.map_center, 6), 1],
+            ])
+            return
+        units = ai.units.of_type({kind, U.SIEGETANKSIEGED})
+        if not units or not natural.is_ours:
+            return
+        if "raid" not in state and units.closest_distance_to(goal) > 42:
+            state["raid"] = ai.time
+            await ai.client.debug_create_unit([
+                [U.MARAUDER, 8, goal.towards(ai.game_info.map_center, 6), 2],
+                [U.COMMANDCENTER, 2, units.center.towards(ai.enemy_start_locations[0], 7), 2],
+            ])
+        borrowed = units.tags_in(getattr(ai, "bench_emergency_defense_tags", set()))
+        if "raid" not in state or not borrowed:
+            return
+        start = state.setdefault("start", ai.time)
+        initial = state.setdefault("initial", {u.tag: u.distance_to(goal) for u in borrowed})
+        gains = [initial[u.tag] - u.distance_to(goal) for u in borrowed if u.tag in initial]
+        if gains:
+            progress.append((ai.time - start, median(gains)))
+
+    _install(monkeypatch, collect)
+    env = Environment("sharpy", record_dir=tmp_path)
+    wait = {"name": "advance", "arguments": {"seconds": 2}}
+    try:
+        obs = env.reset(EpisodeConfig(race=race, enemy_race="terran", opponent="veryeasy",
+                                      map_name="KairosJunctionLE", seed=1, game_time_limit_seconds=95))
+        for _ in range(8):
+            if obs.own_forces.free.get(key, 0) >= 5:
+                break
+            obs, _, _, _ = drive(env, [wait])
+        target = next(z["zone_id"] for z in obs.zone_state if z["zone_role"] == "enemy_main")
+        order = {"source": "group_0", "units": {key: 5}, "order": "attack", "target": target}
+        _, feedback, _, _ = drive(env, [{"name": "dispatch_group", "arguments": order}, wait])
+        assert feedback.receipts[0].result == "accepted"
+        for _ in range(34):
+            _, _, done, _ = drive(env, [wait])
+            if done or (progress and (progress[-1][0] > 9 or progress[-1][1] >= 9)):
+                break
+        assert progress, state
+        assert any(t <= 9 and distance >= 9 for t, distance in progress), progress
+    finally:
+        env.close()
 
 
 @pytest.mark.parametrize("mixed", [False, True], ids=["ground", "mixed"])
@@ -103,13 +166,16 @@ def test_distant_base_defense_moves_home_tanks_with_infantry(monkeypatch, tmp_pa
 
 def test_group0_kills_attackers_without_army_orders(monkeypatch, tmp_path):
     async def setup(act):
-        if getattr(act, 'spawned_defense_units', False) or not hasattr(act.ai, 'bench_home_gather'):
+        if (getattr(act, 'spawned_defense_units', False) or not hasattr(act.ai, 'bench_home_gather')
+                or act.ai.time < 2):
             return
         act.spawned_defense_units = True
         point = act.ai.bench_home_gather.home_point()
+        # Place the raid inside the defended plateau. Spawning toward the
+        # enemy main can put stationary units below the ramp, out of sight.
         await act.ai.client.debug_create_unit([
             [U.MARINE, 12, point, 1],
-            [U.ZERGLING, 8, point.towards(act.ai.enemy_start_locations[0], 7), 2],
+            [U.ZERGLING, 8, point.towards(act.ai.start_location, 5), 2],
         ])
 
     adapter = _install_debug_adapter(monkeypatch, setup)
@@ -120,17 +186,22 @@ def test_group0_kills_attackers_without_army_orders(monkeypatch, tmp_path):
         for _ in range(20):
             obs, feedback, done, _ = drive(env, [{'name': 'advance', 'arguments': {'seconds': 2}}])
             ai = adapter.debug_setup.ai
-            enemy_counts.append(sum(u.type_id == U.ZERGLING for u in ai.enemy_units))
+            # Sharpy keeps the last known positions of retreating units.
+            enemy_counts.append(sum(u.type_id == U.ZERGLING and u.is_visible
+                                    and not u.is_memory and not u.is_snapshot for u in ai.enemy_units))
             contact |= bool(ai.bench_group0_engaged)
             warnings.extend(e for e in feedback.events if e['type'] == 'execution_warning')
             if done:
                 break
-        evidence = dict(enemy_counts=enemy_counts, contact=contact, warnings=warnings,
+        kills = ai.lost_units_manager.enemy_lost_type(U.ZERGLING)
+        evidence = dict(enemy_counts=enemy_counts, confirmed_kills=kills, contact=contact, warnings=warnings,
                         own_marines=sum(u.type_id == U.MARINE for u in ai.units),
                         record_directory=str(env.record_path))
-        Path('analysis/platform_audit/home_defense_contract.json').write_text(
-            json.dumps(evidence, indent=2), encoding='utf-8')
+        report = Path('analysis/platform_audit/home_defense_contract.json')
+        report.parent.mkdir(parents=True, exist_ok=True)
+        report.write_text(json.dumps(evidence, indent=2), encoding='utf-8')
         assert max(enemy_counts) > 0 and enemy_counts[-1] == 0, evidence
+        assert kills > 0, evidence
         assert evidence['own_marines'] > 0, evidence
         assert not warnings, evidence
     finally:

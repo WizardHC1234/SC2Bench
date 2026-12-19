@@ -14,6 +14,9 @@ from sc2bench_env.interface.observations import WORKER_UNIT_NAMES
 from sc2bench_env.backends.sharpy.holding import high_ground_side, stable_ramp_station
 
 HOME_GATHER_RADIUS = 6.5
+# Limit contact with a packed formation to its immediate surroundings.
+# Otherwise a line of arrivals can settle all the way up the ramp.
+HOME_GATHER_EDGE = 1.5 * HOME_GATHER_RADIUS
 HOME_DEFEND_RADIUS = 20.0
 RALLY_RETRY_LOOPS = 22  # Allow about one game second for the native order to appear.
 MOBILE_FORM_ABILITIES = {
@@ -221,10 +224,19 @@ class PlanHomeGather(ActBase):
         tags.difference_update(getattr(self.ai, "bench_combat_tags", set()))
         tags.difference_update(self._bunker_tags())
         tags.difference_update(getattr(self.ai, "bench_emergency_defense_tags", set()))
+        rules = getattr(self, "_micro_rules", None)
+        station = []
+        if getattr(rules, "return_point", None) == point and rules.boundary:
+            station = [u for u in self.ai.units if u.tag in tags]
         for unit in self.ai.units:
-            arriving = unit.distance_to(point) <= HOME_GATHER_RADIUS
-            contact = self._micro_started and visible_combat_enemies(self.ai, unit)
-            if self.eligible(unit, rally_point=point) and (arriving or contact):
+            if unit.tag in tags or not self.eligible(unit, rally_point=point):
+                continue
+            distance = unit.distance_to(point)
+            if (distance <= HOME_GATHER_RADIUS
+                    or (self._micro_started and visible_combat_enemies(self.ai, unit))
+                    or (station and distance <= HOME_GATHER_EDGE and not unit.is_flying
+                        and rules.boundary(unit.position)
+                        and rules.at_station(unit, group_units=station))):
                 tags.add(unit.tag)
         if self._last_point is None or self._last_point.distance_to(point) > 1:
             self._rallied_tags.clear()

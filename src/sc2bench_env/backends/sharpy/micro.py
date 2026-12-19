@@ -22,6 +22,7 @@ from sharpy.combat.zerg import MicroLurkers
 
 from sc2bench_env.backends.sharpy.combat_styles import at_defend_station, DEFEND_DEPLOY_RADIUS, visible_combat_enemies
 from sc2bench_env.backends.sharpy.combat_actions import NativeChannelNoAction, SafetyRetreatAction
+from sc2bench_env.backends.sharpy.passage import can_yield_station
 
 
 class MicroBanshee(GenericMicro):
@@ -641,7 +642,8 @@ class MissionMicroRules(MicroRules):
                 or any(self.boundary(enemy.position) for enemy in enemies)
                 or self._weapon_contact(unit, enemies)):
             return command
-        if self.hold_position and not getattr(unit, 'is_flying', False):
+        if (self.hold_position and not enemies and not getattr(unit, 'is_flying', False)
+                and command.ability is None and not command.is_final):
             yield_point = self._builder_passage(unit)
             if yield_point is not None:
                 return self._return_to_station(unit, yield_point) if unit.distance_to(yield_point) > .35 else NoAction()
@@ -731,6 +733,9 @@ class MissionMicroRules(MicroRules):
                 builders[worker.tag] = (worker, order['point'])
         if not builders:
             self._builder_yields.clear()
+            return None
+        if not can_yield_station(ai, unit):
+            self._builder_yields.pop(unit.tag, None)
             return None
         ground = {other.tag: other for other in
                   [*getattr(ai, 'units', ()), *getattr(ai, 'structures', ())]

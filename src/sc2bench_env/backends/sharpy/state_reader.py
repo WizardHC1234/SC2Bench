@@ -286,6 +286,10 @@ def read_snapshot(
     ready_unit_tags: Dict[str, List[int]] = {}
     building_entity_tags: Dict[str, List[int]] = {}
     unavailable_army: Dict[str, int] = {}
+    home_defense: Dict[str, int] = {}
+    # Mission members already report their temporary assignment in their group.
+    home_defenders = set(getattr(ai, "bench_emergency_defense_tags", ()) or ())
+    home_defenders.difference_update(getattr(ai, "bench_combat_tags", ()) or ())
     releasable_morph_sources: Dict[str, int] = {}
     townhall_targets = getattr(adapter, "townhall_targets", None)
     warpgate_completed = 0
@@ -348,6 +352,8 @@ def read_snapshot(
                 unit, getattr(ai, "roles", None), getattr(ai, "bench_combat_tags", set()))
             if not mission_available or int(unit.tag) in morph_tags:
                 _bump(unavailable_army, name)
+                if unit.tag in home_defenders:
+                    _bump(home_defense, name)
             if mission_available and int(unit.tag) in morph_tags:
                 orders = getattr(unit, "orders", ()) or ()
                 if not any("MORPH" in str(getattr(getattr(o.ability, "id", None), "name", "")) for o in orders):
@@ -558,6 +564,7 @@ def read_snapshot(
             "ready_unit_tags": ready_unit_tags,
             "building_entity_tags": building_entity_tags,
             "unavailable_army": unavailable_army,
+            **({"home_defense": home_defense} if home_defense else {}),
             **({"releasable_morph_sources": releasable_morph_sources} if releasable_morph_sources else {}),
             "bunker_garrison": bunker_garrison,
             "group0_engaged": bool(getattr(ai, "bench_group0_engaged", False)),

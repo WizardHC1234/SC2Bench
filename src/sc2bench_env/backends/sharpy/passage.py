@@ -3,15 +3,19 @@ from sc2.ids.ability_id import AbilityId
 from sc2.ids.unit_typeid import UnitTypeId
 from sc2.position import Point2
 from sharpy.combat import Action, NoAction
+from sharpy.plans.acts.act_base import build_commands
 
 from .combat_styles import visible_combat_enemies
 
 
 _HOLD = {AbilityId.HOLDPOSITION, AbilityId.HOLDPOSITION_HOLD}
 _ATTACK = {AbilityId.ATTACK, AbilityId.ATTACK_ATTACK}
+_GAS_BUILD = {AbilityId.TERRANBUILD_REFINERY, AbilityId.PROTOSSBUILD_ASSIMILATOR, AbilityId.ZERGBUILD_EXTRACTOR}
 _DEPLOYED = {UnitTypeId.SIEGETANKSIEGED, UnitTypeId.LURKERMPBURROWED, UnitTypeId.WIDOWMINEBURROWED}
 _STALL_SECONDS = 2.5
 _YIELD_SECONDS = 3.0
+_BUILDER_STALL_SECONDS = 1.0
+_BUILDER_PROGRESS = 1.5
 
 
 def _mobile(unit):
@@ -19,14 +23,19 @@ def _mobile(unit):
             and unit.movement_speed > 0 and unit.weapon_cooldown <= 0)
 
 
-def _blockers(mover, goal, guards):
+def can_yield_station(ai, unit):
+    return (_mobile(unit) and unit.tag not in getattr(ai, "bench_emergency_defense_tags", ())
+            and unit.tag not in getattr(ai, "unit_tags_received_action", ()))
+
+
+def _blockers(mover, goal, guards, *, margin=1):
     """Only release the rows across the next few steps, not the whole station."""
     dx, dy = goal.x - mover.position.x, goal.y - mover.position.y
     length = (dx * dx + dy * dy) ** .5
     dx, dy = dx / length, dy / length
     for guard in guards:
         x, y = guard.position.x - mover.position.x, guard.position.y - mover.position.y
-        width = mover.radius + guard.radius + 1
+        width = mover.radius + guard.radius + margin
         if -guard.radius <= x * dx + y * dy <= min(length, 6) and abs(x * dy - y * dx) <= width:
             yield guard.tag
 
@@ -35,13 +44,13 @@ class ArmyPassage:
     def __init__(self):
         self._progress = {}
         self._active = {}
+        self._builders = {}
         self.yielding = set()
         self.released = set()
 
     def yield_station(self, ai, unit):
         """Release hold once. Idle defenders can be nudged aside by the game."""
-        if (not _mobile(unit) or unit.tag in getattr(ai, "bench_emergency_defense_tags", ())
-                or unit.tag in getattr(ai, "unit_tags_received_action", ())):
+        if not can_yield_station(ai, unit):
             return None
         if not unit.orders and unit.tag in self.released:
             return NoAction()
@@ -69,6 +78,42 @@ class ArmyPassage:
         now = ai.time
         progress, active = {}, {}
         self.yielding.clear()
+        # A native build order can outlive its macro builder tag. Follow
+        # progress toward this particular site until construction starts.
+        builders = {}
+        for worker in getattr(ai, "workers", ()):
+            if not worker.orders or worker.orders[0].ability.id not in build_commands:
+                continue
+            target = worker.orders[0].target
+            if worker.orders[0].ability.id in _GAS_BUILD:
+                geyser = next((g for g in ai.vespene_geyser if g.tag == target), None)
+                if geyser is None:
+                    continue
+                site = geyser.position
+            elif hasattr(target, "x"):
+                site = Point2((target.x, target.y))
+            else:
+                continue
+            if worker.distance_to(site) < 3 or any(
+                not b.is_flying and b.distance_to(site) < .1 for b in getattr(ai, "structures", ())
+            ):
+                continue
+            key = (worker.tag, site)
+            origin, since, until = self._builders.get(key, (worker.position, now, 0))
+            if worker.distance_to(origin) > _BUILDER_PROGRESS or now < since:
+                origin, since = worker.position, now
+            # Let a blocked worker pass the next rows as it starts moving.
+            # A worker walking normally never opens a passage.
+            if now - since >= _BUILDER_STALL_SECONDS:
+                until = now + _YIELD_SECONDS
+            builders[key] = origin, since, until
+            if now >= until:
+                continue
+            guards = (u for u in ai.units
+                      if (u.tag in self.released or (len(u.orders) == 1 and u.orders[0].ability.id in _HOLD))
+                      and u.tag not in marching and u.tag not in emergency and _mobile(u))
+            self.yielding.update(_blockers(worker, site, guards, margin=1.5))
+        self._builders = builders
         if marching:
             guards = [u for u in ai.units if u.tag not in marching and u.tag not in emergency
                       and len(u.orders) == 1 and u.orders[0].ability.id in _HOLD and _mobile(u)]

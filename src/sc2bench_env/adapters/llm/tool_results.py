@@ -6,7 +6,7 @@ from typing import Any, Mapping, Sequence
 
 from sc2bench_env.interface.observation_text import (
     army_order_text, clear_search_lines, combat_phase_text, recent_contact_text,
-    group_position_lines, production_queue_line, time_clock,
+    dispatch_status, group_position_lines, home_contact_text, production_queue_line, time_clock,
 )
 
 def _display_value(value: Any) -> str:
@@ -453,7 +453,7 @@ def _render_production_state(result: Mapping[str, Any]) -> str:
 def _render_army_state(result: Mapping[str, Any]) -> str:
     lines = [f"Army at decision start ({time_clock(result.get('as_of_game_time'))})"]
     own = result.get("own_forces") if isinstance(result.get("own_forces"), Mapping) else {}
-    lines.append(f"Total army: {_display_counts(own.get('army'))}")
+    lines.append(f"Total across all locations: {_display_counts(own.get('army'))}")
     if own.get("support"):
         lines.append(f"Non-combat support: {_display_counts(own.get('support'))}")
     from sc2bench_env.interface.races import deployment_counts
@@ -461,7 +461,7 @@ def _render_army_state(result: Mapping[str, Any]) -> str:
     lines.append(f"Available from group_0: {_display_counts(general)}")
     if restricted:
         lines.append(f"Defense only: {_display_counts(restricted)}")
-    lines.append(f"Unavailable for dispatch: {_display_counts(own.get('assigned'))}")
+    lines.append(dispatch_status(own, own.get("assigned"), _display_counts))
     if "bunker_garrison" in own:
         lines.append(f"Bunker garrison: {_display_counts(own.get('bunker_garrison'))}")
     raw_groups = result.get("groups")
@@ -486,11 +486,12 @@ def _render_army_state(result: Mapping[str, Any]) -> str:
         else:
             lines.append(f"- {name}: {_display_counts(row.get('alive'))}")
         lines.extend(group_position_lines(row))
-        if row.get("auto_defense_units"):
-            lines.append(f"  Auto-defending: {_display_counts(row['auto_defense_units'])}")
         if name == "group_0":
             lines.append(f"  Home rally target: {_display_value(row.get('target'))}; not an observed unit location")
-            lines.append(f"  Contact: {combat_phase_text(row.get('phase'))}")
+            if contact := home_contact_text(row):
+                lines.append(f"  Contact: {contact}")
+        elif row.get("phase") == "withdrawing":
+            lines.append("  Current activity: withdrawing to home")
         elif holding_after_attack:
             lines.append(
                 f"  Current activity: holding at {_display_value(row.get('target'))}"

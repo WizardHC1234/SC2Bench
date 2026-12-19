@@ -88,6 +88,34 @@ def test_native_rejection_clears_pending_without_false_completion():
     assert act._observe_cast() is False and act._pending_cast is None and not act._done
 
 
+def test_two_supply_drops_reserve_different_depots_and_release_failed_target(monkeypatch):
+    import asyncio
+    from sc2bench_env.backends.sharpy.races.terran import TerranAdapter
+    from sc2bench_env.backends.sharpy.acts import supply_drop_targets
+
+    first, caster, near = setup()
+    second = ActSupplyDrop()
+    ai = second.ai = first.ai
+    other = MagicMock(tag=11, energy=100)
+    far = NS(tag=9, position=Point2((20, 20)), buffs=[])
+    for depot, kind, distance in [(near, UnitTypeId.SUPPLYDEPOTLOWERED, 1), (far, UnitTypeId.SUPPLYDEPOT, 8)]:
+        depot.type_id, depot.health = kind, 400
+        depot.distance_to = lambda _, d=distance: d
+    ai.structures = NS(ready=[near, far])
+    ai.all_own_units.extend([far, other])
+    ai._macro_tasks = [{"action": "supply_drop", "_act": act} for act in (first, second)]
+    orbitals = iter([caster, other])
+    monkeypatch.setattr("sc2bench_env.backends.sharpy.acts.available_orbitals", lambda *_: [next(orbitals)])
+    for act, target, remaining in ((first, near, 1), (second, far, 0)):
+        assert not asyncio.run(act.execute())
+        assert act._pending_cast["target"] == target.tag
+        assert TerranAdapter().read_ability_facts(ai, {})["supply_drop_targets"] == remaining
+    ai.time = 1
+    ai.state.action_errors = [NS(unit_tag=caster.tag, ability_id=AbilityId.SUPPLYDROP_SUPPLYDROP.value)]
+    assert not first._observe_cast()
+    assert supply_drop_targets(ai) == [near]
+
+
 def test_unconfirmed_dropped_order_is_failed_without_replaying_or_claiming_a_cast():
     act, caster, target = setup()
     act._queue_cast(caster, AbilityId.SUPPLYDROP_SUPPLYDROP, target, buff=BuffId.SUPPLYDROP)

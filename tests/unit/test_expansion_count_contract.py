@@ -1,5 +1,9 @@
 """One new base remains one new base after upgrades or mineral depletion."""
 from types import SimpleNamespace as NS
+import asyncio
+from unittest.mock import AsyncMock, Mock
+from sc2.data import Race
+from sc2.position import Point2
 import pytest
 from sc2.ids.unit_typeid import UnitTypeId as U
 from sc2.ids.ability_id import AbilityId as A
@@ -39,3 +43,30 @@ def test_new_unfinished_base_is_left_to_pending_counter():
     act=Expand(2);act.ai=NS(townhalls=Units([NS(type_id=U.NEXUS,is_ready=False,orders=[])],None))
     act.zone_manager=NS(our_zones_with_minerals=[])
     assert act.current_active_base_count==0
+
+
+@pytest.mark.parametrize("race,kind,ability", [
+    (Race.Terran, U.COMMANDCENTER, A.TERRANBUILD_COMMANDCENTER),
+    (Race.Protoss, U.NEXUS, A.PROTOSSBUILD_NEXUS),
+    (Race.Zerg, U.HATCHERY, A.ZERGBUILD_HATCHERY),
+])
+def test_expansion_does_not_redirect_builder_while_another_base_is_unfinished(race,kind,ability):
+    act=Expand(5)
+    act.knowledge=NS(my_race=race)
+    halls=[NS(type_id=kind,is_ready=i<3,orders=[]) for i in range(4)]
+    worker=NS(tag=9,orders=[NS(ability=NS(id=ability),target=Point2((30,40)))])
+    act.ai=NS(townhalls=halls,workers=NS(exists=True),can_afford=lambda _:True)
+    act.pending_build=lambda _:1
+    act.get_worker_builder=lambda *_:worker
+    act.roles=Mock()
+    act.gather_manager=Mock()
+    act._expansion_target=lambda:(NS(center_location=Point2((65,78))),None,True)
+    act.build_expansion=AsyncMock(return_value=True)
+    assert act.execution_blocker() is None
+    assert asyncio.run(act.execute())
+    act.build_expansion.assert_not_awaited()
+    # A lost order frees the outstanding request for another attempt.
+    act.pending_build=lambda _:0
+    worker.orders.clear()
+    assert not asyncio.run(act.execute())
+    act.build_expansion.assert_awaited_once()

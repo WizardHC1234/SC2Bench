@@ -359,6 +359,46 @@ def test_rejected_unload_moves_to_different_ground_before_retry(kind, ability, w
     assert not act._rejected_unload_sites(ship)
 
 
+@pytest.mark.parametrize("kind", [UnitTypeId.MEDIVAC, UnitTypeId.WARPPRISM, UnitTypeId.OVERLORDTRANSPORT])
+def test_clear_finishes_current_drop_before_following_search_target(kind):
+    ships = [UnitStub(i, kind, position=(92, 0), flying=True, cargo_used=1) for i in (1, 2)]
+    act = controller(style="clear", own=ships)
+    act.ai.in_pathing_grid = lambda point: True
+    act.phase = "unload"
+    act.ai.time = 1
+    act._run_unload(act.ai.units, Point2((100, 0)))
+    sites = [ship.commands[-1][1] for ship in ships]
+    assert sites[0].distance_to(sites[1]) >= 2.5
+    ships[0].cargo_used = 0
+    act.ai.time = 2
+    act._run_unload(act.ai.units, Point2((60, 0)))
+    assert ships[1].commands[-1][1] == sites[1]
+    act.update_order("attack", "zone_1", False, 1)
+    assert act.phase == "transit"
+    act._run_unload(act.ai.units, Point2((60, 0)))
+    assert ships[1].commands[-1] == ("move", Point2((52, 0)))
+
+
+def test_drop_timeout_tracks_progress_without_refreshing_on_oscillation():
+    ship = UnitStub(1, UnitTypeId.OVERLORDTRANSPORT, position=(80, 0), flying=True, cargo_used=4)
+    act = controller(own=[ship])
+    act.phase = "unload"
+
+    def step(t, x):
+        act.ai.time = t
+        ship.position = Point2((x, 0))
+        act._run_unload(act.ai.units, Point2((100, 0)))
+        return act.phase
+
+    assert step(0, 80) == "unload"
+    assert step(6, 85) == "unload"
+    assert step(12, 90) == "unload"
+    ship.cargo_used = 2
+    assert step(18, 90) == "unload"
+    assert step(24, 88) == "unload"
+    assert step(29, 90) == "withdrawing"
+
+
 def test_loaded_return_releases_only_after_unload_and_can_bind_again():
     act, med, passenger = loaded_controller(position=(30, 0))
     act.ai.bench_combat_tags = {1, 2, 99}

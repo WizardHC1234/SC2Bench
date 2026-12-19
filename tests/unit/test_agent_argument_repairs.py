@@ -94,7 +94,7 @@ def test_repeat_queries_get_frozen_state_reminder_without_automatic_actions(tmp_
                     EpisodeConfig(game_time_limit_seconds=5))
     finally:
         env.close()
-    assert 'Frozen decision snapshot' in seen[2][-1]['content']
+    assert seen[2][-1]['content'] == 'query_army_state already answered at 00:00. No new data until advance.'
     assert seen[2][-3]['content'] == seen[1][-1]['content']
     assert seen[1][-1]['content'] not in seen[2][-1]['content']
     assert all('dispatch_group' not in m.get('content', '') for m in seen[2] if m['role'] == 'tool')
@@ -110,5 +110,5 @@ def test_query_receipt_keeps_changed_results_and_other_zones():
     assert query_receipt(seen, a, ok, "clear") == "clear"
     assert query_receipt(seen, b, ok, "clear") == "clear"
     assert query_receipt(seen, a, ok, "occupied") == "occupied"
-    assert "Frozen decision snapshot" in query_receipt(seen, a, ok, "occupied")
+    assert query_receipt(seen, a, ok, "occupied") == "query_zone_state already answered. Same result."
     assert query_receipt({}, a, ok, "occupied") == "occupied"

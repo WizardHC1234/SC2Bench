@@ -146,26 +146,28 @@ def test_deferred_advance_and_receipt_remain_in_full_decision_history(tmp_path, 
     mixed = _reply(("train", {"target": "scv", "count": 1}),
                    ("train", {"target": "scv", "count": 0}),
                    ("advance", {"seconds": 30}))
-    model, seen = _model(mixed, _advance(), mixed, _advance(), _advance())
+    model, seen = _model(mixed, _advance(), mixed, _advance(), _advance(), _advance())
     if compact:
         agent = CompactingReActAgent(
             model, trigger_tokens=1, keep_recent_decisions=1, token_counter=_tokens,
-            summarize_llm=SummaryModel(_summary()), audit_dir=None, verbose=False, skill_name="none",
+            summarize_llm=SummaryModel(_summary(), _summary()), audit_dir=None, verbose=False, skill_name="none",
         )
     else:
         agent = ReActAgent(model, verbose=False, skill_name="none")
-    result = _play(agent, 3, record_dir=tmp_path)
-    assert [c.name for c in result.calls] == ["train", "train", "advance"] * 2 + ["advance"]
+    result = _play(agent, 4, record_dir=tmp_path)
+    assert [c.name for c in result.calls] == ["train", "train", "advance"] * 2 + ["advance"] * 2
+    from agents.react_agent.prompts import ADVANCE_REMINDER
+    assert [ADVANCE_REMINDER in seen[i]["messages"][-1]["content"] for i in (0, 2, 4, 5)] == [False, True, True, False]
     for i, request in enumerate(seen):
         view = request["messages"]
         _assert_valid_tool_pairs(view)
-        expected = [0, 1, 1, 2, 1 if compact else 2][i]
+        expected = [0, 1, 1, 2, 1 if compact else 2, 0 if compact else 2][i]
         assert json.dumps(view).count("not_submitted") == expected
         assert sum(len(m.get("tool_calls") or []) == 3 for m in view) == expected
-        if i and not (compact and i == 4):
+        if i and not (compact and i >= 4):
             previous = seen[i - 1]["messages"]
             assert view[:len(previous)] == previous
-    latest = seen[-1]["messages"]
+    latest = seen[4]["messages"]
     assert "Status: staged" in json.dumps(latest)
     assert "Status: rejected" in json.dumps(latest)
     assert "Status: decision_ready" in json.dumps(latest)

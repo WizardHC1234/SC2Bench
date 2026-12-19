@@ -1,6 +1,6 @@
 from typing import TYPE_CHECKING, NamedTuple, Optional
 
-from sc2.data import Race
+from sc2.data import ActionResult, Race
 from sc2.ids.ability_id import AbilityId
 from sharpy.general.zone import Zone
 from sharpy.managers.core.roles import UnitTask
@@ -56,6 +56,7 @@ class Expand(BuildLocationRecovery, ActBase):
         self.consider_worker_production = consider_worker_production
         self.waiting_reason: Optional[str] = None
         self._last_build_order = None
+        self._crossing = None
 
         super().__init__()
 
@@ -70,7 +71,7 @@ class Expand(BuildLocationRecovery, ActBase):
     @property
     def current_active_base_count(self) -> int:
         # Keep the absolute target independent of remaining minerals and base
-        # upgrades. New unfinished bases are counted by pending_build instead.
+        # upgrades. An unfinished base is committed but not active yet.
         upgraded = {UnitTypeId.LAIR, UnitTypeId.HIVE,
                     UnitTypeId.ORBITALCOMMAND, UnitTypeId.ORBITALCOMMANDFLYING,
                     UnitTypeId.PLANETARYFORTRESS}
@@ -141,10 +142,7 @@ class Expand(BuildLocationRecovery, ActBase):
 
     def execution_blocker(self) -> Optional[str]:
         """Expose the same site gate used by execute, without issuing orders."""
-        active_bases = self.current_active_base_count
-        if active_bases >= self.to_count:
-            return None
-        if self.pending_build(self.townhall_type) >= self.to_count - active_bases:
+        if self._target_covered():
             return None
         zone, _, safe = self._expansion_target()
         if zone is None:
@@ -156,14 +154,18 @@ class Expand(BuildLocationRecovery, ActBase):
             return "expansion_unsafe"
         return None
 
+    def _target_covered(self) -> bool:
+        # The platform counts all physical bases, including construction.
+        # ActBase.pending_build only adds workers still travelling to a site.
+        needed = self.to_count - len(self.ai.townhalls)
+        return needed <= 0 or self.pending_build(self.townhall_type) >= needed
+
     async def execute(self) -> bool:
         self.waiting_reason = None
-        if self._observe_build_rejection():
+        if self._cross_friendly_line() or self._observe_build_rejection():
             return False
         expand_here, zone_currently_expanding, expand_now = self._expansion_target()
-        active_bases = self.current_active_base_count
-
-        if active_bases >= self.to_count:
+        if len(self.ai.townhalls) >= self.to_count:
             # We have expanded enough
             self.clear_worker()
             return True
@@ -183,7 +185,6 @@ class Expand(BuildLocationRecovery, ActBase):
             self.waiting_reason = "expansion_unsafe"
 
         worker = self.get_worker_builder(expand_here.center_location, self.builder_tag)
-        pending_count = self.pending_build(self.townhall_type)
 
         if worker is None:
             return False
@@ -194,14 +195,13 @@ class Expand(BuildLocationRecovery, ActBase):
         else:
             self.gather_manager.set_expanding_to(expand_here.center_location)
 
-        if pending_count:
+        if self._target_covered():
             if self.has_build_order(worker):
                 self.set_worker(worker)
             else:
                 self.clear_worker()
 
-            if active_bases + pending_count >= self.to_count:
-                return True
+            return True
 
         if expand_now:
             if self.ai.can_afford(self.townhall_type):
@@ -264,6 +264,51 @@ class Expand(BuildLocationRecovery, ActBase):
             self.roles.clear_task(self.builder_tag)
             self.builder_tag = None
 
+    def _cross_friendly_line(self):
+        """Let a stalled builder pass a friendly line without moving the defenders."""
+        order = self._last_build_order
+        if not order or "site" not in order or not getattr(self.ai, "units", None):
+            return False
+        # SCVs already count as constructing while walking to the site;
+        # the native order outlives the temporary builder reservation.
+        worker = self.cache.by_tag(order["worker"])
+        if not worker or worker.tag in self.ai.unit_tags_received_action:
+            return False
+        rejected = any(e.unit_tag == worker.tag and e.ability_id in order["abilities"]
+                       and e.result == ActionResult.CouldntReachTarget.value
+                       for e in self.ai.state.action_errors)
+        if worker.orders:
+            current = worker.orders[0]
+            target = current.target
+            if (current.ability.id.value not in order["abilities"] or not hasattr(target, "x")
+                    or abs(target.x - order["point"].x) > .1 or abs(target.y - order["point"].y) > .1):
+                return False
+        elif not rejected:
+            return False
+        center = order["site"]
+        distance = worker.distance_to(center)
+        best, since = order.get("progress", (float("inf"), 0))
+        if not rejected and distance < best - 1:
+            order["progress"] = distance, self.ai.time
+            return False
+        if distance <= 6 or worker.distance_to(order["point"]) <= 5 or (not rejected and self.ai.time - since < 3):
+            return False
+        if not any(zone.center_location == center and zone.safe_expand_here
+                   for zone in self.zone_manager.expansion_zones):
+            return False
+        if not any(not u.is_flying and u.type_id not in {UnitTypeId.SCV, UnitTypeId.PROBE, UnitTypeId.DRONE}
+                   and u.distance_to(worker) <= 3 for u in self.ai.units):
+            return False
+        field = self.ai.mineral_field.closer_than(10, center)
+        if not field:
+            return False
+        if worker.gather(field.closest_to(center)) is False:
+            return False
+        self._crossing = (center, worker.tag, self.ai.time + _SITE_RETRY_SECONDS)
+        self._last_build_order = None
+        self.set_worker(worker)
+        return True
+
     async def build_expansion(self, expand_here: "Zone") -> bool:
         center = expand_here.center_location
         retry = self._retry_state(center)
@@ -274,7 +319,22 @@ class Expand(BuildLocationRecovery, ActBase):
         if worker is None:
             worker = self.get_worker_builder(center, self.builder_tag)
 
+        if worker is not None and self.has_build_order(worker) and not (
+            retry and retry.worker_tag == worker.tag
+        ):
+            # A second expansion must not retarget an en-route builder.
+            worker = self.get_worker_builder(center, None, None, worker.tag)
+            if worker is not None and self.has_build_order(worker):
+                return False
+
         if worker is not None:
+            if self._crossing:
+                site, tag, until = self._crossing
+                if (worker.tag == tag and site == center and self.ai.time < until
+                        and worker.distance_to(center) > 6 and worker.is_gathering):
+                    self.set_worker(worker)
+                    return False
+                self._crossing = None
             position = await self.checked_position(expand_here.center_location, max_distance=4)
             if position is None:
                 if retry:

@@ -21,6 +21,7 @@ from sharpy.managers.core.roles import UnitTask as R, UnitsInRole
 from sharpy.managers.core.unit_role_manager import UnitRoleManager
 from sharpy.managers.core.unit_value import UnitValue
 from sharpy.plans.tactics.zone_defense import PlanZoneDefense
+from sharpy.combat.move_type import MoveType
 from sc2bench_env.backends.sharpy.defense import PlanZoneDefenseSafe
 from sc2bench_env.backends.sharpy.gather import PlanHomeGather
 from sc2bench_env.backends.sharpy.micro import MissionMicroRules
@@ -102,6 +103,25 @@ def run(act):
     assert asyncio.run(act.execute()) is True
 
 
+@pytest.mark.parametrize("kind", [U.SIEGETANK, U.STALKER, U.HYDRALISK])
+def test_only_remote_mission_defenders_disengage_until_back_in_range(kind):
+    act, _, own, enemy, main, calls = scene(own_kind=kind, enemy_kind=U.MARAUDER, count=3)
+    remote, near, home = own
+    act.ai.bench_combat_tags.update((remote.tag, near.tag))
+    near._proto.pos.x = 108
+    near.cache.clear()
+    act.combat.tags.extend(u.tag for u in own)
+    act._dispatch_defenders(main, [], enemy.position)
+    assert calls == [((remote.tag,), enemy.position, (MoveType.PanicRetreat,)),
+                     ((near.tag, home.tag), enemy.position, (MoveType.Assault,))]
+    assert not act.combat.tags
+    remote._proto.pos.x = 105
+    remote.cache.clear()
+    act.combat.add_unit(remote)
+    act._dispatch_defenders(main, [], enemy.position)
+    assert calls[-1] == ((remote.tag,), enemy.position, (MoveType.Assault,))
+
+
 def test_ground_raid_borrows_nearby_support_and_paces_only_until_it_catches_up():
     act, _, own, _, _, calls = scene(enemy_kind=U.MARAUDER, parked=4)
     tanks = own[-4:]
@@ -129,6 +149,22 @@ def test_blocked_support_cannot_freeze_defense():
         run(act)
         assert set(calls[-1][0]) == set(act.defender_tags[0])
         assert own[0].tag in calls[-1][0]
+
+
+def test_moving_front_rank_holds_only_until_support_catches_up(monkeypatch):
+    act, _, own, _, _, calls = scene(enemy_kind=U.MARAUDER, parked=1)
+    held = []
+    monkeypatch.setattr(Unit, "hold_position", lambda u: held.append(u.tag))
+    act.ai._game_data.abilities[A.ATTACK.value] = NS(id=A.ATTACK)
+    own[0]._proto.orders.add(ability_id=A.ATTACK.value)
+    run(act)
+    assert held == [own[0].tag]
+    assert own[0].tag not in calls[-1][0]
+    own[-1]._proto.pos.x = 140
+    own[-1].cache.clear()
+    run(act)
+    assert own[0].tag in calls[-1][0]
+    assert held == [own[0].tag]
 
 
 def test_loss_of_ground_vision_does_not_split_an_existing_response():

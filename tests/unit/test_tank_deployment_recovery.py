@@ -32,6 +32,16 @@ def failure(tag=1, ability=388, result=208):
     return NS(unit_tag=tag,ability_id=ability,result=result)
 
 
+def test_sieged_tank_ignores_movement_without_overriding_fire_or_unsiege():
+    combat, mobile, deployed = scene()
+    point = Point2((8, 10))
+    move = Action(point, False)
+    assert isinstance(combat.legal_deployment_action(deployed, move, point), NoAction)
+    assert combat.legal_deployment_action(mobile, move, point) is move
+    for command in (Action(mobile, True), Action(None, False, A.UNSIEGE_UNSIEGE)):
+        assert combat.legal_deployment_action(deployed, command, point) is command
+
+
 def test_failed_deployment_uses_clear_local_ground_then_allows_deployment():
     combat,tank,other = scene([failure()])
     siege = Action(None,False,A.SIEGEMODE_SIEGEMODE)

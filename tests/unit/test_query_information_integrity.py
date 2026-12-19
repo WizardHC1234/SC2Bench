@@ -107,7 +107,7 @@ def test_read_query_text_keeps_unknown_inventories_distinct_from_empty(inventory
     text = render_tool_result("query_army_state", {"own_forces": {
         "army": inventory, "free": inventory, "assigned": inventory,
     }, "groups": {}})
-    assert f"Total army: {shown}" in text
+    assert f"Total across all locations: {shown}" in text
     assert f"Available from group_0: {shown}" in text
 
 

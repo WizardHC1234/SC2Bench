@@ -56,7 +56,7 @@ def test_model_input_has_no_serialized_json_and_keeps_unknown_zero_empty_distinc
         assert "Peak loaded units" not in user and "Drop unloaded" not in user
         assert "Originally requested" not in user
         assert "group_1: attack zone_15; executing" in user
-        assert "Living: marine 8" in user
+        assert "Group members: marine 8" in user
         assert "Action receipts:\nnone" in user
         assert original == obs.to_dict()
         assert json.loads(json.dumps(original)) == original

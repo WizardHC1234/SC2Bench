@@ -5,6 +5,7 @@ from typing import List, Optional
 
 from sc2.ids.ability_id import AbilityId
 from sc2.ids.unit_typeid import UnitTypeId
+from sharpy.combat.move_type import MoveType
 from sharpy.managers.core.roles import UnitTask
 from sharpy.plans.tactics.zone_defense import PlanZoneDefense
 
@@ -52,6 +53,23 @@ class PlanZoneDefenseSafe(PlanZoneDefense):
             infantry = group.of_type(_INFANTRY)
             if infantry:
                 self._escort_infantry(zone, zone_tags, defense_target, infantry, group.of_type(_TANKS))
+            # A borrowed expedition can still be in contact at the enemy base.
+            # Move it out of that fight before applying local defense micro.
+            missions = getattr(self.ai, "bench_combat_tags", set())
+            leash = zone.radius * 1.25
+            returning = {u.tag for u in group if u.tag in missions
+                         and u.distance_to(zone.center_location) > leash
+                         and u.distance_to(defense_target) > leash}
+            if returning:
+                tags = self.combat.tags
+                local = [tag for tag in tags if tag not in returning]
+                tags[:] = [tag for tag in tags if tag in returning]
+                if tags:
+                    self.roles.refresh_tags(tags)
+                    self.combat.execute(defense_target, MoveType.PanicRetreat)
+                tags[:] = local
+                if not local:
+                    return
         super()._dispatch_defenders(zone, zone_tags, defense_target)
 
     def _escort_infantry(self, zone, zone_tags, target, infantry, tanks):
@@ -103,8 +121,9 @@ class PlanZoneDefenseSafe(PlanZoneDefense):
             start = self._wait_since.setdefault(unit.tag, self.ai.time)
             if self.ai.time - start >= _MAX_ESCORT_WAIT:
                 continue
-            if unit.orders and unit.orders[0].ability.id not in {AbilityId.STOP, AbilityId.STOP_STOP}:
-                unit.stop()
+            # A stopped front rank can still be pushed ahead by the column.
+            if unit.orders and unit.orders[0].ability.id not in {AbilityId.HOLDPOSITION, AbilityId.HOLDPOSITION_HOLD}:
+                unit.hold_position()
             waiting.add(unit.tag)
         self.roles.refresh_tags(waiting)
         self.combat.tags[:] = [tag for tag in self.combat.tags if tag not in waiting]

@@ -40,6 +40,10 @@ REACT_GUIDANCE = (
     "Use native tool calls for actions."
 )
 DECISION_REMINDER = "Before calling tools, summarize your decision and why in one sentence."
+ADVANCE_REMINDER = (
+    "Last step, advance was rejected because it was bundled with other calls. "
+    "Keep advance separate from every action and query."
+)
 POLICY_GUIDANCE = (
     "Follow the strategy below as your primary plan throughout the match. "
     "At each decision, compare the current observation and pending orders with the plan's "

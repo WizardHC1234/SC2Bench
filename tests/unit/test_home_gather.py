@@ -211,6 +211,44 @@ def test_passing_home_does_not_merge_an_outbound_group():
     assert act.ai.bench_group0_tags == set()
 
 
+@pytest.mark.parametrize("kind,adapter", [
+    (UnitTypeId.MARINE, TerranAdapter()),
+    (UnitTypeId.STALKER, ProtossAdapter()),
+    (UnitTypeId.ROACH, ZergAdapter()),
+])
+def test_recruits_can_join_the_edge_of_a_full_rally(kind, adapter):
+    from sc2bench_env.backends.sharpy.micro import MissionMicroRules
+
+    guard = unit(1, kind, position=(114, 100))
+    recruit = unit(2, kind, position=(115, 100))
+    outside = unit(3, kind, position=(114.9, 99.2))
+    approaching = unit(4, kind, position=(108, 108))
+    outbound = unit(5, kind, position=(114.9, 100.8))
+    act = gather([guard, recruit, outside, approaching, outbound], adapter=adapter)
+    act.ai.bench_group0_tags = {1}
+    act.ai.bench_combat_tags = {5}
+    rules = act._micro_rules = MissionMicroRules()
+    rules.compact_station = True
+    rules.return_point = rules._station_origin = act.home_point()
+    rules.boundary = lambda p: p.y >= 100
+    rules._settled_at[guard.tag] = guard.position
+
+    run(act)
+
+    assert act.ai.bench_group0_tags == {1, 2}
+    assert not guard.commands and not recruit.commands and not outbound.commands
+    # Even a continuous column should not settle all the way up the ramp.
+    for tag in (6, 7):
+        act.ai.units.append(unit(tag, kind, position=(110 + tag, 100)))
+        run(act)
+        assert tag in act.ai.bench_group0_tags
+    follower = unit(8, kind, position=(118, 100))
+    act.ai.units.append(follower)
+    run(act)
+    assert act.ai.bench_group0_tags == {1, 2, 6, 7}
+    assert follower.commands == [("attack", act.home_point())]
+
+
 @pytest.mark.parametrize('kind,adapter',[
     (UnitTypeId.MARINE,TerranAdapter()),(UnitTypeId.STALKER,ProtossAdapter()),
     (UnitTypeId.ROACH,ZergAdapter())])

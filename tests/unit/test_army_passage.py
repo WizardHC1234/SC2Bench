@@ -35,6 +35,114 @@ def tick(r, now):
     return r.ai.bench_passage.yielding
 
 
+def builder_scene(worker=U.SCV, ability=A.TERRANBUILD_COMMANDCENTER):
+    r, mover, guard = scene()
+    r.ai._macro_tasks = []
+    mover.type_id = worker
+    mover.is_constructing_scv = worker == U.SCV
+    mover.orders = [NS(ability=NS(id=ability), target=NS(x=21, y=10))]
+    r.ai.workers = [mover]
+    return r, mover, guard
+
+
+@pytest.mark.parametrize("worker,ability", [
+    (U.SCV, A.TERRANBUILD_COMMANDCENTER), (U.SCV, A.TERRANBUILD_SUPPLYDEPOT),
+    (U.PROBE, A.PROTOSSBUILD_NEXUS), (U.DRONE, A.ZERGBUILD_HATCHERY),
+])
+def test_travelling_builder_can_cross_held_rows_then_guards_resume(worker, ability):
+    r, mover, guard = builder_scene(worker, ability)
+    assert not tick(r, 0)
+    assert not tick(r, .5)
+    # The guards behind, beside and beyond the short passage stay on hold.
+    assert tick(r, 1) == {guard.tag}
+    assert r.guard_action(guard, NoAction()).ability == A.STOP_STOP
+    guard.orders.clear()
+    mover.position = Point2((10, 10))
+    assert guard.tag in tick(r, 1.5)
+    assert isinstance(r.guard_action(guard, NoAction()), NoAction)
+    mover.orders.clear()
+    assert guard.tag not in tick(r, 2)
+    assert r.guard_action(guard, NoAction()).ability == A.HOLDPOSITION_HOLD
+
+
+@pytest.mark.parametrize("worker,ability", [
+    (U.SCV, A.TERRANBUILD_COMMANDCENTER), (U.PROBE, A.PROTOSSBUILD_NEXUS),
+    (U.DRONE, A.ZERGBUILD_HATCHERY),
+])
+def test_unobstructed_builder_does_not_release_guards(worker, ability):
+    r, mover, guard = builder_scene(worker, ability)
+    for i in range(9):
+        mover.position = Point2((8 + i, 10))
+        assert not tick(r, i * .5)
+        assert guard.tag not in r.ai.bench_passage.released
+
+
+def test_builder_retarget_and_normal_progress_end_passage():
+    r, mover, guard = builder_scene()
+    tick(r, 0)
+    assert guard.tag in tick(r, 1)
+    mover.orders[0].target.x = 26
+    assert not tick(r, 1.5)
+    assert guard.tag in tick(r, 2.5)
+    next_row = r.ai.units[-1]
+    for i in range(1, 4):
+        mover.position = Point2((8 + 2 * i, 10))
+        yielding = tick(r, 2.5 + i)
+        assert (next_row.tag in yielding) == (i < 3)
+        if i > 1:
+            assert guard.tag not in yielding
+
+
+@pytest.mark.parametrize("case", ["gather", "near_site", "started", "unit_target", "deployed", "emergency", "moving"])
+def test_builder_release_is_limited_to_resting_guards_and_active_point_orders(case):
+    r, mover, guard = builder_scene()
+    tick(r, 0)
+    if case == "gather":
+        mover.orders[0].ability.id = A.HARVEST_GATHER
+    elif case == "near_site":
+        mover.orders[0].target.x = 10
+    elif case == "started":
+        mover.orders[0].target.x = 11.5
+        r.ai.structures = [UnitStub(55, U.COMMANDCENTER, position=(11.5, 10), is_ready=False)]
+    elif case == "unit_target":
+        mover.orders[0].target = 1234
+    elif case == "deployed":
+        guard.type_id = U.SIEGETANKSIEGED
+    elif case == "emergency":
+        r.ai.bench_emergency_defense_tags = {guard.tag}
+    elif case == "moving":
+        guard.orders[0].ability.id = A.MOVE
+    assert guard.tag not in tick(r, 1)
+
+
+def test_builder_cannot_override_a_defenders_shot():
+    r, _, guard = builder_scene()
+    enemy = UnitStub(50, U.ZERGLING, position=(11, 10))
+    r.ai.all_enemy_units = [enemy]
+    tick(r, 0)
+    assert guard.tag in tick(r, 1)
+    shot = Action(enemy, True)
+    assert r.guard_action(guard, shot) is shot
+
+
+@pytest.mark.parametrize("worker,ability", [
+    (U.SCV, A.TERRANBUILD_REFINERY), (U.PROBE, A.PROTOSSBUILD_ASSIMILATOR),
+    (U.DRONE, A.ZERGBUILD_EXTRACTOR),
+])
+def test_gas_construction_tracks_geyser_tag_until_construction_starts(worker, ability):
+    r, mover, guard = builder_scene(worker, ability)
+    mover.orders[0].target = 777
+    r.ai.vespene_geyser = [UnitStub(777, position=(20, 10))]
+    assert not tick(r, 0)
+    assert guard.tag in tick(r, 1)
+    assert r.guard_action(guard, NoAction()).ability == A.STOP_STOP
+    r.ai.structures = [UnitStub(55, position=(20, 10), is_ready=False)]
+    assert guard.tag not in tick(r, 1.5)
+    r.ai.structures.clear()
+    r.ai.vespene_geyser.clear()
+    assert guard.tag not in tick(r, 2)
+
+
 @pytest.mark.parametrize("kind", [U.ROACH, U.MARAUDER, U.STALKER])
 @pytest.mark.parametrize("style", ["attack", "clear"])
 def test_only_blocking_hold_releases_then_recovers_even_if_micro_is_idle(kind, style):

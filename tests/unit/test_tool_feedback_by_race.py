@@ -159,6 +159,22 @@ def test_cast_registration_pending_and_outcome(race, ability, facts, limit, fail
         assert f"{ability}: cast " + ("failed" if failed else "confirmed") in feedback
 
 
+@pytest.mark.parametrize("cap", [141, 197, 200])
+def test_supply_drop_uses_current_cap_without_changing_cast(cap):
+    current = ToolTurn(
+        race="terran", specs=tool_specs("terran"), game_time_seconds=1580, decision_index=64,
+        observation={"abilities": {"orbital_energies": [75], "supply_drop_targets": 19},
+                     "economy": {"supply_cap": cap}},
+    )
+    result, text = invoke(current, "supply_drop")
+    assert result.status == "staged"
+    assert ("cap already at 200" in text) == (cap == 200)
+    assert ("+8 capacity per depot up to 200" in text) == (cap < 200)
+    assert "19 eligible at decision start" in text
+    invoke(current, "advance", seconds=10)
+    assert [a.action for a in current.finish().actions] == ["supply_drop"]
+
+
 def test_mule_rejection_does_not_spend_energy_or_invalidate_turn():
     current = turn("terran", {"orbital_energies": [80, 20], "mule_target_count": 0,
                               "supply_drop_targets": 1})

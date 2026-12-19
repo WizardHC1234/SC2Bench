@@ -312,6 +312,7 @@ class OwnForcesView:
     bunker_garrison: Dict[str, int] = field(default_factory=dict)
     losses: Dict[str, int] = field(default_factory=dict)
     mule_arrivals: Dict[str, int] = field(default_factory=dict)
+    home_defense: Dict[str, int] = field(default_factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
         payload = {
@@ -323,6 +324,8 @@ class OwnForcesView:
         }
         if self.bunker_garrison:
             payload["bunker_garrison"] = dict(self.bunker_garrison)
+        if self.home_defense:
+            payload["home_defense"] = dict(self.home_defense)
         if self.losses:
             payload["losses"] = dict(self.losses)
         if self.mule_arrivals:
