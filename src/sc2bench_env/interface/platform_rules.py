@@ -1,12 +1,12 @@
 """Model-facing contract text; each rule has one presentation owner."""
 
-GAME_BACKGROUND = """StarCraft II is a real-time strategy game. Both sides act concurrently under fog of war.
-- Economy. Income rises with the number of gathering workers, with diminishing returns beyond saturation. New bases provide access to additional mineral fields and geysers. To maintain income as deposits run low, plan ahead for the mineral cost and construction time of a new base. Gas extraction requires a gas structure and workers. Gas structures can only be built on unoccupied geysers near completed friendly bases. Shifting workers to gas can reduce mineral income.
-- Production. Army composition determines mineral and gas demand. Sustained production depends on income of each resource and available production capacity.
-- Technology. Starting production requires a compatible producer and completed prerequisites. Completed upgrades affect existing and future eligible units.
+GAME_BACKGROUND = """StarCraft II is a real-time strategy game. Both sides act concurrently under fog of war. Scouting reveals enemy development, army composition and movements.
+- Economy. Income depends on how many workers are gathering, with diminishing returns beyond saturation. As mineral fields run out, fewer workers can mine there. New bases provide access to additional mineral fields and geysers. Plan ahead for the mineral cost and construction time of an expansion. Gas extraction requires a gas structure and workers. Shifting workers to gas can reduce mineral income.
+- Resources. Workers, buildings, upgrades and troops draw from the same stockpile. Army composition and technology determine mineral and gas demand. Expansion and research trade immediate troop production for future gains.
+- Production. Construction, training and research take time and can overlap with mining and combat. Compatible facilities can produce in parallel, each with its own queue or cooldown. Income and available production capacity for each unit type limit army growth and replacement of losses.
+- Technology. Production and research require a compatible producer or source unit and completed prerequisites. Completed upgrades affect existing and future eligible units.
 - Supply. Workers and troops share the supply cap. Supply providers raise the cap on completion. Total supply is capped at 200.
-- Time. Construction, training and research take time and can overlap with mining and combat. Compatible facilities can produce in parallel, each with its own queue or cooldown.
-- Combat. Matchups depend on attack range, armor, damage bonuses and whether units can target ground or air. Cloaked or burrowed targets require detection.
+- Combat. Battles depend on the size, composition and upgrades of the forces present. Matchups depend on range, armor, damage bonuses and which units can attack air or ground targets. Cloaked or burrowed targets usually require detection.
 """
 
 ROLE_RULES = """Destroy all enemy structures before the time limit. Fog may hide surviving enemies, including flying structures. Reaching the time limit results in a Tie.
@@ -31,7 +31,7 @@ EXECUTION_RULES = """Execution model:
 - Accepted build and train requests persist across decisions until completed, cancelled or failed. Repeating one requests additional work. Calling cancel edits the queue by removing matching unstarted work.
 - For a target unit total, subtract living units, units in production and unstarted requests before setting count.
 - A build request completes when construction or morphing starts. The building can still be unfinished. Research requests complete on queue entry, so the upgrade can still be in progress. Training requests complete when units finish.
-- Runnable requests spend resources in submission order. Work blocked by prerequisites, supply, capacity or placement reserves no resources. After advance, Changes reports execution progress, blockers and failures.
+- Runnable requests spend resources in submission order. An earlier request waiting for minerals or gas can limit the budget for later requests. Work blocked by prerequisites, supply, capacity or placement reserves no resources. After advance, Changes reports execution progress, blockers and failures.
 - The platform may cancel a damaged unfinished building under sustained attack.
 """
 
@@ -43,9 +43,9 @@ ARMY_RULES = """Army groups:
 - Zone numbers do not imply adjacency. Use query_route for paths.
 """
 
-GAME_RULES = """- Terran town halls train SCVs independently of army production, except while morphing. SCVs gather gas from Refineries. A builder stops harvesting and can resume work when construction finishes.
+GAME_RULES = """- SCVs gather gas from Refineries. A builder stops harvesting and can resume work when construction finishes.
+- Command Centers, Orbital Commands and Planetary Fortresses train SCVs independently of army production. A Command Center must be idle to begin upgrading and cannot train SCVs during its upgrade.
 - Each Barracks, Factory or Starport supports at most one add-on at a time, either a Reactor or a Tech Lab. A Reactor lets its host train two compatible units at once. A Tech Lab unlocks advanced units or research only at its host.
-- As income grows, the number of facilities equipped for each unit type limits how quickly you can expand the army and replace losses.
 - Each Orbital Command has its own energy reserve shared by scans, MULEs and Supply Drops.
 """
 
@@ -59,10 +59,10 @@ PROTOSS_CONTROL_RULES = """Control boundary:
 - The backend does not automatically replace destroyed production. Production buildings add capacity; units and research still require explicit requests.
 """
 
-PROTOSS_GAME_RULES = """- A Nexus trains Probes and needs no Pylon power. Probes gather gas from Assimilators, can leave after starting construction and cannot repair.
-- Pylons power nearby Gateways, Warp Gates, Robotics Facilities and Stargates. After warp_gate research, build warpgate converts one completed Gateway.
-- Each Warp Gate produces one unit per cooldown. Several can warp in a wave while Robotics Facilities and Stargates train specialized units. Other producers use short queues. Unit names for train stay the same and warp-ins join group_0.
-- Chrono Boost speeds up training or research. Investing in technology leaves fewer resources for the next wave, but a key upgrade or new unit can change a matchup.
+PROTOSS_GAME_RULES = """- Probes gather gas from Assimilators and can resume mining as soon as construction starts.
+- Pylons provide supply and power nearby production and research facilities. Losing a Pylon can disable several facilities at once.
+- Gateways, Robotics Facilities and Stargates produce different units. After Warp Gate research, completed idle Gateways can be converted individually. Each Warp Gate can warp in one unit per cooldown. Multiple gates can warp in units simultaneously where power and space are available.
+- Each Nexus trains Probes and generates energy without Pylon power. Chrono Boost spends Nexus energy to temporarily speed up training or research at one structure.
 """
 
 ZERG_ROLE_RULES = ROLE_RULES
@@ -75,12 +75,11 @@ ZERG_CONTROL_RULES = """Control boundary:
 - The backend does not automatically replace destroyed production. Production buildings add capacity; units and research still require explicit requests.
 """
 
-ZERG_GAME_RULES = """- Drones gather gas from Extractors and cannot repair. Construction consumes the Drone. Most buildings require creep except Hatcheries and Extractors.
-- Each expansion adds a source of larva. Hatcheries, Lairs and Hives provide the same supply, generate larva and train Queens without using larva. Queen injections add extra larva after a delay.
-- Drones, Overlords and most army units compete for larva. Scouting helps judge when to shift from growing the workforce to massing troops.
-- One larva order may yield multiple units. Larva can survive the loss of a base and hatch if prerequisites remain.
-- Banelings, Ravagers, Lurkers, Overseers, Brood Lords and transport Overlords consume existing source units. Request those units separately.
-- Greater Spire replaces a Spire. A Drone builds a separate Lurker Den.
+ZERG_GAME_RULES = """- Drones gather gas from Extractors. Buildings constructed directly by Drones consume their builders. Most buildings require creep. Hatcheries and Extractors can be built off creep.
+- Hatcheries, Lairs and Hives provide the same supply. Each generates larvae naturally while it has fewer than three. Additional Hatcheries increase larva production. Upgrading a base unlocks technology.
+- Drones, Overlords and most army units compete for larvae. Multiple larvae can hatch in parallel. One larva produces two Zerglings.
+- Bases train Queens without using larvae. Queens spend energy to inject a base, adding extra larvae after a delay.
+- Some advanced units morph from existing units, consuming the source units.
 """
 
 # Action-local behavior is exposed through each Action tool's schema.

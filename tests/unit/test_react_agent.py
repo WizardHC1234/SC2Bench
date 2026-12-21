@@ -31,8 +31,9 @@ def test_feedback_loop_full_session_and_saved_analysis(tmp_path, capsys, race, w
             assert "autonomous StarCraft II agent" not in system
             assert "New bases provide access to additional mineral fields and geysers" in system
             assert "Gas extraction requires a gas structure and workers" in system
-            assert "plan ahead for the mineral cost and construction time of a new base" in system
-            assert "unoccupied geysers near completed friendly bases" in system
+            assert "As mineral fields run out, fewer workers can mine there" in system
+            assert "mineral cost and construction time of an expansion" in system
+            assert "Workers, buildings, upgrades and troops draw from the same stockpile" in system
             assert system.count("up to three workers per completed gas structure") == 1
             assert "at most half the gathering workforce" not in system
             assert "mineral and gas demand" in system
@@ -42,8 +43,16 @@ def test_feedback_loop_full_session_and_saved_analysis(tmp_path, capsys, race, w
             assert system.count("The platform assigns existing workers automatically") == 1
             assert "Workers and troops share the supply cap" in system
             assert "Compatible facilities can produce in parallel" in system
-            assert {"terran": "only at its host", "protoss": "Pylons power nearby Gateways",
-                    "zerg": "Drones, Overlords and most army units compete for larva"}[race] in system
+            basics = system.split("2. Game basics\n")[1].split("3. Reading Observation")[0]
+            assert "forces present" in basics
+            assert "unoccupied geyser" not in basics
+            for owner, markers in {
+                "terran": ("only at its host", "must be idle to begin upgrading"),
+                "protoss": ("completed idle Gateways", "where power and space are available"),
+                "zerg": ("fewer than three", "One larva produces two Zerglings", "without using larvae"),
+            }.items():
+                for marker in markers:
+                    assert (marker in basics) == (owner == race)
             assert "submit build and train requests in advance" in system
             assert "subtract living units, units in production and unstarted requests before setting count" in system
             assert "Before the first tool call" in system and "or act directly" not in system
@@ -57,6 +66,7 @@ def test_feedback_loop_full_session_and_saved_analysis(tmp_path, capsys, race, w
             assert "Shorter intervals near contact" not in system
             assert "[Agent Skill:" not in system and "[Pre-game strategy]" not in system
             specs = {tool["function"]["name"]: tool["function"] for tool in tools}
+            assert "unoccupied geyser near a completed friendly" in specs["build"]["description"]
             assert "additional target units" in specs["train"]["description"]
             assert specs["train"]["parameters"]["properties"]["count"]["minimum"] == 1
             assert "Call advance as the only tool in a reply" in specs["advance"]["description"]
