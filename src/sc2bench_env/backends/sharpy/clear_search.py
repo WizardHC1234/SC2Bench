@@ -62,6 +62,13 @@ class ClearMapSearch:
         # Air parties can still inspect the original point.
         self._point_retry: dict[bool, dict[str, tuple[float, str]]] = {False: {}, True: {}}
 
+    def pause(self):
+        """Drop transient assignments while preserving this group's map coverage."""
+        self.current = self._approach = None
+        self._parties.clear()
+        self._best_distance = float("inf")
+        self.phase = "searching"
+
     def _sync_parties(self, members):
         """Preserve survivors and fill gaps without changing mission ownership."""
         pools = {flying: {int(unit.tag): unit for unit in members
@@ -335,8 +342,21 @@ class ClearMapSearch:
                     self._retry.pop(target.key, None)
             if target.key not in self._retry:
                 candidates.append(target)
+        def priority(target):
+            if target.kind == "visible_structure":
+                return 0
+            if target.kind == "last_seen_structure":
+                return 2
+            # Remote vision of a lone worker should not divert a sweep from
+            # a known building. Local combat still takes precedence.
+            enemy = visible[target.tag]
+            worker = enemy.type_id.name in {"SCV", "PROBE", "DRONE", "MULE"}
+            if worker and not in_contact and all(u.distance_to(target.position) > 15 for u in members):
+                return 3
+            return 1
+
         candidates.sort(key=lambda target: (
-            {"visible_structure": 0, "visible_unit": 1, "last_seen_structure": 2}[target.kind],
+            priority(target),
             not (self.current and target.key == self.current.key),
             origin.distance_to(target.position), target.key,
         ))

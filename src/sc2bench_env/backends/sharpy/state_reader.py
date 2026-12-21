@@ -44,7 +44,8 @@ def _include_hidden_workers(ai: Any, adapter: Any, units: Dict[str, int]) -> int
     return total - visible
 
 
-def _worker_assignment(ai: Any, total_workers: int, *, hidden_workers: int = 0) -> Optional[Dict[str, int]]:
+def _worker_assignment(ai: Any, total_workers: int, *, hidden_workers: int = 0,
+                       gas_workers=None) -> Optional[Dict[str, int]]:
     """Count current permanent-worker orders."""
     workers = getattr(ai, "workers", None)
     if workers is None:
@@ -64,6 +65,8 @@ def _worker_assignment(ai: Any, total_workers: int, *, hidden_workers: int = 0) 
             target = getattr(worker, "order_target", None)
             if isinstance(target, int) and target in gas_tags:
                 on_vespene += 1
+                if gas_workers is not None and hasattr(worker, "tag"):
+                    gas_workers.add(worker.tag)
             elif isinstance(target, int) and target in mineral_tags:
                 on_minerals += 1
         elif bool(getattr(worker, "is_returning", False)):
@@ -287,6 +290,7 @@ def read_snapshot(
     building_entity_tags: Dict[str, List[int]] = {}
     unavailable_army: Dict[str, int] = {}
     home_defense: Dict[str, int] = {}
+    outside_pool: Dict[str, int] = {}
     # Mission members already report their temporary assignment in their group.
     home_defenders = set(getattr(ai, "bench_emergency_defense_tags", ()) or ())
     home_defenders.difference_update(getattr(ai, "bench_combat_tags", ()) or ())
@@ -354,6 +358,9 @@ def read_snapshot(
                 _bump(unavailable_army, name)
                 if unit.tag in home_defenders:
                     _bump(home_defense, name)
+                elif (not in_home_pool and unit.tag not in morph_tags
+                      and unit.tag not in getattr(ai, "bench_combat_tags", ())):
+                    _bump(outside_pool, name)
             if mission_available and int(unit.tag) in morph_tags:
                 orders = getattr(unit, "orders", ()) or ()
                 if not any("MORPH" in str(getattr(getattr(o.ability, "id", None), "name", "")) for o in orders):
@@ -466,12 +473,17 @@ def read_snapshot(
     )
     _place_loaded_passengers_with_transport(own_by_zone)
     mule_tags = set(ready_unit_tags.get("mule", ()))
+    total_workers = sum(int(units.get(name, 0)) for name in ("scv", "probe", "drone"))
+    gas_workers = set()
+    worker_assignment = _worker_assignment(ai, total_workers, hidden_workers=hidden_workers,
+                                           gas_workers=gas_workers)
     registry.observe_units(
         {tag: name for name, tags in ready_unit_tags.items()
          if name != "mule" for tag in tags},
         getattr(getattr(ai, "state", None), "dead_units", ()) or (),
         {unit.tag: zone for zone, entities in own_by_zone.items() for unit in entities
          if getattr(unit, "tag", None) in mule_tags} if mule_tags else {},
+        gas_workers=gas_workers, hidden_workers=hidden_workers,
     )
     all_enemy_entities = getattr(ai, "all_enemy_units", None)
     if all_enemy_entities is None:
@@ -521,8 +533,6 @@ def read_snapshot(
         ai, "supply_workers", sum(units.get(name, 0) for name in ("scv", "probe", "drone"))
     ) or 0)
     supply_army = int(getattr(ai, "supply_army", 0) or 0)
-    total_workers = sum(int(units.get(name, 0)) for name in ("scv", "probe", "drone"))
-    worker_assignment = _worker_assignment(ai, total_workers, hidden_workers=hidden_workers)
     mineral_worker_saturation = _ideal_harvester_total(townhall_units)
     vespene_worker_saturation = _ideal_harvester_total(getattr(ai, "gas_buildings", None))
     # Sharpy's default IncomeCalculator estimates collection from assigned
@@ -565,6 +575,7 @@ def read_snapshot(
             "building_entity_tags": building_entity_tags,
             "unavailable_army": unavailable_army,
             **({"home_defense": home_defense} if home_defense else {}),
+            **({"outside_pool": outside_pool} if outside_pool else {}),
             **({"releasable_morph_sources": releasable_morph_sources} if releasable_morph_sources else {}),
             "bunker_garrison": bunker_garrison,
             "group0_engaged": bool(getattr(ai, "bench_group0_engaged", False)),

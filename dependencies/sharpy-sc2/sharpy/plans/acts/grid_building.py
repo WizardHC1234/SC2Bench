@@ -91,6 +91,9 @@ class GridBuilding(BuildLocationRecovery, ActBuilding):
         self.last_iteration_moved = -10
         self.worker_stuck: WorkerStuckStatus = WorkerStuckStatus()
         self._last_build_order = None
+        self._unreachable_builder = None
+        self._path_retry_at = 0.0
+        self.waiting_reason = None
 
     async def start(self, knowledge: "Knowledge"):
         await super().start(knowledge)
@@ -123,6 +126,13 @@ class GridBuilding(BuildLocationRecovery, ActBuilding):
                     await self.debug_draw()
             return True  # Building is ordered
 
+        if self._path_retry_at and self._path_retry_at > self.ai.time:
+            self.waiting_reason = "builder_path_blocked"
+            return False
+        self._path_retry_at = 0.0
+        if self.waiting_reason == "builder_path_blocked":
+            self.waiting_reason = None
+
         if self.knowledge.my_race == Race.Protoss:
             position = self.position_protoss(count)
         elif self.knowledge.my_race == Race.Terran:
@@ -138,7 +148,14 @@ class GridBuilding(BuildLocationRecovery, ActBuilding):
                 self.print(f"Can't find free position to build {self.unit_type.name} in!")
             return False  # Stuck and cannot proceed
 
-        worker = self.get_worker_builder(position, self.builder_tag, self.only_roles)  # type: Unit
+        if self._unreachable_builder and self.ai.time >= self._unreachable_builder[1]:
+            self._unreachable_builder = None
+        worker = None
+        if self._unreachable_builder and self.builder_tag is None:
+            worker = self.get_worker_builder(position, None, self.only_roles,
+                                             exclude_tag=self._unreachable_builder[0])
+        if worker is None:
+            worker = self.get_worker_builder(position, self.builder_tag, self.only_roles)
 
         if worker is None:
             self.builder_tag = None
@@ -148,6 +165,8 @@ class GridBuilding(BuildLocationRecovery, ActBuilding):
             self.print(f"Worker {worker.tag} was found stuck!")
             self.roles.set_task(UnitTask.Reserved, worker)  # Set temp reserved for the stuck worker.
             worker = self.get_worker_builder(position, None, self.only_roles)
+            if worker is None:
+                return False
 
         if self.has_build_order(worker):
             self.set_worker(worker)
@@ -333,8 +352,23 @@ class GridBuilding(BuildLocationRecovery, ActBuilding):
 
         return self.iterator
 
-    async def build_protoss(self, worker: Unit, count, position: Point2):
+    async def _worker_site(self, worker: Unit, position: Point2):
         position = await self.checked_position(position)
+        if position is None or not self._unreachable_builder:
+            return position
+        # A valid footprint can be on the far side of a closed wall. Only
+        # pay for path queries during recovery from an actual path rejection.
+        if worker.distance_to(position) <= 1 or await self.ai.client.query_pathing(worker, position):
+            return position
+        self._reject_site(position)
+        self._unreachable_builder = (worker.tag, self.ai.time + 10)
+        self._path_retry_at = self.ai.time + 1
+        self.waiting_reason = "builder_path_blocked"
+        self.clear_worker()
+        return None
+
+    async def build_protoss(self, worker: Unit, count, position: Point2):
+        position = await self._worker_site(worker, position)
         if position is None:
             return
         if self.has_build_order(worker):
@@ -346,7 +380,7 @@ class GridBuilding(BuildLocationRecovery, ActBuilding):
         worker.build(self.unit_type, position)
 
     async def build_zerg(self, worker: Unit, count, position: Point2):
-        position = await self.checked_position(position)
+        position = await self._worker_site(worker, position)
         if position is None:
             return
         # try the selected position first
@@ -355,7 +389,7 @@ class GridBuilding(BuildLocationRecovery, ActBuilding):
         worker.build(self.unit_type, position)
 
     async def build_terran(self, worker: Unit, count, position: Point2):
-        position = await self.checked_position(position)
+        position = await self._worker_site(worker, position)
         if position is None:
             return
         # try the selected position first

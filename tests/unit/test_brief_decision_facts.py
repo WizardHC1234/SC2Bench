@@ -27,6 +27,17 @@ def test_production_backlog_and_queen_availability_are_distinct_in_brief():
     assert "Pending injections: 1" in text and "Inject ready:" not in text
 
 
+@pytest.mark.parametrize("worker", ["scv", "probe", "drone"])
+def test_gas_worker_identity_survives_a_hidden_frame_but_only_native_death_counts(worker):
+    reg = ZoneRegistry()
+    reg.observe_units({1: worker, 2: worker}, set(), {}, gas_workers={1})
+    reg.observe_units({}, set(), {}, hidden_workers=1)
+    assert not reg.army_losses
+    reg.observe_units({}, {1, 2}, {})
+    reg.observe_units({}, {1, 2}, {})
+    assert reg.army_losses == {worker: 1}
+
+
 def test_interval_tracks_deaths_and_new_mules_without_inferring_from_absences():
     reg = ZoneRegistry()
     reg.observe_units({1: "marine", 2: "siege_tank"}, set(), {10: "zone_1"})

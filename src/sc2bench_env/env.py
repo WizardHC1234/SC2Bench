@@ -482,6 +482,9 @@ class Environment:
                 "before_priority": before_priority,
                 "after_priority": after_priority,
                 "before_groups": before_groups, "after_groups": after_groups,
+                "outside_pool": snapshot.info.get("outside_pool", {}),
+                "home_defense": snapshot.info.get("home_defense", {}),
+                "bunker_garrison": snapshot.info.get("bunker_garrison", {}),
                 "available_army": {k: v for k, v in submit_kwargs["idle_army"].items() if v > 0},
                 "production_in_progress": {
                     "construction": (

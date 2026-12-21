@@ -401,7 +401,7 @@ class TaskManager:
                         action=action.public_action or "combat", result="rejected",
                         reason="group_not_transferable", destination=destination_name,
                     )
-                observed = group_army.get(source_name) or dict(source.units or {})
+                observed = group_army.get(source_name, source.units or {})
                 available = {
                     name: min(int(observed.get(name, 0)), int((source.units or {}).get(name, 0)))
                     for name in requested
@@ -618,8 +618,10 @@ class TaskManager:
                 rejection = self._queen_attack_rejection(action, requested)
                 if rejection is not None:
                     return rejection
-            # Identical active combat is a no-op (dedupe).
-            for demand in self.demands.values():
+            # Explicit splits allocate fresh members from the named source.
+            # Retry IDs are handled above. Preserve legacy implicit combat.
+            implicit_order = action.source is None and action.public_action != "dispatch_group"
+            for demand in self.demands.values() if implicit_order else ():
                 if (
                     demand.is_active
                     and demand.action == "combat"
@@ -648,7 +650,7 @@ class TaskManager:
                         style=action.style, result="rejected", reason="group_not_found",
                         details={"missing": [action.source], "requested": requested},
                     )
-                observed = group_army.get(action.source) or dict(transfer_source.units or {})
+                observed = group_army.get(action.source, transfer_source.units or {})
                 available = {
                     name: min(int(observed.get(name, 0)), int((transfer_source.units or {}).get(name, 0)))
                     for name in requested

@@ -96,11 +96,15 @@ def test_native_clear_destroy_resume_switch_and_return(monkeypatch, tmp_path, ra
         obs, _, done, _ = env.step(turn.finish())
         assert not done
         home = next(row["zone_id"] for row in obs.zone_state if row["zone_role"] == "own_main")
+        visited = progress.visited.copy()
+        sweeps = progress.sweeps
         obs, result = step("defend_group", {"group": "group_1", "target": home})
         assert result.status == "staged" and obs.combat["group_1"]["style"] == "defend"
         assert "search" not in obs.combat["group_1"]
         obs, result = step("attack_group", {"group": "group_1", "mode": "clear"})
         assert result.status == "staged" and obs.combat["group_1"]["style"] == "clear"
+        assert act.clear_search is progress
+        assert progress.sweeps > sweeps or visited <= progress.visited
         obs, result = step("retreat_group", {"group": "group_1"})
         assert result.status == "staged"
         for _ in range(25):

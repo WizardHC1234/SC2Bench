@@ -72,6 +72,11 @@ def summarize_entities(
     seen_tags = set()
 
     def add(entity: Any) -> None:
+        # Warp-ins appear on the map before joining the living army. The
+        # production view already reports them. Keep partial buildings visible.
+        if (own and not getattr(entity, "is_structure", False)
+                and getattr(entity, "build_progress", 1) < 1):
+            return
         tag = getattr(entity, "tag", None)
         if tag is not None:
             tag = int(tag)

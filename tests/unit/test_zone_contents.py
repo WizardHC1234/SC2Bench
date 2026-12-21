@@ -34,6 +34,13 @@ def entity(tag, raw="ZERGLING", *, name="Zergling", structure=False,
               passengers=list(passengers or []))
 
 
+def test_zone_living_units_exclude_warp_ins_without_changing_visible_enemies():
+    ready, pending = entity(1, "STALKER", name="Stalker"), entity(2, "STALKER", name="Stalker")
+    ready.build_progress, pending.build_progress = 1, .25
+    assert summarize_entities([ready, pending], Adapter(), own=True)["units"] == {"stalker": 1}
+    assert summarize_entities([ready, pending], Adapter())["units"] == {"stalker": 2}
+
+
 def test_own_building_status_splits_counts_without_changing_enemy_inventory():
     from sc2bench_env.interface.observation_text import content
     complete = entity(1, "COMMANDCENTER", structure=True)

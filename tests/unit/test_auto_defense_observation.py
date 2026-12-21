@@ -70,6 +70,15 @@ def test_backend_counts_only_live_on_map_members_and_normalizes_alternate_forms(
     assert row["member_tags"] == [1, 2, 3, 5, 99]
 
 
+def test_clear_selected_remote_target_is_not_enemy_contact():
+    bot, act = backend_progress()
+    act.style = "clear"
+    act.clear_search = NS(phase="engaging", current=NS(zone_id="zone_12"), observation=lambda: {})
+    row = BenchBot._collect_combat_progress(bot)["task"]
+    assert row["target"] == "zone_12" and row["phase"] == "approaching target"
+    assert row["visible_enemy_nearby"] == {"units": 0, "buildings": 0}
+
+
 @pytest.mark.parametrize("name", ["marine", "stalker", "mutalisk"])
 def test_current_frame_casualty_is_not_replaced_by_home_unit_of_same_type(name):
     bot, act = backend_progress()
@@ -136,7 +145,9 @@ def test_home_defense_reports_only_unavailable_non_mission_members(race, unit, m
     assert data["assigned"] == data["home_defense"] == {unit: 2}
     assert "Unavailable for dispatch (assigned to automatic defense)" in "\n".join(brief_forces_lines(data, race=race))
     ai.bench_emergency_defense_tags.clear()
-    assert "home_defense" not in own_forces_view(read_snapshot(ai, adapter)[0], manager).to_dict()
+    snapshot = read_snapshot(ai, adapter)[0]
+    assert "home_defense" not in own_forces_view(snapshot, manager).to_dict()
+    assert snapshot.info["outside_pool"] == {unit: 2}
 
 
 def test_auto_defense_survives_compaction_and_reaches_actual_model_text():

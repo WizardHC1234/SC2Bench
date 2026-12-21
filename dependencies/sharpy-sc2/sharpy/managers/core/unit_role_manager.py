@@ -161,8 +161,9 @@ class UnitRoleManager(ManagerBase):
         if current_power.is_enough_for(power):
             return
 
-        exclude_types = []
-        exclude_types.append(UnitTypeId.OVERSEER)
+        # The carrier controls its interceptors. Counting them as independent
+        # responders can also prevent recruitment of actual defenders.
+        exclude_types = [UnitTypeId.OVERSEER, UnitTypeId.INTERCEPTOR]
         exclude_types.extend(self.knowledge.unit_values.worker_types)
         exclude_types.extend(self.peace_unit_types)
 

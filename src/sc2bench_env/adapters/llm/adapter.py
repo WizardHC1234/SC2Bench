@@ -205,6 +205,13 @@ def _action_result_text(status: str, data: Mapping[str, Any]) -> str:
         lines.append("Defense only: queen")
     if effect.get("reason") is not None:
         lines.append(f"Reason: {effect['reason']}")
+    if effect.get("reason") == "insufficient_units":
+        for key, label in (("home_defense", "Assigned to automatic defense outside groups"),
+                           ("outside_pool", "Outside the home pool and outbound groups"),
+                           ("bunker_garrison", "In bunkers"),
+                           ("in_production", "In production")):
+            if effect.get(key):
+                lines.append(f"{label}: {_army_counts(effect[key])}")
     error = data.get("error")
     if (
         effect.get("reason") is None

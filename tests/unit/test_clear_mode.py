@@ -362,7 +362,10 @@ def test_native_clear_order_keeps_cargo_and_same_revision_keeps_progress():
     act.update_order("clear", "", False, 1)
     assert act.clear_search is search and "existing_progress" in search.visited
     act.update_order("defend", "zone_1", False, 2)
-    assert act.style == "defend" and act._tags == [1, 2] and not act.clear_search.visited
+    assert act.style == "defend" and act._tags == [1, 2] and act.clear_search.current is None
+    act.update_order("attack", "zone_3", False, 3)
+    act.update_order("clear", "", False, 4)
+    assert "existing_progress" in act.clear_search.visited
 
 
 def test_reissuing_clear_can_cancel_a_pending_recall_without_resetting_search():

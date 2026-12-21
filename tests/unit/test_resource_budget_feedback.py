@@ -103,7 +103,7 @@ def test_supply_refresh_and_worker_travel_do_not_repeat_previous_money_block():
     assert unit["_waiting_for"] == "supply"
     rows = observe(macro, 120, 0, supply=1, en_route={"supply_depot": 1})
     assert rows[0]["state"] == DemandState.WORKER_EN_ROUTE
-    assert "construction not started (worker travelling)" in "\n".join(brief_priority_lines(rows))
+    assert "worker assigned; construction not started" in "\n".join(brief_priority_lines(rows))
     assert "waiting_for" not in rows[0]
     assert rows[1]["waiting_for"] == "minerals"
 

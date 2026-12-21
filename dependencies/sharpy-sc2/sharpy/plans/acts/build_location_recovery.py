@@ -59,14 +59,19 @@ class BuildLocationRecovery:
                 return True
             if not is_placement_rejection(name):
                 continue
-            rejected = getattr(self.ai, "bench_rejected_build_locations", None)
-            if rejected is None:
-                rejected = self.ai.bench_rejected_build_locations = {}
-            rejected[(self.unit_type.value, tuple(order["point"]))] = self.ai.time + 10
+            if name == "CouldntReachTarget":
+                self._unreachable_builder = (order["worker"], self.ai.time + 10)
+            self._reject_site(order["point"])
             self.release_build_order()
             self.waiting_reason = "build_location_rejected"
             return True
         return False
+
+    def _reject_site(self, point):
+        rejected = getattr(self.ai, "bench_rejected_build_locations", None)
+        if rejected is None:
+            rejected = self.ai.bench_rejected_build_locations = {}
+        rejected[self.unit_type.value, tuple(point)] = self.ai.time + 10
 
     def build_retry_pending(self):
         until = getattr(self, "_retry_build_at", None)

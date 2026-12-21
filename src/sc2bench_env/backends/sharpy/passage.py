@@ -10,6 +10,7 @@ from .combat_styles import visible_combat_enemies
 
 _HOLD = {AbilityId.HOLDPOSITION, AbilityId.HOLDPOSITION_HOLD}
 _ATTACK = {AbilityId.ATTACK, AbilityId.ATTACK_ATTACK}
+_MOVE = {AbilityId.MOVE, AbilityId.MOVE_MOVE}
 _GAS_BUILD = {AbilityId.TERRANBUILD_REFINERY, AbilityId.PROTOSSBUILD_ASSIMILATOR, AbilityId.ZERGBUILD_EXTRACTOR}
 _DEPLOYED = {UnitTypeId.SIEGETANKSIEGED, UnitTypeId.LURKERMPBURROWED, UnitTypeId.WIDOWMINEBURROWED}
 _STALL_SECONDS = 2.5
@@ -62,12 +63,14 @@ class ArmyPassage:
     def update(self, ai):
         """Read the same frame once for all home and mission defenders."""
         marching = set()
+        joining = set()
         for task in ai._macro_tasks:
             act = task.get("_act")
             if (task.get("action") == "combat" and not task.get("_disabled") and not task.get("_act_done")
                     and not task.get("withdrawing") and task.get("style") in {"attack", "clear"}
                     and getattr(act, "phase", None) == "fight" and act.style in {"attack", "clear"}):
                 marching.update(act._tags)
+                joining.update(getattr(act, "_joining_tags", ()))
         emergency = getattr(ai, "bench_emergency_defense_tags", ())
         marching.difference_update(emergency)
         # Remember only guards still idle after our STOP. On expiry even an
@@ -117,25 +120,41 @@ class ArmyPassage:
         if marching:
             guards = [u for u in ai.units if u.tag not in marching and u.tag not in emergency
                       and len(u.orders) == 1 and u.orders[0].ability.id in _HOLD and _mobile(u)]
+            def corridor(mover, goal):
+                if mover.tag not in joining:
+                    return set(_blockers(mover, goal, guards))
+                # A reinforcement can spawn surrounded by multiple rows.
+                # Let the adjacent row absorb the initial sideways nudge.
+                return set(_blockers(mover, goal, guards, margin=1.5)) | {
+                    u.tag for u in guards if mover.distance_to(u) < mover.radius + u.radius + 1
+                }
+
             for unit in ai.units:
                 if unit.tag not in marching or not _mobile(unit):
                     continue
                 # A targeted shot, spell, wait for formation or transport is not a march.
-                if not unit.orders or unit.orders[0].ability.id not in _ATTACK:
+                if not unit.orders:
+                    continue
+                ability = unit.orders[0].ability.id
+                # Regroup uses MOVE. Ignore all other ordinary movement,
+                # including tactical repositioning and formation waits.
+                if ability not in _ATTACK and not (ability in _MOVE and unit.tag in joining):
                     continue
                 target = unit.orders[0].target
                 if not hasattr(target, "x"):
                     continue
+                goal = Point2((target.x, target.y))
+                if unit.distance_to(goal) < (10 if ability in _MOVE else 4):
+                    continue
                 opening = self._active.get(unit.tag)
                 if opening and opening[0] > now:
                     if not visible_combat_enemies(ai, unit):
+                        if unit.tag in joining:
+                            opening[1].update(corridor(unit, goal))
                         active[unit.tag] = opening
                         self.yielding.update(opening[1])
                     continue
                 if not guards:
-                    continue
-                goal = Point2((target.x, target.y))
-                if unit.distance_to(goal) < 4:
                     continue
                 origin, since = self._progress.get(unit.tag, (unit.position, now))
                 if unit.distance_to(origin) > 2.5 or now < since:
@@ -143,7 +162,7 @@ class ArmyPassage:
                 if now - since < _STALL_SECONDS:
                     progress[unit.tag] = origin, since
                     continue
-                blocked = set(_blockers(unit, goal, guards))
+                blocked = corridor(unit, goal)
                 if blocked and not visible_combat_enemies(ai, unit):
                     active[unit.tag] = now + _YIELD_SECONDS, blocked
                     self.yielding.update(blocked)

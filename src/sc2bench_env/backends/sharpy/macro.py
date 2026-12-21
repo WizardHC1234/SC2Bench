@@ -16,7 +16,7 @@ from sc2bench_env.backends.sharpy.races import get_adapter
 from sc2bench_env.backends.sharpy.resource_feedback import RESOURCE_WAITS, resource_shortfall
 
 logger = logging.getLogger("sc2bench_env.backends.sharpy.macro")
-_REJECTED_BUILDS = {"build_location_rejected", "build_order_rejected"}
+_REJECTED_BUILDS = {"build_location_rejected", "build_order_rejected", "builder_path_blocked"}
 _RECHECKABLE_WAITS = RESOURCE_WAITS | {
     "producer_busy", "producer_unavailable", "producer_techlab_unavailable",
     "no_larva", "addon_host_busy", "addon_host_unavailable",

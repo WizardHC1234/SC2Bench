@@ -1214,6 +1214,8 @@ class BenchBot(KnowledgeBot):
                     row["target"] = search.current.zone_id if search.current else None
                     if phase == "fight":
                         row["phase"] = search.phase
+                        if search.phase == "engaging" and not any((row.get("visible_enemy_nearby") or {}).values()):
+                            row["phase"] = "approaching target"
                 holding_since = getattr(act, "_holding_since", None)
                 if holding_since is not None:
                     row["holding_since_game_time"] = float(holding_since)

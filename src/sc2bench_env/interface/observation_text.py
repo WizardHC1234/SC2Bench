@@ -225,6 +225,11 @@ def clear_search_lines(row):
 
 def group_position_lines(row, *, brief=False):
     lines = []
+    alive = {unit for unit, n in (row.get("alive") or {}).items() if n}
+    if row.get("style") in {"attack", "clear"} and alive and alive <= {
+        "medivac", "raven", "observer", "warp_prism", "overseer", "transport_overlord", "viper"
+    }:
+        lines.append("  No basic attacks among remaining group members")
     if row.get("auto_defense_units"):
         lines.append(f"  Of these, assigned to automatic defense: {counts(row['auto_defense_units'])}")
     zones = row.get("members_by_zone")
@@ -922,8 +927,9 @@ def event_lines(events, *, omit_types=(), historical=False, production_priority=
             pending = _pending_build_count(target, production_priority)
             if pending:
                 lines.append(f"{index}. build_status{stamp}")
-                if target in {"command_center", "nexus", "hatchery"} and row.get("reason") == "CouldntReachTarget":
-                    lines.append(f"  Builder could not reach the expansion site ({row.get('count', 1)} failed attempts).")
+                if row.get("reason") == "CouldntReachTarget":
+                    site = "expansion site" if target in {"command_center", "nexus", "hatchery"} else "building site"
+                    lines.append(f"  Builder could not reach the {site} ({row.get('count', 1)} failed attempts).")
                 lines.append(f"  {target} x{pending} is still active. The platform handles placement retries "
                              f"automatically. No resubmission needed. A new build would request another {target}.")
                 continue
@@ -1001,6 +1007,7 @@ def blocker_text(reason):
         "warpgate_readiness_unknown": "Warp Gate readiness could not be queried",
         "no_build_location": "no legal nearby building placement is currently available",
         "build_location_rejected": "construction retry after the previous order was rejected",
+        "builder_path_blocked": "no path to the selected building site, retrying placement",
         "build_order_rejected": "SC2 rejected the build order (NotSupported), retrying shortly",
         "no_powered_build_location": "Pylon power at a usable building location",
         "no_tumor_location": "no legal nearby creep tumor placement",
@@ -1081,7 +1088,7 @@ def execution_state_text(state):
     """Explain reported phases only; never infer counts or completion."""
     return {
         "waiting_to_start": "not started",
-        "worker_en_route": "construction not started (worker travelling)",
+        "worker_en_route": "worker assigned; construction not started",
         "under_construction": "construction underway",
         "in_production": "production active",
         "in_progress": "execution active",

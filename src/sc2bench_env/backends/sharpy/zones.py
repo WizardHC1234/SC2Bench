@@ -29,6 +29,7 @@ class ZoneRegistry:
     resources: ZoneResourceTracker = field(default_factory=ZoneResourceTracker)
     enemies: ZoneEnemyTracker = field(default_factory=ZoneEnemyTracker)
     _army_tags: Dict[int, str] = field(default_factory=dict)
+    _gas_worker_tags: set[int] = field(default_factory=set)
     _mule_tags: Optional[set] = None
     army_losses: Dict[str, int] = field(default_factory=dict)
     mule_arrivals: Dict[str, int] = field(default_factory=dict)
@@ -44,6 +45,7 @@ class ZoneRegistry:
         self.resources.reset()
         self.enemies.reset()
         self._army_tags.clear()
+        self._gas_worker_tags.clear()
         self._mule_tags = None
         self.army_losses.clear()
         self.mule_arrivals.clear()
@@ -56,13 +58,18 @@ class ZoneRegistry:
         self.army_losses.clear()
         self.mule_arrivals.clear()
 
-    def observe_units(self, army_tags, dead_tags, mule_zones) -> None:
+    def observe_units(self, army_tags, dead_tags, mule_zones, *, gas_workers=(), hidden_workers=0) -> None:
         """Use native deaths, never a change in group size. Keep tags private."""
         for tag in dead_tags:
             name = self._army_tags.pop(tag, None)
             if name:
                 self.army_losses[name] = self.army_losses.get(name, 0) + 1
-        self._army_tags = army_tags
+        # SC2 can omit workers inside gas structures. Preserve only known
+        # harvesters for death attribution, never for inventory or deployment.
+        hidden = self._gas_worker_tags.difference(army_tags) if hidden_workers else set()
+        hidden.intersection_update(self._army_tags)
+        self._army_tags = {**army_tags, **{tag: self._army_tags[tag] for tag in hidden}}
+        self._gas_worker_tags = hidden.union(gas_workers)
         if self._mule_tags is not None:
             for tag, zone in mule_zones.items():
                 if tag not in self._mule_tags:

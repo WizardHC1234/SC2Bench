@@ -81,7 +81,7 @@ def test_native_rejection_does_not_end_a_pending_expansion(race, worker, ability
     for text in (platform_messages("", obs, {"events": events})[-1]["content"],
                  render_observation_text(obs)):
         assert "CouldntReachTarget" not in text
-        assert "worker travelling" in text and text.count("build_status") == 1
+        assert "worker assigned" in text and text.count("build_status") == 1
         assert f"{target} x1 is still active" in text
         assert f"A new build would request another {target}" in text
         assert "demand_failed" not in text
@@ -168,6 +168,32 @@ def test_rejected_native_order_is_stopped_and_new_position_is_used(failure):
     assert act.waiting_reason=="build_location_rejected"
     assert asyncio.run(act.checked_position(bad))==good
     act.clear_worker.assert_called_once()
+
+
+@pytest.mark.parametrize("kind,method", [
+    (U.BARRACKS, "build_terran"), (U.GATEWAY, "build_protoss"), (U.SPAWNINGPOOL, "build_zerg")
+])
+def test_grid_recovery_checks_reachability_before_resubmission(kind, method):
+    act, worker, bad, good = fixture()
+    act.unit_type = kind
+    act.ai.state.action_errors = [NS(unit_tag=1, ability_id=A.TERRANBUILD_SUPPLYDEPOT.value,
+                                     result=ActionResult.CouldntReachTarget.value)]
+    assert act._observe_build_rejection()
+    worker.distance_to = lambda _: 20
+    worker.build = MagicMock()
+    worker.orders = []
+    act.ai.client = NS(query_pathing=AsyncMock(side_effect=[None, 23.0]))
+    asyncio.run(getattr(act, method)(worker, 0, good))
+    worker.build.assert_not_called()
+    assert act.waiting_reason == "builder_path_blocked" and act._recently_rejected(good)
+    act.get_count = MagicMock(return_value=0)
+    act.pending_build = MagicMock(return_value=0)
+    act.cache.own = lambda _: NS(not_ready=NS(amount=0))
+    assert not asyncio.run(act.execute())
+    act.ai.time += 2
+    reachable = Point2((18, 10))
+    asyncio.run(getattr(act, method)(worker, 0, reachable))
+    worker.build.assert_called_once_with(kind, reachable)
 
 
 def test_native_query_cannot_reselect_a_recently_rejected_point():

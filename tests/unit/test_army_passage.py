@@ -218,3 +218,17 @@ def test_cancelling_march_closes_passage_immediately():
     assert tick(r, 3) == {guard.tag}
     r.ai._macro_tasks.clear()
     assert not tick(r, 3.1)
+
+
+@pytest.mark.parametrize("kind", [U.MARINE, U.STALKER, U.HYDRALISK])
+def test_stalled_regroup_move_can_cross_held_rows_until_contact(kind):
+    r, mover, guard = scene(kind)
+    mover.orders[0].ability.id = A.MOVE_MOVE
+    r.ai._macro_tasks[0]["_act"]._joining_tags = {mover.tag}
+    assert not tick(r, 0)
+    assert tick(r, 3) == {guard.tag, r.ai.units[2].tag}
+    enemy = UnitStub(99, position=(12, 10))
+    r.ai.all_enemy_units = [enemy]
+    shot = Action(enemy, True)
+    assert r.guard_action(guard, shot) is shot
+    assert not tick(r, 3.2)

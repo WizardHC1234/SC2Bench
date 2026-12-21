@@ -15,7 +15,7 @@ from sc2.unit import Unit
 import numpy as np
 from sklearn.cluster import DBSCAN
 
-ignored = {UnitTypeId.MULE, UnitTypeId.LARVA, UnitTypeId.EGG}
+ignored = {UnitTypeId.MULE, UnitTypeId.LARVA, UnitTypeId.EGG, UnitTypeId.INTERCEPTOR}
 
 
 class GroupCombatManager(ManagerBase, ICombatManager):

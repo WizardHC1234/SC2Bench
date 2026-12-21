@@ -316,6 +316,19 @@ class ToolTurn:
             effect.update(dict(receipt_details))
             if effect.get("execution") is not None:
                 data["execution"] = effect.pop("execution")
+        if (effect.get("reason") == "insufficient_units" and action.source == "group_0"
+                and effect.get("missing")):
+            missing = effect["missing"]
+            # Only confirmed facts. Unavailable units need not be in combat.
+            for key, counts in (
+                ("home_defense", preview.get("home_defense")),
+                ("bunker_garrison", preview.get("bunker_garrison")),
+                ("outside_pool", preview.get("outside_pool")),
+                ("in_production", (preview.get("production_in_progress") or {}).get("training")),
+            ):
+                matching = {name: n for name, n in (counts or {}).items() if name in missing and n}
+                if matching:
+                    effect[key] = matching
         for key in ("group", "destination", "sources"):
             value = (receipt.get("arguments") or {}).get(key) if isinstance(
                 receipt.get("arguments"), Mapping

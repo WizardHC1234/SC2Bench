@@ -926,9 +926,7 @@ class ActCombatMission(ActBase):
             self.recall_failure = None
             self.recall_report = None
         if style != self.style or zone_id != self.zone_id:
-            from sc2bench_env.backends.sharpy.clear_search import ClearMapSearch
-
-            self.clear_search = ClearMapSearch()
+            self.clear_search.pause()
         self.style, self.zone_id = style, zone_id
         self._hold_point = None
         self.failure_reason = None

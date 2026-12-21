@@ -9,9 +9,57 @@ def call(turn, name, **args):
     return turn.call(ToolCall(name, args))
 
 
+@pytest.mark.parametrize("race,unit", [("terran", "marine"), ("protoss", "stalker"), ("zerg", "roach")])
+def test_same_composition_dispatch_uses_new_units_and_respects_available_stock(tmp_path, race, unit):
+    env = Environment("fake", record_dir=tmp_path)
+    try:
+        env.reset(EpisodeConfig(race=race))
+        env.backend.units[unit] = 4
+        args = dict(source="group_0", order="attack", target="zone_3", units={unit: 2})
+        turn = env.begin_tool_turn()
+        assert call(turn, "dispatch_group", **args).status == "staged"
+        commit(env, turn)
+        turn = env.begin_tool_turn()
+        result = call(turn, "dispatch_group", **args)
+        assert result.status == "staged"
+        assert result.data["effect"]["group"] == "group_2"
+        assert call(turn, "dispatch_group", **args).status == "rejected"
+        obs, *_ = commit(env, turn)
+        assert obs.combat["group_2"]["alive"] == {unit: 2}
+        assert not obs.own_forces.free
+    finally:
+        env.close()
+
+
 def commit(env, turn):
     call(turn, "advance", seconds=1)
     return env.step(turn.finish())
+
+
+@pytest.mark.parametrize("race,unit,key,label", [
+    ("terran", "viking", "outside_pool", "Outside the home pool"),
+    ("zerg", "roach", "home_defense", "Assigned to automatic defense outside groups"),
+    ("protoss", "stalker", "in_production_units", "In production"),
+])
+def test_failed_dispatch_reports_only_confirmed_source_counts(monkeypatch, race, unit, key, label):
+    env = Environment("fake", record_trajectory=False)
+    try:
+        env.reset(EpisodeConfig(race=race))
+        snapshot = env.backend.snapshot()
+        snapshot.info[key] = {unit: 1}
+        if key != "in_production_units":
+            snapshot.units[unit] = 1
+            snapshot.info["unavailable_army"] = {unit: 1}
+        monkeypatch.setattr(env.backend, "snapshot", lambda: snapshot)
+        tool = ToolCall("dispatch_group", dict(source="group_0", order="defend",
+                                               target="zone_1", units={unit: 1}))
+        result = env.begin_tool_turn().call(tool)
+        text = LLMAdapter().render_tool_result(tool, result)
+        assert result.status == "rejected" and label in text
+        assert ("automatic defense" in text) == (key == "home_defense")
+        assert "Execution: not staged" in text
+    finally:
+        env.close()
 
 
 @pytest.mark.parametrize("race,worker", [("terran", "scv"), ("protoss", "probe"), ("zerg", "drone")])

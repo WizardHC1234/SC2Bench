@@ -100,6 +100,19 @@ def test_search_prefers_visible_army_over_old_structure_memory_without_reading_h
     assert act.clear_search.current.kind == "last_seen_structure"
 
 
+def test_remote_worker_does_not_preempt_a_known_building_but_local_contact_does():
+    act, registry = searching([UnitStub(1)])
+    base = building(101, (70, 0))
+    act.ai.enemy_structures = Units([base], act.ai)
+    update(act, registry)
+    act.ai.enemy_structures = Units([], act.ai)
+    worker = UnitStub(102, UnitTypeId.SCV, position=(50, 50))
+    act.ai.enemy_units = Units([worker], act.ai)
+    assert update(act, registry) == base.position
+    worker.position = Point2((1, 1))
+    assert update(act, registry, in_contact=True) == worker.position
+
+
 def test_fighting_visible_building_is_not_misclassified_as_stalled_search():
     act, registry = searching([UnitStub(1)])
     enemy = building(100, (10, 0))
