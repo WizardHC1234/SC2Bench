@@ -259,7 +259,7 @@ def _action_description(name: str, race: str) -> str:
             "protoss": (
                 "Request one structure or conversion. A Nexus uses an expansion site. "
                 "An Assimilator needs an unoccupied geyser near a completed friendly Nexus. "
-                "After research, warpgate converts one completed Gateway."
+                "warpgate requests one additional conversion and waits for warp_gate research and a completed idle Gateway."
             ),
             "zerg": (
                 "Request one structure or morph. Hatcheries use expansion sites. "

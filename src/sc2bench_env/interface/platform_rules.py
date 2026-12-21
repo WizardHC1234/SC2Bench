@@ -52,7 +52,7 @@ GAME_RULES = """- SCVs gather gas from Refineries. A builder stops harvesting an
 PROTOSS_ROLE_RULES = ROLE_RULES
 
 PROTOSS_CONTROL_RULES = """Control boundary:
-- You make the strategic decisions for construction, production, research, scouting and army orders. Pylons, Gateway conversions and chrono_boost require explicit actions.
+- You make the strategic decisions for construction, production, research, scouting and army orders. Pylons and chrono_boost require explicit actions.
 - The backend handles building placement, mining, pathfinding and local combat.
 - The platform assigns existing workers automatically. Request additional workers through train.
 - The platform adjusts gas staffing based on available workers, safe mining sites and resource stocks, with up to three workers per completed gas structure.
@@ -61,7 +61,7 @@ PROTOSS_CONTROL_RULES = """Control boundary:
 
 PROTOSS_GAME_RULES = """- Probes gather gas from Assimilators and can resume mining as soon as construction starts.
 - Pylons provide supply and power nearby production and research facilities. Losing a Pylon can disable several facilities at once.
-- Gateways, Robotics Facilities and Stargates produce different units. After Warp Gate research, completed idle Gateways can be converted individually. Each Warp Gate can warp in one unit per cooldown. Multiple gates can warp in units simultaneously where power and space are available.
+- Gateways, Robotics Facilities and Stargates produce different units. After warp_gate research, completed idle Gateways may convert automatically depending on the game version. Infrastructure lists gateway and warpgate separately. Warp Gates can each warp in one unit per cooldown where power and space are available.
 - Each Nexus trains Probes and generates energy without Pylon power. Chrono Boost spends Nexus energy to temporarily speed up training or research at one structure.
 """
 

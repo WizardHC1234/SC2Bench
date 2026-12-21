@@ -363,6 +363,13 @@ class BenchBot(KnowledgeBot):
                     for tag in command.unit_tags:
                         actor = known_units.get(int(tag))
                         actor_kind = getattr(getattr(actor, 'type_id', None), 'name', 'unknown')
+                        if (actor_kind == "WARPGATE" and result == ActionResult.CantFindPlacementLocation.value
+                                and command.HasField("target_world_space_pos")):
+                            from sc2.position import Point2
+                            # The placement query can keep suggesting the same occupied spot.
+                            blocked = getattr(self, "_bench_rejected_warps", {})
+                            blocked[Point2.from_proto(command.target_world_space_pos)] = self.time + 2.0
+                            self._bench_rejected_warps = blocked
                         logger.warning("Native command rejected at %.2fs: %s tag=%s ability=%s target=%s result=%s",
                                        float(self.time), actor_kind, int(tag), int(command.ability_id),
                                        target_description, int(result))

@@ -16,6 +16,10 @@ def normalized_unit_name(unit: Any, adapter: Any) -> str:
     """Use the race adapter when possible, with a cross-race display fallback."""
     type_id = getattr(unit, "type_id", None)
     raw = str(getattr(type_id, "name", "") or "")
+    # The production adapter treats both forms as Gateway producers.
+    # Zone inventories, like Infrastructure, report the actual structure.
+    if raw == "WARPGATE":
+        return "warpgate"
     normalize = getattr(adapter, "normalize_unit_name", None)
     name = normalize(raw) if callable(normalize) else None
     if name:

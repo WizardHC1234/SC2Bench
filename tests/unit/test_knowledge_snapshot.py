@@ -23,6 +23,8 @@ from sc2bench_env.runtime.query_tools import (
 ])
 def test_race_descriptions_agree_with_versioned_tool_results(version, data_version, supply):
     from sc2bench_env.catalog.knowledge import game_data
+    from sc2bench_env.catalog.registry import render_action_catalog, render_system_prompt
+    from sc2bench_env.interface.tools import tool_specs
 
     snapshot = require_snapshot_match(game_version=version, data_version=data_version,
                                       base_build=int(version.split(".")[-1]))
@@ -35,6 +37,16 @@ def test_race_descriptions_agree_with_versioned_tool_results(version, data_versi
         archon = render_tool_result("query_unit_data", query_unit_data(["archon"], race="protoss"))
         assert "8.57 seconds" in archon and "group_0" in archon
         assert "build_time" not in archon and "1766" not in archon
+        gateway, warp = query_building_data(["gateway", "warpgate"], race="protoss")["results"]
+        research = query_research_data(["warp_gate"], race="protoss")["results"][0]
+        assert warp["morph_from"] == "gateway"
+        for text in (render_system_prompt(race="protoss"), render_action_catalog(race="protoss"),
+                     gateway["description"], research["description"]):
+            assert "convert" in text and "automatically" in text
+            assert "does not morph" not in text and "Gateway conversions and chrono_boost require" not in text
+        build = next(tool for tool in tool_specs("protoss") if tool.name == "build")
+        for text in (build.description, warp["description"]):
+            assert "one additional conversion" in text and "completed idle Gateway" in text
         for form in ("overseer", "transport_overlord"):
             text = render_tool_result("query_unit_data", query_unit_data([form], race="zerg"))
             assert "Morphs from: overlord" in text

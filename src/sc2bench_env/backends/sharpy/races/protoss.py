@@ -462,7 +462,7 @@ class ProtossAdapter(RaceAdapter):
 
     def create_tactics(self) -> BuildOrder:
         # Pylons stay agent-owned. AutoPylon is off, matching Terran supply.
-        # Warp Gate research must not morph Gateways outside a build task.
+        # Only observe Warp Gate cooldowns here. The game can convert Gateways itself.
         return BuildOrder(
             [
                 MineOpenBlockedBase(),

@@ -41,6 +41,39 @@ def test_zone_living_units_exclude_warp_ins_without_changing_visible_enemies():
     assert summarize_entities([ready, pending], Adapter())["units"] == {"stalker": 2}
 
 
+def test_zone_reports_actual_gate_forms_during_and_after_conversion():
+    from sc2bench_env.adapters.llm.tool_results import render_tool_result
+    from sc2bench_env.backends.sharpy.races.protoss import ProtossAdapter
+    from sc2bench_env.interface.observations import render_brief_observation_text
+    from sc2bench_env.runtime.query_tools import query_zone_state
+
+    adapter = ProtossAdapter()
+    gateway = entity(1, "GATEWAY", name="Gateway", structure=True)
+    converted = entity(2, "WARPGATE", name="WarpGate", structure=True)
+    pending = entity(3, "WARPGATE", name="WarpGate", structure=True)
+    pending.build_progress = .5
+    own = summarize_entities([gateway, converted, pending], adapter, own=True)
+    assert own["buildings"] == {"gateway": 1, "warpgate": 2}
+    assert own["under_construction"] == {"warpgate": 1}
+    zone = {"zone_id": "zone_0", "known_owner": "self", "own_contents": own}
+    obs = {"game": {"race": "protoss"}, "zone_state": [zone],
+           "building": {"gateway": {"completed": 1}, "warpgate": {"completed": 1, "under_construction": 1}}}
+    assert "under construction: warpgate 1" in render_brief_observation_text(obs)
+    gateway.type_id.name = "WARPGATE"
+    pending.build_progress = 1
+    zone["own_contents"] = summarize_entities([gateway, converted, pending], adapter, own=True)
+    obs["building"] = {"warpgate": {"completed": 3}}
+    assert "zone_0: warpgate 3" in render_brief_observation_text(obs)
+    assert "completed buildings=warpgate x3" in render_tool_result(
+        "query_zone_state", query_zone_state(obs, ["zone_0"]))
+
+    tracker = ZoneEnemyTracker()
+    ai = NS(is_visible=lambda _: False)
+    for units, key in (([converted], "visible_enemy_contents"), ([], "last_seen_enemy_contents")):
+        row = tracker.observe(ai=ai, adapter=adapter, visible_by_zone={"zone_1": units})["zone_1"]
+        assert row[key]["buildings"] == {"warpgate": 1}
+
+
 def test_own_building_status_splits_counts_without_changing_enemy_inventory():
     from sc2bench_env.interface.observation_text import content
     complete = entity(1, "COMMANDCENTER", structure=True)

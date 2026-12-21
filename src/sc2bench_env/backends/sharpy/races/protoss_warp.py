@@ -1,7 +1,7 @@
 """Warp Gate conversion and home warp-in.
 
-Research does not morph Gateways. build warpgate converts one idle Gateway.
-Converted Warp Gates stay in that form. New units warp near home.
+The game can convert Gateways after research. A build warpgate request
+targets one additional conversion. New units warp near home.
 """
 from __future__ import annotations
 
@@ -86,6 +86,12 @@ async def clear_warp_placement(ai, ability, point):
         reserved = []
     ai._bench_warp_positions = (frame, reserved)
     ground = [u for u in getattr(ai, 'units', ()) if not u.is_flying]
+    ground.extend(u for u in getattr(ai, 'enemy_units', ())
+                  if u.is_visible and not u.is_flying and not u.is_memory and not u.is_snapshot)
+    blocked = getattr(ai, "_bench_rejected_warps", {})
+    if blocked:
+        ai._bench_rejected_warps = {p: expiry for p, expiry in blocked.items() if expiry > ai.time}
+        reserved = [*reserved, *ai._bench_rejected_warps]
 
     def clear(candidate):
         return (all(candidate.distance_to(u.position) > float(u.radius) + .75 for u in ground)
@@ -476,5 +482,5 @@ async def _named_abilities(ai, gates):
 
 
 def first_conversion_is_explicit() -> bool:
-    """5.0.16 has a separate free switch. 4.10 only has the explicit morph."""
+    """Check for the separate free switch, independent of native auto-conversion."""
     return snapshot_has_ability("MorphBuildingGatewayWarpGateFree")

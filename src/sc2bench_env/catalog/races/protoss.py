@@ -31,6 +31,7 @@ def _building(
         semantics="append",
         success_boundary="unfinished_entity_appears",
         produced_at=produced_at,
+        morph_from=produced_at if mechanism == "structure_morph" else "",
         mechanism=mechanism,
     )
 
@@ -149,14 +150,14 @@ PROTOSS_TARGETS: Tuple[TargetSpec, ...] = (
     ),
     _building(
         "gateway",
-        description="Ground army producer. warp_gate research does not morph it. build warpgate converts one completed Gateway.",
+        description="Ground army producer. After warp_gate research, Gateways may convert automatically depending on the game version.",
         minerals=150,
         seconds=46,
         prerequisites=("nexus",),
     ),
     _building(
         "warpgate",
-        description="Converts one completed idle Gateway after warp_gate research. The conversion uses this version's morph cost. Converted Warp Gates remain Warp Gates; new units warp near the home gather point and each Warp Gate then waits for its cooldown.",
+        description="Requests one additional conversion. It waits for warp_gate research and a completed idle Gateway. Each Warp Gate can warp in one unit near home per cooldown.",
         minerals=0,
         seconds=4,
         prerequisites=("warp_gate",),
@@ -266,7 +267,7 @@ PROTOSS_TARGETS: Tuple[TargetSpec, ...] = (
     _unit("tempest", description="Long-range flying attacker against ground and air.", minerals=250, vespene=175, supply=4, seconds=43, producer="stargate", prerequisites=("fleet_beacon",)),
     _unit("carrier", description="Flying capital ship. The backend builds and releases Interceptors.", minerals=350, vespene=250, supply=6, seconds=64, producer="stargate", prerequisites=("fleet_beacon",)),
     _unit("mothership", description="Flying support capital. Time Warp is backend-controlled. Only one can exist.", minerals=400, vespene=400, supply=8, seconds=89, producer="nexus", prerequisites=("fleet_beacon",)),
-    _research("warp_gate", description="Researched at the Cybernetics Core. Research does not morph Gateways. Gateway units keep the same train names.", minerals=50, vespene=50, seconds=100, researched_at="cybernetics_core"),
+    _research("warp_gate", description="Unlocks Gateway conversion. Some game versions convert Gateways automatically. Infrastructure shows the current forms. Train names stay the same.", minerals=50, vespene=50, seconds=100, researched_at="cybernetics_core"),
     _research("charge", description="Zealots charge to their ground target. The backend uses it.", minerals=100, vespene=100, seconds=100, researched_at="twilight_council"),
     _research("blink", description="Stalkers can blink. The backend uses it.", minerals=150, vespene=150, seconds=121, researched_at="twilight_council"),
     _research("shadow_stride", description="Dark Templars can blink a short distance. The backend uses it.", minerals=100, vespene=100, seconds=100, researched_at="dark_shrine"),
@@ -365,10 +366,10 @@ _TARGET_TABLE_LEGEND = (
 _TARGET_NOTES = {
     "build": (
         "- pylon provides +8 supply and powers Protoss buildings when ready.",
-        "- warp_gate research does not morph Gateways. build warpgate converts one completed Gateway. Warp Gates stay the gateway identity for train names.",
+        "- After warp_gate research, some game versions convert Gateways automatically. Infrastructure lists gateway and warpgate separately.",
     ),
     "train": (
-        "- Gateway units can be warped in after that morph. Train names do not change.",
+        "- Gateways and Warp Gates use the same train names.",
         "- Warp Prism phasing and Observer surveillance share those train names. train archon merges two free templar.",
     ),
 }
@@ -378,7 +379,7 @@ _PROMPT_DESCRIPTIONS = {
     "chrono_boost": "Chrono Boost. Backend chooses the structure. Not automatic.",
     "pylon": "Adds 8 supply and powers buildings.",
     "assimilator": "Gas mining structure.",
-    "gateway": "Ground army producer. Research does not morph it.",
+    "gateway": "Ground army producer.",
     "forge": "Ground upgrades and Photon Cannon tech.",
     "cybernetics_core": "Advanced Gateway units, Warp Gate and air upgrades.",
     "photon_cannon": "Static detector and ground/air weapon.",
@@ -408,8 +409,8 @@ _PROMPT_DESCRIPTIONS = {
     "tempest": "Long-range flying attacker.",
     "carrier": "Flying capital ship. Interceptors are backend-controlled.",
     "mothership": "Flying support capital. Only one.",
-    "warp_gate": "Research only. It does not morph Gateways.",
-    "warpgate": "Converts one completed Gateway. Cost and time come from this version.",
+    "warp_gate": "Unlocks Gateway conversion.",
+    "warpgate": "Requests one additional conversion from a completed idle Gateway.",
     "archon": "Merges two free templar. No extra minerals, gas or supply.",
     "charge": "Zealot charge.",
     "blink": "Stalker blink.",
