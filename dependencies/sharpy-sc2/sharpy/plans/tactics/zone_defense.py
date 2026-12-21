@@ -77,14 +77,15 @@ class PlanZoneDefense(ActBase):
             UnitTask.Moving,
             UnitTask.Attacking,
             UnitTask.Fighting,
-            UnitTask.Defending,
         ):
             pool.extend(self.roles.units(task))
+        # Retain local hunters without borrowing another zone's defenders.
+        pool.extend(self.roles.units(UnitTask.Defending).tags_in(prefer))
 
         candidates: List[Unit] = []
         seen_tags: set[int] = set()
         for unit in pool:
-            if unit.tag in seen_tags:
+            if unit.tag in seen_tags or not unit.is_ready:
                 continue
             if unit.type_id in UnitValue.worker_types:
                 continue
@@ -155,13 +156,17 @@ class PlanZoneDefense(ActBase):
     async def execute(self) -> bool:
         unit: Unit
 
-        all_defenders = self.roles.all_from_task(UnitTask.Defending)
+        all_defenders = self.roles.all_from_task(UnitTask.Defending).ready
+        unclaimed = all_defenders.tags
 
         for i in range(0, len(self.zone_manager.expansion_zones)):
             zone: "Zone" = self.zone_manager.expansion_zones[i]
             zone_tags = self.defender_tags[i]
 
-            zone_defenders_all = all_defenders.tags_in(zone_tags)
+            # Drop stale assignments and give each returning defender one zone.
+            zone_defenders_all = all_defenders.tags_in(unclaimed.intersection(zone_tags))
+            zone_tags[:] = [unit.tag for unit in zone_defenders_all]
+            unclaimed.difference_update(zone_tags)
             zone_worker_defenders = zone_defenders_all(self.worker_type)
             zone_defenders = zone_defenders_all.exclude_type(self.worker_type)
             enemies = zone.known_enemy_units
@@ -232,14 +237,6 @@ class PlanZoneDefense(ActBase):
                 for unit in zone_defenders:
                     self.combat.add_unit(unit)
                     defenders.add_unit(unit)
-
-                # Add units to defenders that are being warped in.
-                for unit in self.roles.units(UnitTask.Idle).not_ready:
-                    if unit.distance_to(zone.center_location) < zone.radius:
-                        # unit is idle in the zone, add to defenders
-                        self.combat.add_unit(unit)
-                        self.roles.set_task(UnitTask.Defending, unit)
-                        zone_tags.append(unit.tag)
 
                 # Scout / worker-only threats never yank the main army.
                 if include_offensive and not defenders.is_enough_for(defense_required):

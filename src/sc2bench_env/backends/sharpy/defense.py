@@ -5,6 +5,7 @@ from typing import List, Optional
 
 from sc2.ids.ability_id import AbilityId
 from sc2.ids.unit_typeid import UnitTypeId
+from sharpy.combat.attack_targets import invalid_target
 from sharpy.combat.move_type import MoveType
 from sharpy.managers.core.roles import UnitTask
 from sharpy.plans.tactics.zone_defense import PlanZoneDefense
@@ -131,6 +132,7 @@ class PlanZoneDefenseSafe(PlanZoneDefense):
     def _offer_emergency_defenders(self):
         from sc2bench_env.backends.sharpy.gather import _kept_order
         from sc2bench_env.backends.sharpy.micro import _form_change_pending
+        from sc2bench_env.backends.sharpy.weapon_facts import has_active_weapon, own_range_bonus
 
         zones = getattr(getattr(self, "zone_manager", None), "expansion_zones", ())
         main = getattr(getattr(self, "zone_manager", None), "own_main_zone", None)
@@ -145,6 +147,13 @@ class PlanZoneDefenseSafe(PlanZoneDefense):
             return {}, {}
         home = getattr(self.ai, "bench_group0_tags", set())
         missions = set(getattr(self.ai, "bench_combat_tags", ()) or ())
+        # Leave a live firefight to mission micro. Sight alone, worker scouts
+        # and unarmed buildings must not tie up troops during a base raid.
+        hostiles = []
+        if missions:
+            hostiles = [enemy for enemy in self.combat_enemies(self.ai.all_enemy_units)
+                        if not invalid_target(self.ai, enemy)
+                        and not enemy.is_hallucination and has_active_weapon(enemy)]
         protected = set(getattr(self.ai, "bench_bunker_tags", ()) or ())
         protected.update(
             command.unit.tag for command in getattr(self.ai, "actions", ())
@@ -167,6 +176,13 @@ class PlanZoneDefenseSafe(PlanZoneDefense):
                 allowed.update({UnitTask.Attacking, UnitTask.Fighting, UnitTask.Defending})
             if role not in allowed:
                 continue
+            if unit.tag in missions and hostiles and has_active_weapon(unit):
+                bonus = own_range_bonus(unit, getattr(self.ai.state, "upgrades", ()))
+                for enemy in hostiles:
+                    reach = self.unit_values.real_range(unit, enemy)
+                    if reach > 0 and unit.distance_to(enemy) <= reach + bonus:
+                        protected.add(unit.tag)
+                        break
             if (unit.tag in protected or (unit.tag in used and unit.tag not in missions)
                     or not unit.is_ready or unit.is_structure
                     or getattr(unit, "is_hallucination", False)

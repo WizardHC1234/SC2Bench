@@ -167,7 +167,8 @@ class UnitRoleManager(ManagerBase):
         exclude_types.extend(self.knowledge.unit_values.worker_types)
         exclude_types.extend(self.peace_unit_types)
 
-        role_units = self.roles[task].units.exclude_type(exclude_types)
+        # Unfinished warp-ins cannot act or contribute to the required power.
+        role_units = self.roles[task].units.exclude_type(exclude_types).ready
 
         unit: Unit
         for unit in role_units.sorted_by_distance_to(position):

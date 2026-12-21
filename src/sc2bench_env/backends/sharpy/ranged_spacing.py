@@ -6,11 +6,11 @@ from math import atan2, cos, sin
 
 from sc2.ids.effect_id import EffectId
 from sc2.ids.unit_typeid import UnitTypeId as U
-from sc2.ids.upgrade_id import UpgradeId
 from sc2.position import Point2
 from sharpy.combat import Action, MoveType
 
 from .formation import ARMY_FORMS
+from .weapon_facts import own_range_bonus
 from .zone_contents import is_currently_visible_enemy
 
 
@@ -101,8 +101,7 @@ class RangedSpacing:
     def _contact(self, micro, unit, action):
         """Keep any current shot, even if the original order targets something else."""
         focus = getattr(action.target, "tag", None)
-        upgrade = (unit.type_id == U.HYDRALISK
-                   and UpgradeId.EVOLVEGROOVEDSPINES in micro.ai.state.upgrades)
+        bonus = own_range_bonus(unit, micro.ai.state.upgrades)
         best = None
         for enemy in self._enemies:
             distance = unit.distance_to(enemy)
@@ -111,7 +110,7 @@ class RangedSpacing:
             reach = micro.unit_values.real_range(unit, enemy)
             if reach <= 0:
                 continue
-            reach += int(upgrade)
+            reach += bonus
             if distance <= reach + .15:
                 return None
             if distance > reach + 5 or (focus is not None and focus != enemy.tag):
