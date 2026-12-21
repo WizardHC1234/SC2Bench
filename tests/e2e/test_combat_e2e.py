@@ -96,7 +96,7 @@ def test_e2e_combat_attack_marines() -> None:
         assert int(row["alive"].get("marine", 0)) >= 1
         assert row["assigned"] is True
 
-        # Second wait: mission should still be active or ended objectively.
+        # A cleared target transitions to a hold under the same group ID.
         obs2, _, _, _ = drive(env, [_wait(8)])
         assert_obs_consistent(obs2)
         still_active = any(
@@ -107,6 +107,14 @@ def test_e2e_combat_attack_marines() -> None:
             event.get("type") == "combat_ended" and event.get("end_reason") == "force_destroyed"
             for event in obs2.recent_events
         )
-        assert still_active or ended
+        group = next(iter(obs.combat))
+        current = obs2.combat.get(group, {})
+        holding = (
+            current.get("style") == "defend" and current.get("target") == target_zone
+            and current.get("attack_result") == "target_confirmed_clear"
+            and current.get("phase") == "holding_after_attack"
+            and current.get("alive", {}).get("marine", 0) > 0
+        )
+        assert still_active or holding or ended
     finally:
         env.close()

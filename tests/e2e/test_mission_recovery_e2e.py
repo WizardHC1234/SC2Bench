@@ -74,7 +74,8 @@ def test_e2e_deployed_tank_mixed_force_withdraws_and_releases(monkeypatch, paral
             state["threat"] = True
         elif state["threat"] and tank.type_id == UnitTypeId.SIEGETANK:
             state["mobile_after"] = True
-            if distance <= 10:
+            # Retreat returns to the home rally point, which may be at the ramp.
+            if tank.distance_to(act.ai.bench_home_gather.home_point()) <= 10:
                 state["home_after"] = True
 
     _install_debug_adapter(monkeypatch, setup)
@@ -99,10 +100,19 @@ def test_e2e_deployed_tank_mixed_force_withdraws_and_releases(monkeypatch, paral
             {"name": "combat", "arguments": {'style': "attack", 'target': "zone_4", 'units': {"siege_tank": 1, "marine": 4}}}, _wait(.5),
         ])
         assert feedback.receipts[0].result == "accepted", feedback.receipts
+        tank_group = next(name for name, row in obs.combat.items()
+                          if name != "group_0" and row.get("alive", {}).get("siege_tank"))
         ended = None
         withdrawing = False
+        retreat_sent = False
         for _ in range(200):
-            obs, _, terminated, _ = drive(env, [_wait(.5)])
+            commands = []
+            if state["powered_threat"] and not retreat_sent:
+                commands.append({"name": "retreat", "arguments": {"group": tank_group}})
+            obs, feedback, terminated, _ = drive(env, [*commands, _wait(.5)])
+            if commands:
+                assert feedback.receipts[0].result == "accepted", feedback.receipts
+                retreat_sent = True
             assert_obs_consistent(obs)
             for name in ("siege_tank", "marine"):
                 total = obs.units.get(name, 0)

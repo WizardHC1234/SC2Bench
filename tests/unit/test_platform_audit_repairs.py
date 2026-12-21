@@ -143,6 +143,19 @@ def test_chrono_waits_for_new_order_and_excludes_reserved_targets():
     assert not chrono_targets(ai)
 
 
+@pytest.mark.parametrize("kind", [U.PHOTONCANNON, U.SHIELDBATTERY])
+def test_chrono_ignores_defensive_structure_orders(kind):
+    nexus, defense = _cast_unit(1, U.NEXUS), _cast_unit(2, kind)
+    defense.orders = [object()]
+    act = ActChrono()
+    ai = act.ai = inventory(structures=[defense, nexus])
+    assert not chrono_targets(ai)
+    assert act._target() is None
+    nexus.orders = [object()]
+    assert chrono_targets(ai) == [nexus]
+    assert act._target() is nexus
+
+
 def test_chrono_does_not_wait_indefinitely_for_unfunded_orders():
     caster = _cast_unit(1, U.NEXUS)
     act = ActChrono()
@@ -164,6 +177,21 @@ def _inject_setup():
     a.ai = b.ai = ai
     ai._macro_tasks = [{"action": "inject_larva", "_act": act} for act in (a, b)]
     return ai, a, b, queens, halls
+
+
+def test_inject_and_observation_skip_contaminated_halls_until_recovery():
+    from sc2.ids.buff_id import BuffId
+    from sc2bench_env.backends.sharpy.races.zerg_production import read_ability_facts
+    ai, a, b, queens, halls = _inject_setup()
+    halls[0].buffs = [BuffId.CONTAMINATED]
+    assert read_ability_facts(ai, {}, None)["inject_targets"] == 1
+    assert not asyncio.run(a.execute())
+    assert a._pending_cast["target"] == halls[1].tag
+    assert read_ability_facts(ai, {}, None)["inject_ready"] == 0
+    halls[0].buffs = []
+    assert read_ability_facts(ai, {}, None)["inject_ready"] == 1
+    assert not asyncio.run(b.execute())
+    assert b._pending_cast["target"] == halls[0].tag
 
 
 def test_two_injects_reserve_distinct_queens_and_bases_until_confirmation():

@@ -37,12 +37,14 @@ def _until(env, state, predicate, limit=20):
     raise AssertionError(obs.building if obs is not None else "no observation")
 
 
-def _accepted(obs, facility):
+def _row(obs, section, name):
     lines = observation_lines(obs)
-    for index, line in enumerate(lines):
-        if line == f"{facility}:":
-            return lines[index + 1]
-    raise AssertionError(facility)
+    for line in lines[lines.index(f"[{section}]") + 1:]:
+        if line.startswith("["):
+            break
+        if line.startswith(name + " | "):
+            return line
+    raise AssertionError((section, name))
 
 
 def test_e2e_zerg_macro_rows(monkeypatch) -> None:
@@ -89,10 +91,10 @@ def test_e2e_zerg_macro_rows(monkeypatch) -> None:
             {"name": "train", "arguments": {"target": "zergling", "count": 4}},
             {"name": "train", "arguments": {"target": "queen", "count": 1}},
         ], state, 1)
-        larva = _accepted(obs, "larva")
-        hatchery = _accepted(obs, "hatchery")
-        assert "zergling" in larva
-        assert "queen" in hatchery
+        larva = _row(obs, "Production Capacity", "larva")
+        hatchery = _row(obs, "Production Capacity", "hatchery")
+        assert _row(obs, "Training", "zergling") == "zergling | 4"
+        assert _row(obs, "Training", "queen") == "queen | 1"
         assert "unknown" not in larva and "unknown" not in hatchery
 
         state["kill_pool"] = True

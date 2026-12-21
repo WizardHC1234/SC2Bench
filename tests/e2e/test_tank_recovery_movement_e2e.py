@@ -39,6 +39,7 @@ def test_recovery_moves_then_deploys_in_native_engine(monkeypatch):
         if not state['injected']:
             state['initial']=list(tank.position)
         combat=GroupCombatManager();combat.ai=ai;combat.rules=NS(boundary=lambda _:True)
+        combat.pather=act.pather
         original=ai.state.action_errors
         if not state['injected']:
             ai.state.action_errors=[NS(unit_tag=tank.tag,ability_id=388,result=208)]

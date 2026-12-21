@@ -384,6 +384,25 @@ def test_locust_pair_launch_flight_and_landing(ground, dual):
     assert can_focus(bot, ground, pair[0])
 
 
+@pytest.mark.parametrize("ground,dual", [
+    (U.SIEGETANK, U.MARINE), (U.MARAUDER, U.MARINE),
+    (U.ZEALOT, U.STALKER), (U.ROACH, U.HYDRALISK),
+])
+def test_first_sighting_during_viking_descent(ground, dual):
+    bot = object.__new__(BenchBot)
+    for tick, x, z, ready in [
+        (31210, 101.68, 13.668, False), (31220, 101.63, 12.604, False),
+        (31230, 101.63, 10.627, False), (31240, 101.63, 9.996, False),
+        (31250, 101.87, 10.010, True), (31260, 102.9, 9.4, True),
+    ]:
+        target = sighting(22, U.VIKINGASSAULT, x)
+        target.position3d = NS(z=z)
+        bot._enemy_units_previous_map = {u.tag: u for u in getattr(bot, "enemy_units", [])}
+        observe(bot, tick, target)
+        assert can_focus(bot, ground, target) == ready
+        assert can_focus(bot, dual, target)
+
+
 def test_lone_locust_and_hidden_host_do_not_imply_spawn():
     bot = object.__new__(BenchBot)
     locust = sighting(22, U.LOCUSTMP)

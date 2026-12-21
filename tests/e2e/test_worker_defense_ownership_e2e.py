@@ -39,6 +39,10 @@ def test_native_defense_respects_worker_roles_and_recruits_a_released_miner(monk
                 state['recruited'].append(w.tag)
         return result
     monkeypatch.setattr(PlanZoneDefenseSafe,'worker_defence',defend)
+    async def spawn_attack(ai):
+        point = ai.start_location.towards(ai.game_info.map_center, 4)
+        await ai.client.debug_create_unit([[U.ZEALOT, 2, point, 3 - ai.player_id]])
+
     async def collect(act):
         ai=act.ai
         if state['finish']:
@@ -47,8 +51,12 @@ def test_native_defense_respects_worker_roles_and_recruits_a_released_miner(monk
             workers=list(ai.workers)
             state['protected']={workers[0].tag:R.Scouting,workers[1].tag:R.Building}
             state['miner']=workers[-1].tag
-            await ai.client.debug_create_unit([[U.ZEALOT,2,ai.start_location.towards(ai.game_info.map_center,4),3-ai.player_id]])
+            await spawn_attack(ai)
             state['spawned']=True
+        elif state['release'] and not state.get('second_wave'):
+            # The built-in AI can move the first pair away before the miner is released.
+            await spawn_attack(ai)
+            state['second_wave']=True
         for w in ai.workers:
             await ai.client.debug_set_unit_value([w.tag],2,1000)
             if w.tag==state['miner'] and state['release']:
@@ -66,6 +74,7 @@ def test_native_defense_respects_worker_roles_and_recruits_a_released_miner(monk
             drive(env,[wait()])
             if state['recruited']:break
         Path(f'analysis/platform_audit/worker_defense_{race}_native.json').write_text(json.dumps(state,indent=2),encoding='utf8')
+        assert state.get('miner_checks'), state
         assert not state['violations'] and state['miner'] in state['recruited'],state
         state['finish']=True;drive(env,[wait()])
     finally:

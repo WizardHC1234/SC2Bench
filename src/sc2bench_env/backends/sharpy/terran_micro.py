@@ -234,6 +234,20 @@ class MicroLiberatorSafe(MicroLiberators):
 
 
 class MicroVikingSafe(MicroVikings):
+    def final_solve(self, unit, command):
+        action = super().final_solve(unit, command)
+        if action.ability != AbilityId.MORPH_VIKINGASSAULTMODE:
+            return action
+        # Group contact can be far behind a flying Viking. Stay mobile
+        # until a ground contact is within this fighter's own sight range.
+        sight = getattr(unit, "sight_range", 10)
+        if any(not enemy.is_flying and visible_enemy(enemy) and unit.distance_to(enemy) <= sight
+               for enemy in self.enemies_near_by):
+            return action
+        if command.is_attack and getattr(command.target, "is_flying", None) is False:
+            return Action(command.target.position, True)
+        return command
+
     def unit_solve_combat(self, unit, command):
         if self.move_type in RETREAT:
             if unit.type_id == UnitTypeId.VIKINGASSAULT:

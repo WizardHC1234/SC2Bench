@@ -17,12 +17,15 @@ class CooldownManager(ManagerBase):
         super().__init__()
         self.used_dict: Dict[int, Dict[AbilityId, float]] = dict()
         self.available_dict: Dict[int, List[AbilityId]] = dict()
+        self.movement_locks: Set[int] = set()
         self.adept_to_shade: Dict[int, int] = dict()
         self.shade_to_adept: Dict[int, int] = dict()
         self._shade_tags_handled: Set[int] = set()
 
     async def update(self):
-        self.available_dict.clear()
+        previous, locked = self.available_dict, self.movement_locks
+        self.available_dict = {}
+        self.movement_locks = set()
         if len(self.ai.all_own_units) < 1:
             return
         try:
@@ -32,7 +35,12 @@ class CooldownManager(ManagerBase):
             return
 
         for i in range(0, len(self.ai.all_own_units)):
-            self.available_dict[self.ai.all_own_units[i].tag] = result[i]
+            tag = self.ai.all_own_units[i].tag
+            self.available_dict[tag] = result[i]
+            # A loss of all commands during movement can precede any visible buff.
+            if not result[i] and (tag in locked or AbilityId.MOVE_MOVE in previous.get(tag, ())
+                                  or AbilityId.MOVE in previous.get(tag, ())):
+                self.movement_locks.add(tag)
 
         shades = self.cache.own(UnitTypeId.ADEPTPHASESHIFT)
 

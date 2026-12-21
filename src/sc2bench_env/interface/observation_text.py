@@ -850,6 +850,16 @@ def _current_build_events(events, priority):
     )]
 
 
+# These per-unit commands belong to automatic combat and transport controllers.
+# Keep their native rejections in the event log, separate from group order outcomes.
+_AUTOMATIC_COMBAT_COMMANDS = {
+    "ATTACK", "ATTACK_ATTACK", "MOVE", "MOVE_MOVE",
+    "SIEGEMODE_SIEGEMODE", "UNSIEGE_UNSIEGE",
+    "MORPH_VIKINGASSAULTMODE", "MORPH_VIKINGFIGHTERMODE",
+    "UNLOADALLAT_MEDIVAC", "UNLOADALLAT_WARPPRISM", "UNLOADALLAT_OVERLORD",
+}
+
+
 def brief_change_lines(events, priority, mule_arrivals):
     """Shorten routine notices while keeping failure and scouting details intact."""
     lines = []
@@ -858,6 +868,9 @@ def brief_change_lines(events, priority, mule_arrivals):
     for raw in _current_build_events(events, priority) or ():
         kind = raw.get("type")
         if kind in {"demand_accepted", "decision_rejected"}:
+            continue
+        if (kind == "execution_warning" and raw.get("command") in _AUTOMATIC_COMBAT_COMMANDS
+                and not raw.get("placement_target")):
             continue
         row = {k: v for k, v in raw.items() if k not in {"event_id", "game_time_seconds"}
                and not (k == "target" and v in ("", None))}

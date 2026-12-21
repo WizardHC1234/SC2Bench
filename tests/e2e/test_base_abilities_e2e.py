@@ -160,6 +160,16 @@ def _far_zone(obs) -> str:
     return (obs.zones or ["zone_0"])[-1]
 
 
+def _wait_for_release(env, name):
+    # The first encounter can still own the unit through automatic defense.
+    for _ in range(5):
+        obs, _, terminated, _ = drive(env, [_wait(2)])
+        assert not terminated, obs.game
+        if obs.own_forces.free.get(name):
+            return obs
+    raise AssertionError((name, obs.own_forces))
+
+
 def _keep(name: str, state) -> None:
     from pathlib import Path
 
@@ -323,6 +333,7 @@ def test_e2e_terran_hellion_and_medivac_boost(monkeypatch) -> None:
         assert "HELLIONTANK" in state["seen"] or "MORPH_HELLBAT" in state["seen"], state["diag"]
         if obs.units.get("medivac", 0) >= 1:
             state["clear"] = True
+            obs = _wait_for_release(env, "medivac")
             far = _far_zone(obs)
             _, feedback, _, _ = drive(env, [
                 {"name": "combat", "arguments": {"style": "attack", "target": far, "units": {"medivac": 1}}},
@@ -462,6 +473,7 @@ def test_e2e_protoss_stride_stasis_and_interceptors(monkeypatch) -> None:
         assert "BUILD_INTERCEPTORS" in state["seen"] or "INTERCEPTOR" in state["seen"], state["diag"]
         if obs.units.get("oracle", 0) >= 1:
             state["clear"] = True
+            obs = _wait_for_release(env, "oracle")
             far = _far_zone(obs)
             _, feedback, _, _ = drive(env, [
                 {"name": "combat", "arguments": {"style": "attack", "target": far, "units": {"oracle": 1}}},
@@ -514,7 +526,7 @@ def test_e2e_zerg_overseer_contaminate_and_oversight(monkeypatch) -> None:
                 [UnitTypeId.OVERSEER, 1, home, act.ai.player_id],
             ])
             state["own"] = True
-        tags = set(getattr(act.ai, "bench_group0_tags", set()) or ())
+        tags = set(getattr(act.ai, "bench_combat_tags", set()) or ())
         overseers = list(act.ai.units(UnitTypeId.OVERSEER)) + list(act.ai.units(UnitTypeId.OVERSEERSIEGEMODE))
         grouped = any(unit.tag in tags for unit in overseers)
         if overseers and not state["enemies"] and grouped:
@@ -581,6 +593,13 @@ def test_e2e_zerg_overseer_contaminate_and_oversight(monkeypatch) -> None:
             race="zerg", enemy_race="terran", opponent="veryeasy", game_time_limit_seconds=240,
         ))
         assert_obs_consistent(obs)
+        # Overseers stay outside the automatic home group until explicitly dispatched.
+        obs = _wait_for_release(env, "overseer")
+        _, feedback, _, _ = drive(env, [
+            {"name": "combat", "arguments": {"style": "attack", "target": _far_zone(obs), "units": {"overseer": 1}}},
+            _wait(1),
+        ])
+        assert feedback.receipts[0].result == "accepted", feedback.receipts
         for _ in range(10):
             obs, _, terminated, _ = drive(env, [_wait(2)])
             assert not terminated, obs.game

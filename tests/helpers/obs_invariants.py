@@ -49,12 +49,19 @@ def collect_obs_mismatches(obs: Observation) -> List[str]:
         for row in obs.zone_state:
             for field in ("own_contents", "visible_enemy_contents", "last_seen_enemy_contents"):
                 contents = row.get(field)
-                if not isinstance(contents, dict) or set(contents) != {"units", "buildings"}:
+                expected = {"units", "buildings"}
+                if field == "own_contents" and isinstance(contents, dict) and "under_construction" in contents:
+                    expected.add("under_construction")
+                if not isinstance(contents, dict) or set(contents) != expected:
                     mismatches.append(f"invalid {field} shape: {row}")
                     continue
                 if any(not isinstance(values, dict) or any(int(count) <= 0 for count in values.values())
                        for values in contents.values()):
                     mismatches.append(f"invalid {field} counts: {row}")
+                    continue
+                for building, count in contents.get("under_construction", {}).items():
+                    if count > contents["buildings"].get(building, 0):
+                        mismatches.append(f"unfinished {building} exceeds total in {row['zone_id']}")
             age = row.get("enemy_information_age_seconds")
             history = row.get("last_seen_enemy_contents") or {}
             has_history = any(history.get(group) for group in ("units", "buildings"))

@@ -98,3 +98,17 @@ def test_retreat_still_lifts_ground_form_even_with_only_ground_targets(retreat):
     assert micro.unit_solve_combat(own(U.VIKINGASSAULT), command).ability == A.MORPH_VIKINGFIGHTERMODE
     result = micro.unit_solve_combat(own(U.VIKINGFIGHTER), command)
     assert not result.is_attack and result.position == command.position
+
+
+def test_a_group_contact_only_lands_fighters_in_local_contact():
+    building = UnitStub(5, U.ARMORY, position=(21, 0), is_structure=True)
+    micro, command = scene(MicroVikingSafe, [building])
+    near, far = own(U.VIKINGFIGHTER), own(U.VIKINGFIGHTER)
+    near.position = Point2((14, 0))
+    far.sight_range = near.sight_range = 10
+    assert micro.final_solve(near, command).ability == A.MORPH_VIKINGASSAULTMODE
+    assert micro.final_solve(far, command) is command
+    approach = micro.final_solve(far, Action(building, True))
+    assert approach.target == building.position and approach.is_attack
+    building.is_memory = True
+    assert micro.final_solve(near, command) is command

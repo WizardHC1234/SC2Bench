@@ -108,6 +108,35 @@ def test_defensive_act_is_a_grid_build_that_avoids_the_wall() -> None:
     assert act.kind == "bunker"
 
 
+def test_bunker_retry_uses_occupied_side_only_while_unsettled_natural_is_blocked(monkeypatch):
+    from types import SimpleNamespace as NS
+    from sc2.ids.unit_typeid import UnitTypeId as U
+    from sc2.position import Point2
+    import sc2bench_env.backends.sharpy.defense_placement as placement
+
+    class Structures(list):
+        def closer_than(self, distance, point):
+            return []
+
+    home = NS(center_location=Point2((0, 0)), is_ours=True, our_townhall=object(),
+              ramp=NS(top_center=Point2((5, 4))))
+    natural = NS(center_location=Point2((18, 6)), is_ours=False, our_townhall=None)
+    site, backup = Point2((25, 7)), Point2((4, 7))
+    act = placement.DefensiveGridBuilding(U.BUNKER, 1, 'bunker')
+    act.zone_manager = NS(own_main_zone=home, own_natural=natural, expansion_zones=[home, natural])
+    act.building_solver = NS(buildings3x3=[backup, site])
+    act.ai = NS(structures=Structures(), time=0)
+    monkeypatch.setattr(placement, '_natural_bunker', lambda *args: site)
+    assert act._defensive_position() == site
+    act.ai.bench_rejected_build_locations = {(U.BUNKER.value, tuple(site)): 10}
+    assert act._defensive_position() == backup
+    natural.our_townhall = object()
+    assert act._defensive_position() == site
+    natural.our_townhall = None
+    act.ai.time = 11
+    assert act._defensive_position() == site
+
+
 def test_zerg_defensive_act_disables_the_pylon_fallback(monkeypatch) -> None:
     import asyncio
 

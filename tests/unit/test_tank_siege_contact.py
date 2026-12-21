@@ -22,6 +22,36 @@ from tests.unit.test_combat_execution import UnitStub, mission
 PATHS = ("normal", "station", "approaching_station")
 
 
+@pytest.mark.parametrize("change", ["flicker", "moved", "stationary_target", "fired", "expired"])
+def test_assault_tank_reacquiring_contact_after_empty_deployments(change):
+    enemy = soldier(2, position=(21, 10))
+    micro, tank, command = scene(enemies=[enemy])
+    micro.rules.immediate_attack_siege = True
+
+    def decide(time, form, seen):
+        micro.ai.time = time
+        tank.type_id = form
+        micro.enemies_near_by = Units([enemy] if seen else [], micro.ai)
+        return micro.unit_solve_combat(tank, command).ability
+
+    for t in (10, 16):
+        assert decide(t, U.SIEGETANK, True) == A.SIEGEMODE_SIEGEMODE
+        tank.weapon_cooldown = 10 if change == "fired" else 0
+        assert decide(t + 3, U.SIEGETANKSIEGED, False) == A.UNSIEGE_UNSIEGE
+        tank.weapon_cooldown = 0
+    if change == "moved":
+        tank.position = Point2((13, 10))
+    if change == "stationary_target":
+        enemy.movement_speed = 0
+    if change == "flicker":
+        assert decide(22, U.SIEGETANK, True) is None
+        assert decide(22.5, U.SIEGETANK, False) is None
+        assert decide(23, U.SIEGETANK, True) is None
+        assert decide(24, U.SIEGETANK, True) == A.SIEGEMODE_SIEGEMODE
+    else:
+        assert decide(32 if change == "expired" else 22, U.SIEGETANK, True) == A.SIEGEMODE_SIEGEMODE
+
+
 def soldier(tag, kind=U.MARINE, position=(16, 10), **changes):
     # Current retail weapon ranges; radius is included by the real UnitValue.
     tank = kind in {U.SIEGETANK, U.SIEGETANKSIEGED}

@@ -64,6 +64,26 @@ def test_public_slots_preserve_zero_without_exposing_queues(race, facility, labe
         assert "Larva available: 0" in text and "ravager_source" not in text
 
 
+@pytest.mark.parametrize("race,worker", [("terran", "scv"), ("protoss", "probe"), ("zerg", "drone")])
+def test_initial_spawn_site_and_confirmed_worker_losses(race, worker):
+    obs = Observation()
+    obs.game.race = race
+    obs.game.game_time_seconds = 0
+    obs.zone_state = [{"zone_id": "zone_9", "zone_role": "enemy_main", "known_owner": "unconfirmed"},
+                      {"zone_id": "zone_7", "zone_role": "enemy_natural", "known_owner": "unconfirmed"}]
+    initial = render_brief_observation_text(agent_observation_view(obs).to_dict())
+    assert "zone_9 (enemy_main): owner unconfirmed" in initial
+    assert "zone_7" not in initial
+    obs.zone_state[0]["zone_role"] = "other_expansion"
+    assert "zone_9" not in render_brief_observation_text(agent_observation_view(obs).to_dict())
+    obs.zone_state[0]["zone_role"] = "enemy_main"
+    obs.game.game_time_seconds = 30
+    obs.own_forces.losses = {worker: 2}
+    current = render_brief_observation_text(agent_observation_view(obs).to_dict())
+    assert "enemy_main" not in current and "enemy_natural" not in current
+    assert f"Own losses since last decision: {worker} 2" in current
+
+
 def test_brief_separates_new_losses_arrivals_and_construction():
     obs = Observation()
     obs.own_forces.losses = {"marine": 2}

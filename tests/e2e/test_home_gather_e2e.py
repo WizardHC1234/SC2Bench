@@ -55,7 +55,9 @@ def test_e2e_new_infantry_and_support_gather_without_joining_existing_mission(mo
                   {"name": "train", "arguments": {'target': "medivac", 'count': 1}}, _wait(4)])
         obs, ended = _wait_until(env, lambda o: sum(r["arrived"] for r in samples.values()
                                                    if r["name"] == "marine") >= 2
-                               and any(r["arrived"] for r in samples.values() if r["name"] == "medivac"),
+                               and any(r["arrived"] for r in samples.values() if r["name"] == "medivac")
+                               and o.own_forces.free.get("marine") == 2
+                               and o.own_forces.free.get("medivac") == 1,
                                max_steps=45)
         assert not ended and obs.units.get("marine", 0) == 2 and obs.units.get("medivac", 0) == 1
         assert obs.own_forces.free["marine"] == 2
@@ -69,6 +71,7 @@ def test_e2e_new_infantry_and_support_gather_without_joining_existing_mission(mo
             {"name": "train", "arguments": {'target': "marine", 'count': 1}}, _wait(4)])
         assert feedback.receipts[0].result == "accepted"
         obs, ended = _wait_until(env, lambda o: o.units.get("marine", 0) == 3
+                               and o.own_forces.free.get("marine") == 1
                                and any(r["name"] == "marine" and not r.get("reserved") and r["arrived"]
                                        for r in samples.values()), max_steps=20)
         assert not ended

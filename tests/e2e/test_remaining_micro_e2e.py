@@ -68,15 +68,8 @@ def test_e2e_protoss_observer_prism_oracle_and_time_warp(monkeypatch) -> None:
                 _note(state, "BEAM")
             if "REVELATION" in text:
                 _note(state, "REVELATION")
-        for ship in act.ai.units(UnitTypeId.MOTHERSHIP):
-            names = _ability_names(act, ship)
-            if "TIMEWARP" in _order_text(ship):
-                _note(state, "TIMEWARP")
-            elif "EFFECT_TIMEWARP" in names:
-                state["warp_ready"] = True
-            elif state.get("warp_ready"):
-                # The offer disappears once the cast goes on cooldown.
-                _note(state, "TIMEWARP")
+        if any(getattr(effect.id, "name", "").startswith("TEMPORALFIELD") for effect in act.ai.state.effects):
+            _note(state, "TIMEWARP")
         for phoenix in act.ai.units(UnitTypeId.PHOENIX):
             if "GRAVITON" in _order_text(phoenix):
                 _note(state, "GRAVITON")
@@ -130,12 +123,12 @@ def test_e2e_protoss_observer_prism_oracle_and_time_warp(monkeypatch) -> None:
         env.close()
 
 
-def test_e2e_zerg_burrow_and_viper_consume(monkeypatch) -> None:
+def test_e2e_zerg_burrow_retreat_and_viper_consume(monkeypatch) -> None:
     from sc2.ids.unit_typeid import UnitTypeId
     from sc2bench_env import Environment
     from sc2bench_env.interface.config import EpisodeConfig
 
-    state = {"seen": set(), "own": False, "hurt": None, "ally": None, "upgrades": 0, "diag": {}}
+    state = {"seen": set(), "own": False, "hurt": None, "upgrades": 0, "diag": {}}
 
     async def collect(act):
         home = _home(act)
@@ -147,13 +140,12 @@ def test_e2e_zerg_burrow_and_viper_consume(monkeypatch) -> None:
                 [UnitTypeId.ROACH, 2, home, act.ai.player_id],
                 [UnitTypeId.BANELING, 1, home, act.ai.player_id],
                 [UnitTypeId.VIPER, 1, home, act.ai.player_id],
+                [UnitTypeId.HATCHERY, 1, home.towards(act.ai.start_location, 5), act.ai.player_id],
             ])
             state["own"] = True
         roaches = list(act.ai.units(UnitTypeId.ROACH)) + list(act.ai.units(UnitTypeId.ROACHBURROWED))
         if roaches and state["hurt"] is None:
             state["hurt"] = roaches[0].tag
-            if len(roaches) > 1:
-                state["ally"] = roaches[1].tag
         for roach in roaches:
             if roach.tag == state["hurt"] and roach.type_id == UnitTypeId.ROACH:
                 await act.ai.client.debug_set_unit_value([roach.tag], 2, 20)
@@ -165,19 +157,15 @@ def test_e2e_zerg_burrow_and_viper_consume(monkeypatch) -> None:
         for baneling in list(act.ai.units(UnitTypeId.BANELING)) + list(act.ai.units(UnitTypeId.BANELINGBURROWED)):
             if baneling.type_id == UnitTypeId.BANELINGBURROWED or "BURROWDOWN_BANELING" in _order_text(baneling):
                 _note(state, "BANEBURROW")
-            if state.get("hug"):
-                state["diag"]["away"] = round(baneling.distance_to(home), 1)
+            state["diag"]["away"] = round(baneling.distance_to(home), 1)
         for viper in act.ai.units(UnitTypeId.VIPER):
-            await act.ai.client.debug_set_unit_value([viper.tag], 1, 20)
-            if "CONSUME" in _order_text(viper):
-                _note(state, "CONSUME")
-        ally = next((unit for unit in roaches if unit.tag == state["ally"]), None)
-        if ally is not None and ally.type_id == UnitTypeId.ROACH:
-            previous = state.get("ally_health")
-            if previous is None:
-                state["ally_health"] = ally.health
-            elif previous - ally.health >= 40:
-                _note(state, "CONSUME")
+            if not state.get("drained"):
+                await act.ai.client.debug_set_unit_value([viper.tag], 1, 20)
+                state["drained"] = True
+            if "CONSUME" in _order_text(viper) and viper.order_target in act.ai.townhalls.tags:
+                target = act.ai.townhalls.find_by_tag(viper.order_target)
+                if target.health < target.health_max and viper.energy > 20:
+                    _note(state, "CONSUME")
         sample = roaches[0] if roaches else None
         state["diag"].update({
             "roach": len(roaches),
@@ -204,27 +192,29 @@ def test_e2e_zerg_burrow_and_viper_consume(monkeypatch) -> None:
             if "ROACHBURROW" in state["seen"] and "CONSUME" in state["seen"]:
                 break
         assert "ROACHBURROW" in state["seen"], state["diag"]
-        if obs.units.get("baneling", 0) >= 1:
-            far = _far_zone(obs)
-            _, feedback, _, _ = drive(env, [
-                {"name": "combat", "arguments": {"style": "attack", "target": far, "units": {"baneling": 1}}},
-                _wait(1),
-            ])
-            group = feedback.receipts[0].group
-            state["diag"]["combat"] = feedback.receipts[0].result
-            state["diag"]["group"] = group
-            if feedback.receipts[0].result == "accepted" and group and group != "group_0":
-                for _ in range(8):
-                    if state["diag"].get("away", 0) > 14:
-                        break
-                    obs, _, terminated, _ = drive(env, [_wait(2)])
-                    assert not terminated, obs.game
-                state["hug"] = True
-                drive(env, [{"name": "retreat", "arguments": {"group": group}}, _wait(4)])
-                for _ in range(6):
-                    if "BANEBURROW" in state["seen"]:
-                        break
-                    drive(env, [_wait(2)])
-        assert "BANEBURROW" in state["seen"], state["diag"]
+        assert "CONSUME" in state["seen"], state["diag"]
+        assert obs.units.get("baneling", 0) == 1
+        _, feedback, _, _ = drive(env, [
+            {"name": "combat", "arguments": {"style": "attack", "target": _far_zone(obs), "units": {"baneling": 1}}},
+            _wait(1),
+        ])
+        receipt = feedback.receipts[0]
+        assert receipt.result == "accepted" and receipt.group and receipt.group != "group_0", receipt
+        for _ in range(8):
+            if state["diag"]["away"] > 14:
+                break
+            obs, _, terminated, _ = drive(env, [_wait(2)])
+            assert not terminated, obs.game
+        distance = state["diag"]["away"]
+        assert distance > 14, state["diag"]
+        _, feedback, _, _ = drive(env, [{"name": "retreat", "arguments": {"group": receipt.group}}, _wait(2)])
+        assert feedback.receipts[0].result == "accepted", feedback
+        for _ in range(6):
+            if state["diag"]["away"] < distance - 5:
+                break
+            obs, _, terminated, _ = drive(env, [_wait(2)])
+            assert not terminated, obs.game
+        assert state["diag"]["away"] < distance - 5, state["diag"]
+        assert "BANEBURROW" not in state["seen"], state["diag"]
     finally:
         env.close()

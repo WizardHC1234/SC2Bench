@@ -30,7 +30,9 @@ def test_two_gas_buildings_and_staffing_at_one_base(monkeypatch,race,worker,targ
         if not state['spawned']:
             state['workers_initial']=len(ai.workers)
             await ai.client.debug_all_resources()
-            await ai.client.debug_create_unit([[getattr(U,worker),16-len(ai.workers),
+            # Allow six gas workers while retaining the mineral workforce.
+            # Zerg will also spend two Drones on the Extractors.
+            await ai.client.debug_create_unit([[getattr(U,worker),22-len(ai.workers),
                                                 ai.start_location.towards(ai.game_info.map_center,4),ai.player_id]])
             state['spawned']=True
         state.update(seconds=float(ai.time),bases=len(ai.townhalls),workers=len(ai.workers),

@@ -263,12 +263,19 @@ class DefensiveGridBuilding(GridBuilding):
                 continue
             candidates.append(point)
         if self.kind == "bunker":
+            natural = getattr(self.zone_manager, "own_natural", None)
             point = _natural_bunker(
-                self.ai, getattr(self.zone_manager, "own_natural", None),
-                candidates, getattr(solver, "grid", None), reserved | addon_spots | wall,
+                self.ai, natural, candidates, getattr(solver, "grid", None), reserved | addon_spots | wall,
             )
             if point is not None:
-                return point
+                main = self.zone_manager.own_main_zone
+                if (natural.our_townhall is not None or main is None or main.our_townhall is None
+                        or not self._recently_rejected(point)):
+                    return point
+                # With no base across the ramp, nearby alternatives can all require
+                # the same blocked crossing. Use the occupied side during the retry.
+                home = main.center_location
+                candidates = [p for p in candidates if _dist(p, home) < _dist(p, natural.center_location)]
         if not candidates:
             return None
         ramp_tops = []

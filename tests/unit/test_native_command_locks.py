@@ -1,12 +1,33 @@
 """Native command locks also cover auto-defense and worker controllers."""
+import asyncio
 from types import SimpleNamespace as NS
-from unittest.mock import MagicMock
+from unittest.mock import AsyncMock, MagicMock
 import pytest
 from sc2.ids.unit_typeid import UnitTypeId as U
 from sc2.ids.ability_id import AbilityId as A
 from sc2.ids.buff_id import BuffId as B
 from sharpy.knowledges import KnowledgeBot
+from sharpy.managers.core.cooldown_manager import CooldownManager
 from sc2bench_env.backends.sharpy.bot import BenchBot
+
+
+@pytest.mark.parametrize("kind", [U.SCV, U.PROBE, U.DRONE, U.MARINE, U.IMMORTAL, U.HYDRALISK])
+@pytest.mark.parametrize("ability", [A.MOVE, A.MOVE_MOVE])
+def test_move_waits_only_for_explicit_lock(monkeypatch, kind, ability):
+    parent = MagicMock(return_value=True)
+    monkeypatch.setattr(KnowledgeBot, "do", parent)
+    bot = object.__new__(BenchBot)
+    bot.actions = []
+    order = NS(unit=NS(tag=1, type_id=kind, buffs=[], orders=[]), ability=ability)
+    manager = CooldownManager()
+    bot.knowledge = NS(cooldown_manager=manager)
+    manager.ai = NS(all_own_units=[order.unit], get_available_abilities=AsyncMock())
+    manager.cache = NS(own=lambda _: [])
+    for offers, allowed in [([], True), ([ability], True), ([], False), ([], False), ([ability], True)]:
+        manager.ai.get_available_abilities.return_value = [offers]
+        asyncio.run(manager.update())
+        assert bot.do(order) is allowed
+    assert parent.call_count == 3
 
 
 @pytest.mark.parametrize('kind',[U.SCV,U.PROBE,U.DRONE,U.MARINE,U.STALKER,U.HYDRALISK])

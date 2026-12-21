@@ -13,6 +13,33 @@ class SiegingStatus:
         self.status = 0
         self.requested_status: Optional[AbilityId] = None
         self.delay = (tank.tag % 10) * 0.4
+        self.empty_site = None
+        self.empty_time = 0.0
+        self.confirm_contact = False
+        self.contact_since = None
+
+    def repeated_empty_deployment(self, tank, now, order, enemies):
+        """Break attack-mode transform loops when contact vanishes during deployment."""
+        if (self.empty_site is not None and
+                (tank.weapon_cooldown > 0 or tank.distance_to(self.empty_site) >= 2 or now - self.empty_time >= 12)):
+            self.empty_site = None
+            self.confirm_contact = False
+        if (tank.type_id == UnitTypeId.SIEGETANKSIEGED and not enemies.exists
+                and self.requested_status == AbilityId.SIEGEMODE_SIEGEMODE
+                and order == AbilityId.UNSIEGE_UNSIEGE and tank.weapon_cooldown <= 0):
+            self.confirm_contact = self.empty_site is not None
+            self.empty_site = tank.position
+            self.empty_time = now
+        if not self.confirm_contact or order != AbilityId.SIEGEMODE_SIEGEMODE:
+            self.contact_since = None
+            return False
+        if self.contact_since is None:
+            self.contact_since = now
+        if now - self.contact_since < 1 and all(getattr(e, "movement_speed", 0) > 0 for e in enemies):
+            return True
+        self.confirm_contact = False
+        self.empty_site = None
+        return False
 
     def clear_order(self):
         self.requested_status = None
@@ -160,6 +187,10 @@ class MicroTanks(GenericMicro):
             and self.move_type == MoveType.Assault
             and getattr(rules, "immediate_attack_siege", False)
         )
+        if (self.move_type == MoveType.Assault and getattr(rules, "immediate_attack_siege", False)
+                and status.repeated_empty_deployment(unit, self.ai.time, siege_mode, local_enemies)):
+            status.clear_order()
+            return super().unit_solve_combat(unit, current_command)
         order = status.relay_order(
             unit,
             siege_mode,

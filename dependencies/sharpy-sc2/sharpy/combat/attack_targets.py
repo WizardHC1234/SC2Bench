@@ -30,5 +30,13 @@ def ground_target_blocked(ai, target):
             prior = previous.get(target.tag)
             if prior is None or not prior.is_visible or prior.type_id != target.type_id:
                 return True
+            if target.type_id == UnitTypeId.VIKINGASSAULT:
+                # A Viking first seen mid-landing already reports the ground form.
+                # Distinguish vertical descent from walking down a ramp.
+                before = getattr(prior, "position3d", None)
+                current = getattr(target, "position3d", None)
+                if (before is not None and current is not None and before.z - current.z > 0.125
+                        and prior.position.distance_to(target.position) < 0.25):
+                    return True
     blocked = getattr(ai, "_bench_ground_attack_rejections", None)
     return bool(blocked) and blocked.get(getattr(target, "tag", None), 0) > ai.time

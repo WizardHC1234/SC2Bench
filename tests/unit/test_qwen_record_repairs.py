@@ -141,7 +141,7 @@ def test_worker_travel_state_survives_resource_blocker_in_brief():
     assert 'worker travelling' in text and 'Blocked: resource budget unavailable' in text
 
 
-def test_native_errors_are_grouped_drained_and_visible_in_model_feedback():
+def test_native_combat_errors_are_grouped_and_logged_outside_model_feedback():
     from sc2bench_env import Environment
     from sc2bench_env.backends.sharpy.backend import SharpyBackend, _Bridge
     from sc2bench_env.adapters.llm.observation import platform_messages
@@ -159,9 +159,26 @@ def test_native_errors_are_grouped_drained_and_visible_in_model_feedback():
         env.task_manager.record_execution_events(events)
         feedback = {'events': env.task_manager.events_since_boundary()}
         text = platform_messages('test', obs.to_dict(), feedback)[1]['content']
-        assert 'execution_warning' in text and 'MustTargetUnit' in text and '12' in text
+        assert 'MustTargetUnit' not in text
+        assert any(e.get('reason') == 'MustTargetUnit' and e['count'] == 12 for e in feedback['events'])
     finally:
         env.close()
+
+
+@pytest.mark.parametrize('command', [
+    'ATTACK_ATTACK', 'SIEGEMODE_SIEGEMODE', 'MORPH_VIKINGASSAULTMODE',
+    'UNLOADALLAT_MEDIVAC', 'UNLOADALLAT_WARPPRISM', 'UNLOADALLAT_OVERLORD',
+])
+def test_automatic_commands_do_not_hide_group_or_production_failures(command):
+    from sc2bench_env.interface.observation_text import brief_change_lines
+    events = [
+        dict(type='execution_warning', command=command, reason='native_rejection'),
+        dict(type='execution_warning', command='TERRANBUILD_BARRACKS', reason='CantFindPlacementLocation'),
+        dict(type='group_order_failed', group='group_2', reason='target_unreachable'),
+    ]
+    text = '\n'.join(brief_change_lines(events, [], {}))
+    assert 'native_rejection' not in text
+    assert 'target_unreachable' in text and 'CantFindPlacementLocation' in text
 
 
 def test_environment_publishes_backend_diagnostics_once_per_boundary():

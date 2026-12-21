@@ -5,12 +5,37 @@ from unittest.mock import MagicMock
 import pytest
 import numpy as np
 from sc2.ids.unit_typeid import UnitTypeId as U
+from sc2.ids.ability_id import AbilityId as A
 from sc2.position import Point2
 from sc2.units import Units
 from sharpy.plans.tactics.terran import LowerDepots
 from sc2bench_env.backends.sharpy.races import protoss_execution, protoss_production
 from sc2bench_env.backends.sharpy.races.protoss import ProtossAdapter
 from tests.unit.test_platform_audit_repairs import inventory, unit
+
+
+def test_lowered_depot_respects_temporary_ability_lock_per_depot():
+    first, second = [MagicMock(tag=tag, is_ready=True, orders=[], position=Point2((10, y)))
+                     for tag, y in [(1, 10), (2, 13)]]
+    enemy = unit(3, U.ZERGLING)
+    enemy.position = Point2((13,11))
+    enemy.is_flying = enemy.is_burrowed = False
+    enemy.radius = .375
+    ai = inventory()
+    ai._distance_units_to_pos = lambda units, point: np.array([u.position.distance_to(point) for u in units])
+    ai.enemy_units = Units([enemy], ai)
+    act = LowerDepots()
+    act.ai = ai
+    act.cache = NS(own=lambda kind: [first, second] if kind == U.SUPPLYDEPOTLOWERED else [])
+    raise_depot = A.MORPH_SUPPLYDEPOT_RAISE
+    act.cd_manager = NS(available_dict={1: [], 2: [raise_depot]})
+    asyncio.run(act.execute())
+    first.assert_not_called()
+    second.assert_called_once_with(raise_depot)
+    act.cd_manager.available_dict = {1: [raise_depot], 2: []}
+    asyncio.run(act.execute())
+    first.assert_called_once_with(raise_depot)
+    second.assert_called_once_with(raise_depot)
 
 
 @pytest.mark.parametrize('enemy',[False,True])

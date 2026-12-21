@@ -394,7 +394,9 @@ def pending_casts(ai, *actions):
 def chrono_targets(ai):
     reserved = {cast["target"] for cast in pending_casts(ai, "chrono_boost")}
     return [building for building in ai.structures.ready
-            if building.type_id not in {UnitTypeId.PYLON, UnitTypeId.ASSIMILATOR}
+            # Attacking and restoring shields also populate native orders.
+            if building.type_id not in {UnitTypeId.PYLON, UnitTypeId.ASSIMILATOR,
+                                        UnitTypeId.PHOTONCANNON, UnitTypeId.SHIELDBATTERY}
             and getattr(building, "orders", None)
             and (building.type_id == UnitTypeId.NEXUS or getattr(building, "is_powered", True))
             and building.tag not in reserved
@@ -412,6 +414,7 @@ def inject_targets(ai):
     reserved = {cast["target"] for cast in pending_casts(ai, "inject_larva")}
     return [hall for hall in ai.townhalls.ready
             if getattr(hall, "tag", None) not in reserved
+            and not _has_buff(hall, BuffId.CONTAMINATED)
             and not _has_buff(hall, BuffId.QUEENSPAWNLARVATIMER)]
 
 

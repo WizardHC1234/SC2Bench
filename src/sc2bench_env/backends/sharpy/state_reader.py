@@ -468,7 +468,7 @@ def read_snapshot(
     mule_tags = set(ready_unit_tags.get("mule", ()))
     registry.observe_units(
         {tag: name for name, tags in ready_unit_tags.items()
-         if name not in {"scv", "probe", "drone", "mule"} for tag in tags},
+         if name != "mule" for tag in tags},
         getattr(getattr(ai, "state", None), "dead_units", ()) or (),
         {unit.tag: zone for zone, entities in own_by_zone.items() for unit in entities
          if getattr(unit, "tag", None) in mule_tags} if mule_tags else {},

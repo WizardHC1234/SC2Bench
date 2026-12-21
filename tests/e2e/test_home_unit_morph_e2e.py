@@ -61,6 +61,11 @@ def test_morph_a_stationed_home_unit(monkeypatch,race,source,target,technology,o
             assert row['source_available']==1,state
         if overcap:assert snapshot.supply_used>snapshot.supply_cap,state
         drive(env,[{'name':'train','arguments':{'target':target,'count':1}},{'name':'advance','arguments':{'seconds':5}}])
+        if target=='ravager':
+            # The starting workers and Roach already fill 14/14 supply.
+            pending=next(row for row in env.task_manager.production_priority_summary() if row['target']==target)
+            assert pending['waiting_for']=='supply' and pending['shortfall']['supply']==[0,1],pending
+            drive(env,[{'name':'train','arguments':{'target':'overlord','count':1}},{'name':'advance','arguments':{'seconds':25}}])
         for _ in range(10):
             if env.backend.snapshot().units.get(target,0):break
             drive(env,[{'name':'advance','arguments':{'seconds':3}}])

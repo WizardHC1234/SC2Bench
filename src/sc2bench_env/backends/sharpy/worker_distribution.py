@@ -77,7 +77,23 @@ class DynamicDistributeWorkers(DistributeWorkers):
         local = getattr(zone, "known_enemy_units", None)
         if nearby is None or local is None:
             return False
-        enemies = {enemy.tag: enemy for enemy in (*nearby, *local)}
+        # Sharpy keeps mobile enemies in the outer danger ring for minutes
+        # after losing sight. Keep local threats and evacuation authoritative.
+        enemies = {enemy.tag: enemy for enemy in local}
+        for enemy in nearby:
+            if enemy.tag in enemies:
+                continue
+            if hasattr(zone, "center_location") and enemy.distance_to(zone.center_location) > zone.radius:
+                if getattr(enemy, "is_memory", False):
+                    if not enemy.is_structure and not enemy.is_burrowed:
+                        continue
+                elif unit.type_id in ALL_GAS and hasattr(zone, "unit_values"):
+                    # Adjacent bases share the outer warning ring. Keep a gas line
+                    # running unless the attacker can threaten the harvesters.
+                    reach = zone.unit_values.real_range(enemy, unit)
+                    if enemy.distance_to(unit) > reach + 2:
+                        continue
+            enemies[enemy.tag] = enemy
         if not enemies:
             return True
         if len(enemies) > 1:
@@ -100,12 +116,27 @@ class DynamicDistributeWorkers(DistributeWorkers):
     def safe_non_full_gas_buildings(self):
         return self.active_gas_buildings.filter(lambda gas: gas.surplus_harvesters < 0)
 
+    def _available_worker_count(self):
+        # Workers disappear from raw units while inside a gas building. Count
+        # those miners for the budget only, never as selectable worker tags.
+        visible = self.ai.workers
+        free = self.roles.free_workers.amount
+        missing = self.ai.supply_workers - len(visible)
+        if missing <= 0:
+            return free
+        staffed = {gas.tag: gas.assigned_harvesters for gas in self.ai.gas_buildings
+                   if gas.is_ready and gas.assigned_harvesters > 0}
+        outside = sum((w.is_gathering and w.order_target in staffed)
+                      or (w.is_returning and w.is_carrying_vespene) for w in visible)
+        inside = min(missing, len(staffed), max(0, sum(staffed.values()) - outside))
+        return free + inside
+
     def calc_gas_workers_target(self):
         score = self.ai.state.score
         slots = sum(hall.ideal_harvesters for hall in self.ai.townhalls.ready
                     if self._safe_zone(hall))
         return self.gas_target.update(
-            self.ai.time, self.roles.free_workers.amount,
+            self.ai.time, self._available_worker_count(),
             sum(min(3, gas.ideal_harvesters) for gas in self.active_gas_buildings),
             slots, self.ai.minerals, self.ai.vespene,
             getattr(score, "collection_rate_minerals", 0) or 0,
@@ -117,6 +148,10 @@ class DynamicDistributeWorkers(DistributeWorkers):
         for status in self.work_queue:
             if status.unit.type_id in ALL_GAS and not self._gas_usable(status.unit):
                 status.force_exit = True
+        # Sharpy chooses only one source per frame. An evacuated site with
+        # no selectable workers must not block redistribution elsewhere.
+        self.work_queue = [s for s in self.work_queue
+                           if not s.force_exit or self.worker_dict.get(s.unit.tag)]
 
     def get_new_work(self, worker, last_work_status=None):
         source_gas = bool(last_work_status and last_work_status.unit.type_id in ALL_GAS
@@ -130,6 +165,11 @@ class DynamicDistributeWorkers(DistributeWorkers):
              and worker.type_id != UnitTypeId.MULE and gas_room > 0)
             or (s.unit.type_id not in ALL_GAS and s.unit.is_ready and self._safe_zone(s.unit))
         )]
+        if last_work_status and not last_work_status.force_exit and not source_gas and gas_room > 0:
+            # A gas-fill transfer should not bounce miners between two bases.
+            vacancies = [s for s in self.work_queue if s.unit.type_id in ALL_GAS and s.available > 0]
+            if vacancies:
+                self.work_queue = vacancies
         try:
             destination = super().get_new_work(worker, last_work_status)
         finally:

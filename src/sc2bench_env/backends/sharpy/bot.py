@@ -281,6 +281,10 @@ class BenchBot(KnowledgeBot):
                 # weapon list is empty in UnitData even for legal targets.
                 if cannot_attack and unit.type_id != UnitTypeId.CARRIER:
                     return False
+        if unit is not None and getattr(action, 'ability', None) in (AbilityId.MOVE, AbilityId.MOVE_MOVE):
+            cooldowns = getattr(getattr(self, 'knowledge', None), 'cooldown_manager', None)
+            if getattr(unit, 'tag', None) in getattr(cooldowns, 'movement_locks', ()):
+                return False
         if unit is not None and getattr(action, 'ability', None) in attack_orders:
             cooldowns = getattr(getattr(self, 'knowledge', None), 'cooldown_manager', None)
             available = getattr(cooldowns, 'available_dict', {})

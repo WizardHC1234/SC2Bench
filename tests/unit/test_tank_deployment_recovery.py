@@ -98,6 +98,26 @@ def test_a_new_obstacle_does_not_trap_recovery_at_the_old_destination():
     assert other.distance_to(second.position) >= tank.radius + other.radius + .15
 
 
+def test_dropped_recovery_move_switches_direction_only_after_two_stationary_idle_samples():
+    combat,tank,_=scene([failure()])
+    siege=Action(None,False,A.SIEGEMODE_SIEGEMODE)
+    goal=Point2((16,10))
+    first=combat.legal_deployment_action(tank,siege,goal).position
+    combat.ai.state.action_errors=[]
+    previous=NS(position=tank.position, orders=[NS(ability=NS(id=A.MOVE_MOVE))])
+    combat.ai._units_previous_map={tank.tag:previous}
+    assert combat.legal_deployment_action(tank,siege,goal).position==first
+    previous.orders=[]
+    previous.position=Point2((9.6,10))
+    assert combat.legal_deployment_action(tank,siege,goal).position==first
+    previous.position=tank.position
+    retry=combat.legal_deployment_action(tank,siege,goal).position
+    assert retry is not None and retry.x <= tank.position.x + .01
+    tank.position=retry
+    previous.position=retry
+    assert combat.legal_deployment_action(tank,siege,goal) is siege
+
+
 def test_recovery_keeps_the_future_townhall_footprint_clear():
     from sc2bench_env.backends.sharpy.holding import overlaps_townhall_site
     combat,tank,_=scene([failure()])

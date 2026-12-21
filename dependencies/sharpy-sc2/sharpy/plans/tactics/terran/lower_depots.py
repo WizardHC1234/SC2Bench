@@ -7,6 +7,7 @@ from sc2.unit import Unit
 class LowerDepots(ActBase):
     async def execute(self) -> bool:
         depot: Unit
+        available = getattr(getattr(self, "cd_manager", None), "available_dict", {})
         for depot in self.cache.own(UnitTypeId.SUPPLYDEPOT):
             if not depot.is_ready or depot.orders:
                 continue
@@ -16,6 +17,9 @@ class LowerDepots(ActBase):
 
         for depot in self.cache.own(UnitTypeId.SUPPLYDEPOTLOWERED):
             if not depot.is_ready or depot.orders:
+                continue
+            # A Supply Drop can temporarily disable raising even with a clear footprint.
+            if depot.tag in available and AbilityId.MORPH_SUPPLYDEPOT_RAISE not in available[depot.tag]:
                 continue
             if self.ai.enemy_units.not_flying.closer_than(5, depot.position).exists:
                 # A lowered Depot has a 2x2 footprint. Ground units may walk

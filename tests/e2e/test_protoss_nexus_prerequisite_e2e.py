@@ -39,7 +39,7 @@ def test_nexus_loss_and_restoration_controls_native_and_public_build_availabilit
     env=Environment('sharpy',record_dir='records/platform_audit_contract_20261031/nexus_prerequisite')
     def wait(n=1):return {'name':'advance','arguments':{'seconds':n}}
     try:
-        env.reset(EpisodeConfig(race='protoss',opponent='veryeasy',map_name='ThunderbirdLE',game_time_limit_seconds=180))
+        env.reset(EpisodeConfig(race='protoss',opponent='veryeasy',map_name='KairosJunctionLE',game_time_limit_seconds=180))
         drive(env,[wait(3)])
         assert state['samples'][-1]['gateway'] and state['samples'][-1]['forge'],state
         state['kill']=True;obs,_,_,_=drive(env,[wait(3)])

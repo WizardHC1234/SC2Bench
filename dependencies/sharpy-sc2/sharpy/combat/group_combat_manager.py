@@ -277,7 +277,15 @@ class GroupCombatManager(ManagerBase, ICombatManager):
                     return False
             return not any(other.position.distance_to(candidate) < radius + float(other.radius) + .15
                            for other in obstacles)
-        if point is not None and not (clear(point) and self._deployment_point_is_reachable(unit, point)):
+        # The path grid can stay connected while SC2 drops a move in a crowd.
+        # Try a different direction only if both native observations are idle.
+        stalled = None
+        if point is not None and unit.distance_to(point) > .5 and not unit.orders:
+            previous = getattr(self.ai, '_units_previous_map', {}).get(unit.tag)
+            if previous is not None and not previous.orders and unit.distance_to(previous.position) < .05:
+                stalled = point
+        if point is not None and (stalled is not None or not clear(point)
+                                  or not self._deployment_point_is_reachable(unit, point)):
             relocations.pop(unit.tag, None)
             point = None
             failed = True
@@ -288,6 +296,9 @@ class GroupCombatManager(ManagerBase, ICombatManager):
             for distance in (1.5, 2.5, 3.5, 4.5):
                 for angle in range(0, 360, 30):
                     rad = math.radians(angle)
+                    if stalled is not None and ((stalled.x - unit.position.x) * math.cos(rad)
+                                                + (stalled.y - unit.position.y) * math.sin(rad)) > .001:
+                        continue
                     candidate = unit.position.offset((math.cos(rad)*distance, math.sin(rad)*distance))
                     footprint = [candidate.offset((dx*radius, dy*radius))
                                  for dx,dy in ((0,0),(1,0),(-1,0),(0,1),(0,-1))]
