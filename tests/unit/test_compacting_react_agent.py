@@ -386,6 +386,39 @@ def test_failed_refresh_preserves_previous_summary_and_unretired_raw_decisions(t
     _assert_valid_tool_pairs(seen[-1]["messages"])
 
 
+@pytest.mark.parametrize("race", ["terran", "protoss", "zerg"])
+def test_truncation_recovery_uses_only_retired_history_and_resets_on_success(tmp_path, race):
+    from agents.react_agent.compacting_agent import RECOVERY_SYSTEM, SUMMARY_PREFIX
+
+    model, seen = _model(*[_advance(f"STEP_{i}_RAW") for i in range(6)])
+    summaries = SummaryModel(_summary("Previous summary"),
+                             _summary("Incomplete fragment", finish_reason="length"),
+                             _summary("Recovered summary"), _summary("Normal refresh"))
+    agent = CompactingReActAgent(
+        model, trigger_tokens=1, keep_recent_decisions=1, token_counter=_tokens,
+        summarize_llm=summaries, audit_dir=tmp_path, verbose=False, skill_name="none",
+    )
+    _play(agent, 6, race)
+    events = [e for e in _json_lines(tmp_path / "events.jsonl") if e["event"] == "compaction"
+              and e.get("summary_call_attempted")]
+    assert [e["truncation_recovery"] for e in events] == [False, False, True, False]
+    assert [e["new_summary_version"] for e in events] == [1, 1, 2, 3]
+    assert events[1]["reason"] == "summary_truncated"
+    assert all(not req["tools"] for req in summaries.seen)
+    retry = summaries.seen[2]["messages"]
+    assert retry[0] == {"role": "system", "content": RECOVERY_SYSTEM}
+    assert retry[1]["content"] == SUMMARY_PREFIX + "Previous summary"
+    assert _observations(retry) == _observations(agent.messages)[1:3]
+    assert _observations(seen[4]["messages"]) == _observations(agent.messages)[3:5]
+    assert seen[4]["messages"][1]["content"] == SUMMARY_PREFIX + "Recovered summary"
+    assert summaries.seen[3]["messages"][0] == agent.messages[0]
+    assert all(req["messages"][0] == agent.messages[0] for req in seen)
+    assert "Incomplete fragment" not in json.dumps([seen, summaries.seen, agent.messages])
+    assert len(_observations(agent.messages)) == 6
+    _assert_valid_tool_pairs(retry)
+    _assert_valid_tool_pairs(agent.messages)
+
+
 def test_equal_size_summary_is_rejected_without_changing_gameplay_request(tmp_path):
     model, seen = _model(_advance("RAW_OLD"), _advance("RAW_CURRENT"))
     summaries = SummaryModel(_summary("Small but equally expensive under this counter."))

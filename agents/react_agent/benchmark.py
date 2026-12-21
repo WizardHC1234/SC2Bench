@@ -43,7 +43,7 @@ from agents.react_agent.prompts import add_guidance_argument, guidance_settings
 from agents.llm_agent.config import parse_temperature
 from agents.llm_agent.prompts import MAX_TOOL_ROUNDS as DEFAULT_TOOL_ROUNDS
 from agents.llm_agent.skills import AVAILABLE_SKILLS, load_skill, skill_race
-from agents.react_agent.compacting_agent import SUMMARY_INSTRUCTION
+from agents.react_agent.compacting_agent import RECOVERY_INSTRUCTION, RECOVERY_SYSTEM, SUMMARY_INSTRUCTION
 
 
 
@@ -461,6 +461,7 @@ def main(argv=None):
             "source_fingerprints": __import__("sc2bench_env.recording.trajectory", fromlist=["source_fingerprints"]).source_fingerprints(),
             "summary_system_source": "gameplay",
             "summary_instruction": SUMMARY_INSTRUCTION.format(max_tokens=SUMMARY_MAX_TOKENS),
+            "summary_truncation_recovery": {"system": RECOVERY_SYSTEM, "instruction": RECOVERY_INSTRUCTION},
             "debug_logs": args.debug_logs, "debug_requests": args.debug_requests,
             "pregame_strategy": args.pregame_strategy, "initialization": initialization,
             **skill_settings,

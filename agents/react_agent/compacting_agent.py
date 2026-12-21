@@ -29,6 +29,18 @@ Update earlier summaries with newer evidence, removing outdated claims and resol
 Write concise English Markdown under Strategic intent, Important observations and outcomes, Actions and unresolved work, and Uncertainty. Aim for 1000–1400 tokens when needed, using fewer when sufficient; finish within {max_tokens} output tokens. Return only the summary.
 """
 
+# A truncated refresh often copies an already long summary, then expands it.
+# Change only the next eligible summary request, never the gameplay messages.
+RECOVERY_SYSTEM = (
+    "Write a short English handover for the next StarCraft II decision. "
+    "Use one sentence for the history cutoff and strategic intent, up to four bullet points for key events "
+    "and enemy sightings, and up to four for outstanding actions, blockers and uncertainty. "
+    "Use observations and tool results for facts. Distinguish orders from results. "
+    "Combine repeated events and keep only details that still affect decisions. "
+    "The current observation and recent decisions are supplied separately."
+)
+RECOVERY_INSTRUCTION = "Write the handover in at most nine bullets. Use your own words."
+
 
 def _fingerprint(value: Any) -> str:
     encoded = json.dumps(
@@ -81,6 +93,7 @@ class CompactingReActAgent(ReActAgent):
         self._active_start = 1
         self._summary = ""
         self._summary_version = 0
+        self._recover_truncation = False
         self._request_index = 0
         self._event_index = 0
         self._summary_attempt_index = 0
@@ -160,10 +173,15 @@ class CompactingReActAgent(ReActAgent):
                 **event, "status": "skipped", "reason": "no_retirable_complete_decisions",
             })
             return
-        instruction = SUMMARY_INSTRUCTION.format(max_tokens=self.summary_max_tokens)
         request_messages = self._context_messages(end=cut)
+        if self._recover_truncation:
+            request_messages[0] = {"role": "system", "content": RECOVERY_SYSTEM}
+            instruction = RECOVERY_INSTRUCTION
+        else:
+            instruction = SUMMARY_INSTRUCTION.format(max_tokens=self.summary_max_tokens)
         request_messages.append({"role": "user", "content": instruction})
         event.update(
+            truncation_recovery=self._recover_truncation,
             requested_active_start=cut, summary_system=request_messages[0]["content"], summary_instruction=instruction,
             summary_request_sha256=_fingerprint(request_messages),
             tools_sha256=_fingerprint([]), summary_call_attempted=False,
@@ -206,6 +224,8 @@ class CompactingReActAgent(ReActAgent):
                 if after_tokens >= before_tokens:
                     reason = "candidate_not_smaller"
         if reason is not None:
+            if reason == "summary_truncated":
+                self._recover_truncation = True
             self._write_audit("events.jsonl", {
                 **event, "status": "rejected", "reason": reason,
             })
@@ -220,6 +240,7 @@ class CompactingReActAgent(ReActAgent):
         self._active_start = cut
         self._summary = content
         self._summary_version += 1
+        self._recover_truncation = False
         print(f"Compaction completed: {before_tokens} -> {after_tokens} input tokens", flush=True)
 
     def _invoke_llm(self, schemas: list[dict[str, Any]]) -> dict[str, Any]:
