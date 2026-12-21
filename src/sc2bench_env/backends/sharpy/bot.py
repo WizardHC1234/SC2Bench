@@ -28,9 +28,11 @@ logger = logging.getLogger("sc2bench_env.backends.sharpy.bot")
 
 FRAMES_PER_SECOND = 22.4
 GROUND_TARGET_RETRY_SECONDS = 1.5
-# In SC2 4.10 a new Locust appears in ground form for 42-43 loops before flight.
+# In SC2 4.10 a new Locust can appear in ground form before taking flight.
 LOCUST_LAUNCH_SECONDS = 2.0
-LOCUST_SPAWN_RADIUS = 2.5
+LOCUST_HOST_RADIUS = 2.5
+LOCUST_PAIR_DISTANCE = 3.0
+LOCUST_LAUNCH_DRIFT = 0.2
 # Remember previously seen tags through fog without keeping old unit objects.
 LOCUST_MEMORY_SECONDS = 30.0
 ATTACK_RECOVERY_SECONDS = 3.0
@@ -427,8 +429,8 @@ class BenchBot(KnowledgeBot):
             if unit.type_id == U.LOCUSTMPFLYING or unit.health < unit.health_max:
                 pending.pop(unit.tag, None)
             elif unit.tag in pending:
-                # A mobile ground Locust has already landed.
-                if unit.position.distance_to(pending[unit.tag][1]) > 0.1:
+                # Small collision displacements also occur during launch.
+                if unit.position.distance_to(pending[unit.tag][1]) > LOCUST_LAUNCH_DRIFT:
                     del pending[unit.tag]
             elif unit.tag not in recent:
                 new.append(unit)
@@ -436,10 +438,10 @@ class BenchBot(KnowledgeBot):
         if new:
             hosts = [u for u in self.enemy_units if u.type_id in (U.SWARMHOSTMP, U.SWARMHOSTBURROWEDMP)
                      and u.is_visible and u.tag not in dead]
-            nearby = new + hosts
             for unit in new:
-                if any(other.tag != unit.tag and unit.position.distance_to(other.position) <= LOCUST_SPAWN_RADIUS
-                       for other in nearby):
+                paired = any(other.tag != unit.tag and unit.position.distance_to(other.position) <= LOCUST_PAIR_DISTANCE
+                             for other in new)
+                if paired or any(unit.position.distance_to(host.position) <= LOCUST_HOST_RADIUS for host in hosts):
                     pending[unit.tag] = (now + LOCUST_LAUNCH_SECONDS, unit.position)
         self._bench_recent_locusts = recent
         self._bench_spawning_locusts = pending

@@ -403,6 +403,28 @@ def test_first_sighting_during_viking_descent(ground, dual):
         assert can_focus(bot, dual, target)
 
 
+@pytest.mark.parametrize("first,other,drift", [
+    ((112.547, 27.937), (114.097, 25.594), (0, 0)),
+    ((53.480, 108.694), (54.745, 109.365), (0.110, -0.036)),
+])
+def test_locust_launch_with_separated_pair_or_small_displacement(first, other, drift):
+    bot = object.__new__(BenchBot)
+    left, right = sighting(22, U.LOCUSTMP), sighting(23, U.LOCUSTMP)
+    left.position, right.position = Point2(first), Point2(other)
+    observe(bot, 100, left, right)
+    observe(bot, 110, left, right)
+    shifted = sighting(22, U.LOCUSTMP)
+    shifted.position = left.position + Point2(drift)
+    observe(bot, 120, shifted, right)
+    for kind in (U.MARAUDER, U.ZEALOT, U.ROACH):
+        assert not can_focus(bot, kind, shifted)
+        assert not can_focus(bot, kind, right)
+    flying = sighting(22, U.LOCUSTMPFLYING)
+    observe(bot, 140, flying)
+    assert can_focus(bot, U.HYDRALISK, flying)
+    assert not can_focus(bot, U.ROACH, flying)
+
+
 def test_lone_locust_and_hidden_host_do_not_imply_spawn():
     bot = object.__new__(BenchBot)
     locust = sighting(22, U.LOCUSTMP)
