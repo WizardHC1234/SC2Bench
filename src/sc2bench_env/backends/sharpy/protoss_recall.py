@@ -54,3 +54,26 @@ def split_by_radius(members: Sequence, center, radius: float = RECALL_RADIUS):
     for unit in members:
         (inside if unit.distance_to(center) <= radius else outside).append(unit)
     return inside, outside
+
+
+def recall_target(members: Sequence, protected: Sequence) -> Optional[Point2]:
+    """Keep the usual center when occupied. Never aim through another group's units."""
+    center = group_center(members)
+    if center is None:
+        return None
+
+    def safe(point):
+        # Even a unit whose edge touches the circle can be locked by SC2.
+        return all(unit.distance_to(point) > RECALL_RADIUS + getattr(unit, "radius", 0)
+                   for unit in protected)
+
+    if split_by_radius(members, center)[0] and safe(center):
+        return center
+    # A dispersed group's mean can be empty. Prefer the largest reachable
+    # cluster and break ties independently of the order in the unit list.
+    candidates = [unit for unit in members if safe(unit.position)]
+    if not candidates:
+        return None
+    return min(candidates, key=lambda unit: (
+        -len(split_by_radius(members, unit.position)[0]), unit.distance_to(center), unit.tag,
+    )).position

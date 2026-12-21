@@ -1,0 +1,96 @@
+"""A fresh reinforcement travels to the attack without recalling the front."""
+import pytest
+from sc2.ids.unit_typeid import UnitTypeId as U
+from sc2.position import Point2
+from sc2.units import Units
+
+from sc2bench_env.backends.sharpy.races import get_adapter
+from tests.unit.test_backend_transport import controller, frame
+from tests.unit.test_clear_search import _native_combat
+from tests.unit.test_combat_execution import UnitStub
+
+
+def reinforced_attack(race="terran", kind=U.MARINE):
+    # A third of the force is newly assigned, enough to set the march pace
+    # if treated as the existing army's slower rear cohort.
+    front = [UnitStub(i, kind, position=(75, 0)) for i in range(1, 7)]
+    joining = [UnitStub(i, kind, position=(5, 0)) for i in range(7, 10)]
+    act = controller(own=front)
+    act.ai.adapter = get_adapter(race)
+    name = act._platform_name(kind)
+    act.units = {name: len(front)}
+    act.ai.units.extend(joining)
+    act.ai.bench_combat_tags = {u.tag for u in front}
+    act.ai.bench_group0_tags = {u.tag for u in joining}
+    act.sync_membership({name: len(front + joining)}, revision=1)
+    assert act._joining_tags == {7, 8, 9}
+    return act, front, joining
+
+
+@pytest.mark.parametrize("race, kind", [
+    ("protoss", U.STALKER), ("terran", U.MARINE), ("zerg", U.ROACH),
+])
+def test_first_march_after_contact_keeps_both_groups_attacking(monkeypatch, race, kind):
+    act, front, joining = reinforced_attack(race, kind)
+    target = act._resolve_target()
+    act.ai.enemy_units = Units([UnitStub(100, position=(79, 0))], act.ai)
+    assert act._units_to_keep_with_army(act.ai.units, target) == ([], None)
+    act.ai.enemy_units.clear()
+    _native_combat(act, monkeypatch)
+    assert not frame(act)
+    assert act.regrouping_counts == {act._platform_name(kind): 3}
+    assert all(u.commands == [("attack", target)] for u in front + joining)
+
+
+def test_joining_units_set_the_pace_only_after_first_meeting():
+    act, front, joining = reinforced_attack()
+    for x, joined in [(64, False), (65, True), (40, True)]:
+        for unit in joining:
+            unit.position = Point2((x, 0))
+        act._refresh_alive_counts(act.ai.units, set())
+        assert bool(act._joining_tags) is not joined
+        ahead, hold = act._units_to_keep_with_army(act.ai.units, act._resolve_target())
+        assert ahead == (front if joined else [])
+        assert hold == (Point2((x + 4, 0)) if joined else None)
+
+
+def test_existing_rear_still_sets_the_pace_unless_reinforcements_are_in_contact():
+    act, front, joining = reinforced_attack()
+    for unit in front[-2:]:
+        unit.position = Point2((55, 0))
+    target = act._resolve_target()
+    ahead, hold = act._units_to_keep_with_army(act.ai.units, target)
+    assert ahead == front[:-2] and hold == Point2((59, 0))
+    act.ai.enemy_units = Units([UnitStub(100, position=joining[0].position)], act.ai)
+    assert act._units_to_keep_with_army(act.ai.units, target) == ([], None)
+
+
+def test_borrowed_members_stay_under_defense_control_during_reinforcement():
+    act, _, _ = reinforced_attack()
+    act.ai.bench_emergency_defense_tags = {1, 7}
+    assert not frame(act)
+    assert set(act.driven) == {2, 3, 4, 5, 6, 8, 9}
+    assert not any(unit.commands for unit in act.ai.units)
+
+
+def test_withdrawal_sends_both_cohorts_home(monkeypatch):
+    act, front, joining = reinforced_attack()
+    _native_combat(act, monkeypatch)
+    act.combat.pather.find_influence_ground_path = lambda start, goal, distance: goal
+    act.update_order("attack", "zone_0", True, 1)
+    assert not frame(act)
+    assert all(u.commands == [("move", act.ai.start_location)] for u in front + joining)
+
+
+def test_embarked_reinforcement_keeps_cargo_ownership_and_transport_command():
+    act, front, joining = reinforced_attack()
+    carrier = UnitStub(10, U.MEDIVAC, position=(5, 0), flying=True,
+                       passengers=joining, cargo_used=len(joining))
+    act.ai.units = Units([*front, carrier], act.ai)
+    act.ai.bench_group0_tags = {carrier.tag}
+    act.sync_membership({"marine": 9, "medivac": 1}, revision=2)
+    assert not frame(act)
+    assert act.phase == "transit" and act.loaded_counts == {"marine": 3}
+    assert act._joining_tags == {7, 8, 9, 10}
+    assert len(carrier.commands) == 1 and carrier.commands[0][0] == "move"
+    assert set(act.driven) == {unit.tag for unit in front}

@@ -700,6 +700,7 @@ class SharpyBackend(Backend):
                 assigned_in_prod: Optional[int] = None
                 unpaid_remainder = False
                 transfer_ids = []
+                details = {}
                 if failure:
                     state = DemandState.FAILED
                 elif action == "build":
@@ -762,6 +763,8 @@ class SharpyBackend(Backend):
                 elif action == "combat":
                     progress = dict(self._bridge.snapshot.info.get("combat_progress") or {})
                     row = dict(progress.get(task_id) or {})
+                    if row.get("recall"):
+                        details["recall"] = dict(row["recall"])
                     end_reason = row.get("end_reason")
                     if end_reason:
                         state = DemandState.COMPLETED
@@ -774,6 +777,7 @@ class SharpyBackend(Backend):
                                 state=state,
                                 end_reason=str(end_reason),
                                 details={
+                                    **details,
                                     "transferred_units": dict(
                                         row.get("merge_transferred_units") or {}
                                     )
@@ -794,7 +798,6 @@ class SharpyBackend(Backend):
                 # The native frame arrives before the next scheduling pass.
                 # Reconcile paid/completed work first, then project only the
                 # outstanding holds in submission order. Never issue an order.
-                details = {}
                 cost = self._bridge.production_costs.get(task_id)
                 if cost is not None:
                     if state == DemandState.WAITING_TO_START or unpaid_remainder:

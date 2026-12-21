@@ -573,11 +573,10 @@ class TaskManager:
                     existing.recall_failure = None
                     existing.command_revision += 1
                     existing.updated_at = game_time
-                    existing.order_started_at = game_time
                     self._push_event({"type": "group_order_updated",
                                       "group": existing.group,
-                                      "action": action.action, "style": existing.style,
-                                      "target": existing.target, "method": "recall"})
+                                      "action": action.action, "method": "recall",
+                                      "status": "pending"})
                 if action.action_id:
                     self.seen_action_ids.add(action.action_id)
                 return ActionReceipt(action=action.public_action or action.action, target=action.target, style=action.style,
@@ -1062,6 +1061,21 @@ class TaskManager:
             self._apply_one(demand, update, game_time=game_time)
 
     def _apply_one(self, demand: Demand, update: DemandUpdate, *, game_time: float) -> None:
+        recall = update.details.get("recall")
+        if (demand.action == "combat" and demand.recall_status == "pending"
+                and isinstance(recall, dict) and recall.get("command_revision") == demand.command_revision
+                and recall.get("status") in {"confirmed", "failed"}):
+            # Settle the one-shot independently of the persistent group order.
+            demand.recall_status = recall["status"]
+            demand.recall_failure = recall.get("failure")
+            demand.withdrawing = demand.recall_status == "confirmed" or bool(recall.get("withdrawing"))
+            if demand.withdrawing and demand.recall_failure:
+                demand.retreat_method = "move"
+            self._push_event({
+                "type": "group_recall", "group": demand.group, "status": demand.recall_status,
+                "arrived": len(recall.get("recalled") or []),
+                **({"reason": demand.recall_failure} if demand.recall_failure else {}),
+            })
         applied_transfers = set(update.details.get("applied_transfer_ids") or [])
         if applied_transfers and demand.transfer_requests:
             remaining = []

@@ -910,21 +910,21 @@ class ActCombatMission(ActBase):
         if revision == self._command_revision:
             return
         self._march_history.clear()
+        if self.recall_status is not None:
+            self._recall_cast_at = None
+            self._recalled_tags.clear()
+            self.recall_status = self.recall_failure = self.recall_report = None
         if retreat_method == "recall" and recall_status == "pending" and not withdrawing:
             self._command_revision = revision
             self.retreat_method = "recall"
             self.recall_status = "pending"
-            self.recall_failure = None
+            self.recall_report = {"status": "pending", "command_revision": revision}
             return
         self._command_revision = revision
         self.retreat_method = retreat_method
         rules = getattr(self, "_micro_rules", None)
         if rules is not None:
             rules.support_ground_expected = False
-        if self.recall_status in {"pending", "failed"}:
-            self.recall_status = None
-            self.recall_failure = None
-            self.recall_report = None
         if style != self.style or zone_id != self.zone_id:
             self.clear_search.pause()
         self.style, self.zone_id = style, zone_id
@@ -1166,59 +1166,112 @@ class ActCombatMission(ActBase):
             return True
         return False
 
+    def _fail_recall(self, reason) -> None:
+        # Never turn a failed cast into a failure of the whole group.
+        self._recall_cast_at = None
+        self._recalled_tags.clear()
+        self.recall_status = "failed"
+        self.recall_failure = reason
+        self.recall_report.pop("waiting_for", None)
+        self.recall_report.update(status="failed", failure=reason, recalled=[],
+                                  withdrawing=self.phase == "withdrawing", not_recalled=list(self._tags))
+
     def _attempt_recall(self, free) -> None:
         from sc2bench_env.backends.sharpy.protoss_recall import (
-            RECALL_ABILITY, group_center, recall_energy_cost, select_main_nexus, split_by_radius,
+            RECALL_ABILITY, recall_target, recall_energy_cost, select_main_nexus, split_by_radius,
         )
 
+        report = self.recall_report
+        report.pop("waiting_for", None)
+        if not free:
+            defense = getattr(self.ai, "bench_emergency_defense_tags", ())
+            report["waiting_for"] = "automatic_defense" if set(self._tags).intersection(defense) else "members"
+            return
+        # Leave actual weapon contact to the existing combat controller.
+        enemies = [e for e in (*self.ai.enemy_units, *self.ai.enemy_structures)
+                   if self._is_visible_enemy(e)]
+        if any(getattr(unit, "weapon_cooldown", 0) > 0 or any(
+                self._can_hit(attacker, target)
+                and unit.distance_to(enemy) <= self.unit_values.real_range(attacker, target)
+                for enemy in enemies for attacker, target in ((unit, enemy), (enemy, unit))
+        ) for unit in free):
+            report["waiting_for"] = "combat"
+            return
         structures = self.ai.structures(UnitTypeId.NEXUS)
         nexus, reason = select_main_nexus(list(structures), self.ai.start_location)
-        members = [unit for unit in free if not getattr(unit, "is_structure", False)]
-        member_tags = [int(unit.tag) for unit in members]
         if nexus is None:
-            self.recall_status = "failed"
-            self.recall_failure = reason
-            self.recall_report = {"failure": reason, "recalled": [], "not_recalled": member_tags}
+            self._fail_recall(reason)
             return
         cost = recall_energy_cost(getattr(self.ai, "_game_data", None))
         before = float(getattr(nexus, "energy", 0) or 0)
+        report.update(energy_before=before, energy_cost=cost)
         if before < cost:
-            self.recall_status = "failed"
-            self.recall_failure = "nexus_energy"
-            self.recall_report = {
-                "failure": "nexus_energy", "energy_before": before, "energy_cost": cost,
-                "recalled": [], "not_recalled": member_tags,
-            }
+            self._fail_recall("nexus_energy")
             return
-        center = group_center(members)
+        if nexus.tag in getattr(self.ai, "unit_tags_received_action", ()):
+            report["waiting_for"] = "nexus_busy"
+            return
+        # A unit already at the Nexus cannot serve as arrival evidence.
+        members = [u for u in free if not u.is_structure and u.distance_to(nexus.position) > 8]
+        if not members:
+            self._fail_recall("no_members_away_from_nexus")
+            return
+        eligible = {u.tag for u in members}
+        protected = [u for u in self.ai.units if u.tag not in eligible]
+        center = recall_target(members, protected)
         if center is None:
-            self.recall_status = "failed"
-            self.recall_failure = "no_members"
-            self.recall_report = {"failure": "no_members", "energy_before": before, "recalled": [], "not_recalled": []}
+            report["waiting_for"] = "clear_recall_area"
             return
-        inside, outside = split_by_radius(members, center)
-        if not nexus(RECALL_ABILITY, center):
-            self.recall_status = "failed"
-            self.recall_failure = "ability_unavailable"
-            self.recall_report = {
-                "failure": "ability_unavailable", "energy_before": before,
-                "recalled": [], "not_recalled": member_tags,
-            }
+        inside, _ = split_by_radius(members, center)
+        if not inside or not nexus(RECALL_ABILITY, center):
+            self._fail_recall("ability_unavailable")
             return
-        after = float(getattr(nexus, "energy", before) or before)
+        # BurnySC2 only queued the command. The next frames can still reject it.
         self.recall_status = "cast"
-        self.recall_failure = None
         self._recalled_tags = {int(unit.tag) for unit in inside}
         self._recall_home = nexus.position
         self._recall_cast_at = float(getattr(self.ai, "time", 0) or 0)
-        self.recall_report = {
-            "energy_before": before,
-            "energy_after": after,
-            "energy_cost": cost,
-            "recalled": sorted(self._recalled_tags),
-            "not_recalled": [int(unit.tag) for unit in outside],
-        }
+        report.update(status="submitted", caster=nexus.tag, recalled=[])
+        # Outside members walk immediately. A later rejection or timeout
+        # releases the locked members to join the same withdrawal.
         self.phase = "withdrawing"
+
+    def _observe_recall(self, owned_free) -> bool:
+        from sc2bench_env.backends.sharpy.protoss_recall import RECALL_ABILITY
+
+        report = self.recall_report
+        errors = getattr(getattr(self.ai, "state", None), "action_errors", ())
+        for error in errors:
+            if error.unit_tag == report["caster"] and error.ability_id in {
+                    RECALL_ABILITY.value, AbilityId.EFFECT_MASSRECALL.value}:
+                try:
+                    reason = ActionResult(error.result).name
+                except ValueError:
+                    reason = f"action_result_{error.result}"
+                self._fail_recall(reason)
+                return False
+        self._recalled_tags.intersection_update(self._tags)
+        # SC2 can lock a unit just outside the estimated radius. A defense
+        # move rejection is unrelated, but defense can take over on arrival.
+        locked = {e.unit_tag for e in errors if e.ability_id == AbilityId.MOVE_MOVE.value
+                  and e.result == ActionResult.YouCantIssueCommandsToThatUnit.value}
+        if locked:
+            self._recalled_tags.update(u.tag for u in self._mission_control_units(owned_free)
+                                       if u.tag in locked)
+        arrived = [u for u in owned_free if u.tag in self._recalled_tags
+                   and u.distance_to(self._recall_home) <= 8]
+        if arrived:
+            report["recalled"] = sorted(report["recalled"] + [u.tag for u in arrived])
+            self._release_members(arrived)
+        if not self._recalled_tags or float(self.ai.time) - self._recall_cast_at >= _RECALL_ARRIVAL_TIMEOUT:
+            if not report["recalled"]:
+                self._fail_recall("arrival_unconfirmed")
+            else:
+                self._recalled_tags.clear()
+                self._recall_cast_at = None
+                self.recall_status = "confirmed"
+                report.update(status="confirmed", not_recalled=list(self._tags))
+        return bool(arrived)
 
     def _sync_overlord_creep(self, units, target, hold_group: bool) -> None:
         from sc2bench_env.backends.sharpy.zerg_creep import is_creep_overlord, maintain_station_creep
@@ -1933,8 +1986,16 @@ class ActCombatMission(ActBase):
         owned_free, cargo_tags = self._collect_mission_units()
         self._refresh_alive_counts(owned_free, cargo_tags)
         if not owned_free.exists and not cargo_tags:
+            if self.recall_status in {"pending", "cast"}:
+                self._fail_recall("force_destroyed")
             return self._release("force_destroyed")
+        if self._recall_cast_at is not None and self._observe_recall(owned_free):
+            if self.end_reason:
+                return True
+            owned_free, cargo_tags = self._collect_mission_units()
         free = self._mission_control_units(owned_free)
+        if self.recall_status == "pending":
+            self._attempt_recall(free)
         if not free.exists:
             return False
 
@@ -1945,34 +2006,8 @@ class ActCombatMission(ActBase):
             # Normal task ownership; emergency defense separately borrows members.
             self.roles.set_tasks(UnitTask.Reserved, free)
 
-        if self._recall_cast_at is not None and self._recall_home is not None:
-            # The game can lock a unit at the edge of the cast even when its
-            # center was outside the estimated radius. Respect that rejection.
-            errors = getattr(getattr(self.ai, "state", None), "action_errors", ())
-            locked = {e.unit_tag for e in errors if e.ability_id == AbilityId.MOVE_MOVE.value
-                      and e.result == ActionResult.YouCantIssueCommandsToThatUnit.value}
-            self._recalled_tags.update(locked.intersection(self._tags))
-            arrived = [
-                unit for unit in free
-                if int(unit.tag) in self._recalled_tags and unit.distance_to(self._recall_home) <= 8
-            ]
-            if arrived and self._release_members(arrived):
-                return True
-            if float(self.ai.time) - self._recall_cast_at >= _RECALL_ARRIVAL_TIMEOUT:
-                self._recalled_tags.clear()
-                self._recall_cast_at = None
-            free, cargo_tags = self._collect_mission_units()
-            free = self._mission_control_units(free)
-            if not free.exists:
-                return False
-
         hold_creep = self.style == "defend" and self.phase not in {"load", "transit", "unload", "withdrawing"}
         self._sync_overlord_creep(free, target, hold_creep)
-
-        if self.recall_status == "pending" and self.retreat_method == "recall" and self.phase != "withdrawing":
-            self._attempt_recall(free)
-            if self.end_reason:
-                return True
 
         if self.phase == "withdrawing":
             return self._run_withdraw(free)
@@ -2129,6 +2164,10 @@ class ActCombatMission(ActBase):
         if self._army_in_contact(units):
             self._march_history.clear()
             return [], None
+        # Reinforcements still get combat orders and can break the march on
+        # contact. Until they meet the main body they cannot set its pace.
+        if self._joining_tags and self.style == "attack" and self.phase == "fight":
+            units = [unit for unit in units if unit.tag not in self._joining_tags]
         pacers = march_pacers(units, target, self.ai.time, self._march_history)
         ahead, hold, _rear = march_formation(pacers, target)
         return ahead, hold
