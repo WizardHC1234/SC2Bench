@@ -7,6 +7,7 @@ from copy import deepcopy
 from typing import Any, Dict, List, Optional
 
 WORKER_UNIT_NAMES = frozenset({"scv", "probe", "drone", "mule"})
+LONG_PRODUCTION_QUEUE = 12
 
 OBSERVATION_SECTIONS = (
     ("game", "Game"), ("economy", "Economy"), ("map_control", "Map Control"),

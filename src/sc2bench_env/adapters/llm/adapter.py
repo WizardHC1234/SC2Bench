@@ -7,7 +7,7 @@ from typing import Any, Mapping, Optional, Sequence
 from sc2bench_env.adapters.llm.tool_results import render_tool_result
 from sc2bench_env.catalog.aliases import formatting_only
 from sc2bench_env.interface.agent import AgentInput
-from sc2bench_env.interface.observation_text import render_feedback_text, army_order_text, production_queue_line
+from sc2bench_env.interface.observation_text import render_feedback_text, army_order_text, production_queue_lines
 from sc2bench_env.interface.observations import render_observation_text
 from sc2bench_env.interface.platform_prompt import (
     PromptParts,
@@ -37,22 +37,23 @@ def _production_lines(data, *, added=None):
     if isinstance(rows, list):
         request = data.get("request") or {}
         lines.append("Production queue (execution order):")
-        for index, row in enumerate(rows, 1):
+        # Only the newly appended request owns the delta, even if earlier
+        # staged requests share its target.
+        latest = (rows and rows[-1].get("action") == data.get("action")
+                  and rows[-1].get("target") == request.get("target"))
+        lines.extend(production_queue_lines(
+            rows, last_added=added if latest else None, economy=data.get("stockpile"),
+            queue_edited=data.get("queue_edited", False),
+        ))
+        for row in rows:
             action = row.get("action")
             target = str(row.get("target") or "unknown")
-            # A new request is appended. Earlier staged requests may have the same target.
-            latest = (index == len(rows) and action == data.get("action")
-                      and target == request.get("target"))
             if action == "train" and row.get("submission") != "staged":
                 count = row.get("in_production")
                 if count is None:
                     split_known = False
                 elif count:
                     paid[target] = paid.get(target, 0) + count
-            lines.append(production_queue_line(
-                index, row, added=added if latest else None, economy=data.get("stockpile"),
-                queue_edited=data.get("queue_edited", False),
-            ))
         if not rows:
             lines.append("none")
 

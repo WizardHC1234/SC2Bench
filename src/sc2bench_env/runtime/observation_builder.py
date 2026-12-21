@@ -6,7 +6,8 @@ from collections import Counter
 
 from sc2bench_env.interface.feedback import CAST_ACTIONS
 from sc2bench_env.interface.observations import (
-    EconomyView, GameView, MapControlView, Observation, ResourcesView, split_own_forces,
+    LONG_PRODUCTION_QUEUE, EconomyView, GameView, MapControlView, Observation, ResourcesView,
+    split_own_forces,
 )
 
 def build_observation(snapshot, task_manager, config, previous=None) -> Observation:
@@ -318,7 +319,24 @@ def combat_summary(snapshot, task_manager) -> dict[str, dict]:
             summary[label]["forms"] = dict(row["forms"])
         if row.get("auto_defense_units"):
             summary[label]["auto_defense_units"] = dict(row["auto_defense_units"])
-        if row.get("search") and current_style == "clear":
+        if getattr(demand, "recall_status", None):
+            report = row.get("recall") or {}
+            if report.get("command_revision") != demand.command_revision:
+                report = {}
+            status = report.get("status", demand.recall_status)
+            recall = {"status": status}
+            if report.get("waiting_for"):
+                recall["waiting_for"] = report["waiting_for"]
+            if status == "failed":
+                recall["failure"] = report.get("failure") or demand.recall_failure
+            if report.get("recalled"):
+                recall["arrived"] = len(report["recalled"])
+            summary[label]["recall"] = recall
+            if status == "pending":
+                summary[label]["phase"] = "recall_pending"
+            elif status == "submitted" or demand.withdrawing:
+                summary[label]["phase"] = "withdrawing"
+        if row.get("search") and current_style == "clear" and summary[label].get("phase") != "recall_pending":
             summary[label]["search"] = dict(row["search"])
         if row.get("skill_evidence"):
             summary[label]["skill_evidence"] = dict(row["skill_evidence"])
@@ -756,7 +774,7 @@ def compact_observation(
         brief_group_fields = {
             "status", "style", "target", "phase", "alive", "nearest_zone",
             "visible_enemy_nearby", "order_transition", "attack_result", "holding_seconds",
-            "order_seconds", "search", "auto_defense_units",
+            "order_seconds", "search", "auto_defense_units", "recall",
             "members_by_zone", "regrouping", "pending_transfers",
         }
         combat = {
@@ -774,9 +792,11 @@ def compact_observation(
     if "production" in observation:
         payload["production"] = compact_production(observation.get("production"))
     if "production_priority" in observation:
-        payload["production_priority"] = compact_production_priority(
-            observation.get("production_priority")
-        )
+        # Agent views and text rendering both pass through here. Keep every
+        # order until rendering so a second pass cannot erase request counts.
+        payload["production_priority"] = [
+            dict(row) for row in observation.get("production_priority") or () if isinstance(row, Mapping)
+        ]
     payload.pop("map_topology", None)
     race = "terran"
     game = observation.get("game")
@@ -802,7 +822,9 @@ def compact_observation(
 def compact_production_priority(
     rows: Optional[Sequence[Mapping[str, Any]]],
 ) -> List[dict[str, Any]]:
-    """Compress adjacent equivalent requests without moving spending priority."""
+    """Group adjacent requests for the detailed observation's totals table."""
+    if rows and len(rows) >= LONG_PRODUCTION_QUEUE:
+        return [dict(row) for row in rows if isinstance(row, Mapping)]
     grouped: List[dict[str, Any]] = []
     previous_key = None
     for row in rows or ():
@@ -815,12 +837,12 @@ def compact_production_priority(
         )
         if key != previous_key:
             item = dict(row)
-            item["request_count"] = 1
+            item.setdefault("request_count", 1)
             grouped.append(item)
             previous_key = key
             continue
         item = grouped[-1]
-        item["request_count"] = int(item.get("request_count", 1)) + 1
+        item["request_count"] += row.get("request_count", 1)
         for name in (
             "remaining", "cancellable_count", "in_production",
             "waiting_to_produce", "requested_count", "actual_produced",

@@ -7,6 +7,7 @@ from typing import Any
 
 from sc2bench_env.catalog.aliases import formatting_only
 from sc2bench_env.interface.feedback import CAST_ACTIONS
+from sc2bench_env.interface.observations import LONG_PRODUCTION_QUEUE
 
 
 def value(item: Any) -> str:
@@ -238,6 +239,19 @@ def group_position_lines(row, *, brief=False):
         lines.append("  No basic attacks among remaining group members")
     if row.get("auto_defense_units"):
         lines.append(f"  Of these, assigned to automatic defense: {counts(row['auto_defense_units'])}")
+    recall = row.get("recall") or {}
+    if recall.get("status") == "pending" and recall.get("waiting_for"):
+        reason = {"automatic_defense": "members assigned to automatic defense",
+                  "combat": "members in weapon contact",
+                  "clear_recall_area": "other units in the recall area",
+                  "nexus_busy": "main Nexus busy"}.get(recall["waiting_for"], recall["waiting_for"])
+        lines.append(f"  Recall delayed by {reason}")
+    elif recall.get("status") == "submitted":
+        lines.append("  Nexus Recall submitted, arrival unconfirmed")
+    elif recall.get("status") == "failed":
+        lines.append(f"  Nexus Recall failed ({value(recall.get('failure'))})")
+    elif recall.get("status") == "confirmed":
+        lines.append(f"  Nexus Recall confirmed, {value(recall.get('arrived'))} arrived")
     zones = row.get("members_by_zone")
     if zones:
         distribution = ", ".join(f"{z} {n}" for z, n in zones.items())
@@ -268,6 +282,8 @@ def combat_lines(groups):
             lines.append(f"  Home rally target: {value(row.get('target'))}; not an observed unit location")
             if contact := home_contact_text(row):
                 lines.append(f"  Contact: {contact}")
+        elif row.get("phase") == "recall_pending":
+            lines.append("  Return requested, Nexus Recall pending")
         elif row.get("phase") == "withdrawing":
             lines.append("  Current activity: withdrawing to home")
         elif holding_after_attack:
@@ -315,7 +331,7 @@ def combat_lines(groups):
                                  "nearest_zone", "members_by_zone", "regrouping", "assigned", "visible_enemy_nearby",
                                  "weapon_cooldown_active_count", "cloaked", "forms", "skill_evidence",
                                  "transport", "order_transition", "attack_result", "holding_seconds",
-                                 "order_seconds", "search", "auto_defense_units"}))
+                                 "order_seconds", "search", "auto_defense_units", "recall"}))
     return lines
 
 
@@ -381,13 +397,16 @@ def brief_combat_lines(groups):
                 header += f"; {contact}"
         nearest = None if row.get("members_by_zone") else row.get("nearest_zone")
         withdrawing = row.get("phase") == "withdrawing"
-        if withdrawing:
+        pending = row.get("phase") == "recall_pending"
+        if pending:
+            header = f"{group}: return requested, Nexus Recall pending"
+        elif withdrawing:
             header = f"{group}: withdrawing to home"
         elif holding_after_attack:
             header = f"{group}: defend {target}; holding_after_attack"
         if nearest and (withdrawing or nearest != row.get("target")):
             header += f"; near {value(nearest)}"
-        if not withdrawing:
+        if not withdrawing and not pending:
             if holding_after_attack and "holding_seconds" in row:
                 header += f"; holding {value(row.get('holding_seconds'))} s"
             elif not holding_after_attack and group != "group_0" and "order_seconds" in row:
@@ -682,8 +701,8 @@ def brief_available_target_lines(data):
 def dispatch_status(data, assigned, render_counts=counts):
     home = data.get("home_defense")
     if home and home == assigned:
-        return f"Unavailable for dispatch (assigned to automatic defense): {render_counts(assigned)}"
-    line = f"Unavailable for dispatch: {render_counts(assigned)}"
+        return f"Unavailable from group_0 (assigned to automatic defense): {render_counts(assigned)}"
+    line = f"Unavailable from group_0: {render_counts(assigned)}"
     if home:
         line += f" | Of these, assigned to automatic defense outside groups: {render_counts(home)}"
     return line
@@ -734,7 +753,7 @@ def production_wait(row, economy=None, *, queue_edited=False):
     reason = row.get("waiting_for")
     limits = row.get("shortfall")
     if not limits:
-        return "Blocked: " + blocker_text(reason)
+        return "Blocked: " + blocker_text(reason, target=row.get("target"))
     fields = {"minerals": "minerals", "gas": "vespene", "supply": "supply_left"}
     basis = ""
     if row.get("action") == "train":
@@ -751,7 +770,7 @@ def production_wait(row, economy=None, *, queue_edited=False):
             parts.append(f"{name} ({required:g} required{basis})")
     wait = "Waiting for " + " and ".join(parts)
     if reason and reason not in {"minerals", "vespene", "minerals_and_vespene", "resources", "supply"}:
-        return f"Blocked: {blocker_text(reason)} | {wait}"
+        return f"Blocked: {blocker_text(reason, target=row.get('target'))} | {wait}"
     return wait
 
 
@@ -799,17 +818,53 @@ def production_queue_line(index, row, *, economy=None, detail=False, added=None,
         parts.append("Not cancellable")
     reason = row.get("waiting_for")
     if state == "failed":
-        parts.append(f"Failed: {blocker_text(reason)}")
+        parts.append(f"Failed: {blocker_text(reason, target=row.get('target'))}")
     elif reason not in {None, "", "unknown"} and unstarted != 0:
         parts.append(production_wait(row, economy, queue_edited=queue_edited))
     return " | ".join(parts)
+
+
+def production_queue_lines(rows, *, economy=None, last_added=None, queue_edited=False, brief=False):
+    """Show each exact repeated sequence once, with its original queue positions."""
+    def render(i, copies=1):
+        position = i + 1 if copies == 1 else f"{i + 1}-{i + copies} ({copies} repeats, counts per request)"
+        return production_queue_line(
+            position, rows[i], economy=economy, queue_edited=queue_edited,
+            added=last_added if i == len(rows) - 1 else None,
+        )
+
+    # Compare complete requests, including progress, blockers and cancel limits.
+    # A just-added request gets its own line even if its staged peers match.
+    limit = len(rows) - int(last_added is not None)
+    widths = (1, 2, 3) if len(rows) >= LONG_PRODUCTION_QUEUE else (1,) if brief else ()
+    start = 0
+    while start < len(rows):
+        for width in widths:
+            sequence = rows[start:start + width]
+            end = start + width
+            while end + width <= limit and rows[end:end + width] == sequence:
+                end += width
+            repeats = (end - start) // width
+            if repeats < 2:
+                continue
+            if width == 1:
+                yield render(start, repeats)
+            else:
+                yield f"Positions {start + 1}-{end}: {repeats} repeats in this order (counts per request)"
+                for i in range(start, start + width):
+                    yield "  " + render(i)
+            start = end
+            break
+        else:
+            yield render(start)
+            start += 1
 
 
 def brief_priority_lines(data, *, economy=None):
     if not data:
         return ["Production queue: none"]
     lines = ["Production queue (highest priority first):"]
-    lines.extend(production_queue_line(index, row, economy=economy) for index, row in enumerate(data, 1))
+    lines.extend(production_queue_lines(data, economy=economy, brief=True))
     return lines
 
 
@@ -858,13 +913,22 @@ def _current_build_events(events, priority):
     if not events or priority is None:
         return events
     started = {e["target"] for e in events if e.get("type") == "build_started" and e.get("target")}
-    if not started:
+    if not any(e.get("type") == "execution_warning" for e in events):
         return events
     # Native warnings identify a building type, not an individual order.
-    started.difference_update(e.get("target") for e in events if e.get("type") == "demand_failed")
+    failed = {e.get("target") for e in events if e.get("type") == "demand_failed"}
+    started.difference_update(failed)
+    # Only hide a warp placement retry when that unit finished and no order remains.
+    trained = {e["target"] for e in events if e.get("type") == "train_completed" and e.get("target")}
+    trained.difference_update(failed)
+    trained.difference_update(row.get("target") for row in priority if row.get("action") == "train")
+    warps = {prefix + target.replace("_", "").upper() for target in trained
+             for prefix in ("WARPGATETRAIN_", "TRAINWARP_")}
     return [e for e in events if not (
-        e.get("type") == "execution_warning" and e.get("placement_target") in started
-        and not _pending_build_count(e["placement_target"], priority)
+        e.get("type") == "execution_warning" and (
+            (e.get("placement_target") in started and not _pending_build_count(e["placement_target"], priority))
+            or (e.get("reason") == "CantFindPlacementLocation" and e.get("command") in warps)
+        )
     )]
 
 
@@ -997,9 +1061,11 @@ def compact_counted(rows, *, event=False):
     return result
 
 
-def blocker_text(reason):
+def blocker_text(reason, *, target=None):
     if not isinstance(reason, str):
         return value(reason)
+    if target == "warpgate" and reason == "source_unit_unavailable":
+        return "no completed Gateway to convert"
     explanations = {
         "no_available_geyser": "no eligible unoccupied geyser near a completed friendly base",
         "awaiting_chrono_target": "an active production or research order to appear",
@@ -1046,13 +1112,13 @@ def waiting_summary(action, target, priority, fallback):
         if (action == "build" and fallback.get("waiting_to_start") == 0
                 and fallback.get("worker_en_route") == 0):
             return "none"
-        return blocker_text(fallback.get("waiting_for"))
+        return blocker_text(fallback.get("waiting_for"), target=target)
     amounts = {}
     for row in matching:
         amount = row.get("waiting_to_produce") if action == "train" else row.get("remaining")
         if type(amount) is int and amount <= 0:
             continue
-        reason = blocker_text(row.get("waiting_for"))
+        reason = blocker_text(row.get("waiting_for"), target=target)
         previous = amounts.get(reason, 0)
         amounts[reason] = (previous + amount if type(previous) is int and type(amount) is int else None)
     return "; ".join(f"{reason}: {value(amount)}" for reason, amount in amounts.items()) or "none"
@@ -1076,14 +1142,18 @@ def priority_lines(data, economy=None):
         + (f" grouped into {len(data)} lines" if request_count != len(data) else "")
         + (f"; total remaining items: {remaining_total}" if remaining_values else ""),
     ]
-    for index, row in enumerate(data, 1):
-        parts = _request_parts(index, row, detail=True)
+    index = 1
+    for row in data:
+        count = row.get("request_count", 1)
+        position = index if count == 1 else f"{index}-{index + count - 1}"
+        parts = _request_parts(position, row, detail=True)
+        index += count
         if row.get("cancellable_count"):
             parts.append(f"Cancellable: {row['cancellable_count']}")
         lines.append(" | ".join(parts))
         state = row.get("state")
         waiting_for = row.get("waiting_for")
-        blocker = blocker_text(waiting_for)
+        blocker = blocker_text(waiting_for, target=row.get("target"))
         if state == "failed":
             status = f"FAILED; reason: {blocker}"
         elif row.get("shortfall"):
@@ -1335,7 +1405,8 @@ def section(key, data, *, production_priority=None, buildings=None, training=Non
                 *extras(data, {"distance_basis", "neighbor_basis", "verified_path_pair_count",
                                "total_path_pair_count", "zones"}, "")]
     if key == "production_priority":
-        return priority_lines(data, economy)
+        from sc2bench_env.runtime.observation_builder import compact_production_priority
+        return priority_lines(compact_production_priority(data), economy)
     if key == "production":
         return production_lines(data, buildings, training, race=race)
     if key == "available_targets":
@@ -1411,7 +1482,7 @@ def section(key, data, *, production_priority=None, buildings=None, training=Non
             rows.append(view)
         return table(rows, columns)
     if key == "own_forces":
-        names = {"workers": "Living workers", "army": "Living army", "assigned": "Unavailable for dispatch",
+        names = {"workers": "Living workers", "army": "Living army", "assigned": "Unavailable from group_0",
                  "free": "Available for dispatch from home pool",
                  "home_defense": "Assigned to automatic defense outside groups",
                  "bunker_garrison": "Bunker garrison"}

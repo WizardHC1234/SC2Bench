@@ -143,7 +143,7 @@ def test_home_defense_reports_only_unavailable_non_mission_members(race, unit, m
     ai.bench_combat_tags.clear()
     data = own_forces_view(read_snapshot(ai, adapter)[0], manager).to_dict()
     assert data["assigned"] == data["home_defense"] == {unit: 2}
-    assert "Unavailable for dispatch (assigned to automatic defense)" in "\n".join(brief_forces_lines(data, race=race))
+    assert "Unavailable from group_0 (assigned to automatic defense)" in "\n".join(brief_forces_lines(data, race=race))
     ai.bench_emergency_defense_tags.clear()
     snapshot = read_snapshot(ai, adapter)[0]
     assert "home_defense" not in own_forces_view(snapshot, manager).to_dict()

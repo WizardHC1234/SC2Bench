@@ -47,7 +47,7 @@ def test_reserved_morph_sources_are_not_labeled_outbound():
         "army": {"high_templar": 2}, "assigned": {"high_templar": 2}, "free": {},
     }, "combat": {"group_0": {"alive": {}}}})
     text = render_tool_result("query_army_state", result)
-    assert "Unavailable for dispatch: high_templar x2" in text
+    assert "Unavailable from group_0: high_templar x2" in text
     assert "Assigned outbound:" not in text
 
 

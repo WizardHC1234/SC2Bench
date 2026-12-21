@@ -108,6 +108,48 @@ def test_warp_placement_avoids_units_and_same_frame_warps(blocked_by_unit):
     assert result.distance_to(point)>=1.5
 
 
+def test_warp_location_retry_expires_without_using_unseen_enemies():
+    point = Point2((43.5, 126.5))
+    ability = A.WARPGATETRAIN_STALKER
+    enemy = NS(is_visible=True, is_snapshot=False, is_memory=False, is_flying=False,
+               position=point, radius=.5)
+    ai = NS(time=847.77, units=[], enemy_units=[enemy], state=NS(game_loop=1),
+            _game_data=NS(abilities={ability.value: object()}),
+            find_placement=AsyncMock(return_value=point),
+            can_place=AsyncMock(side_effect=lambda _, ps: [True] * len(ps)))
+
+    def choose():
+        return asyncio.run(warp.clear_warp_placement(ai, ability, point))
+
+    assert choose().distance_to(point) >= 1.5
+    enemy.is_visible, enemy.is_memory = False, True
+    assert choose() == point
+    ai._bench_rejected_warps = {point: 849.32}
+    assert choose().distance_to(point) >= 1.5
+    ai.time = 849.33
+    assert choose() == point and not ai._bench_rejected_warps
+
+
+@pytest.mark.parametrize("target,command", [
+    ("stalker", "WARPGATETRAIN_STALKER"), ("adept", "TRAINWARP_ADEPT"),
+    ("high_templar", "WARPGATETRAIN_HIGHTEMPLAR"),
+])
+def test_only_recovered_warp_placement_is_hidden(target, command):
+    from sc2bench_env.interface.observation_text import _current_build_events
+
+    trained = dict(type="train_completed", target=target, count=1)
+    warning = dict(type="execution_warning", command=command, reason="CantFindPlacementLocation")
+    events = [trained, warning]
+    assert _current_build_events(events, []) == [trained]
+    assert _current_build_events(events, None) == events
+    assert _current_build_events(events, [dict(action="train", target=target, remaining=1)]) == events
+    failed = [*events, dict(type="demand_failed", target=target)]
+    assert _current_build_events(failed, []) == failed
+    assert _current_build_events([warning], []) == [warning]
+    assert _current_build_events([dict(trained, target="immortal"), warning], [])[-1] == warning
+    assert len(events) == 2
+
+
 def test_queen_does_not_cast_transfusion_on_herself(monkeypatch):
     from sharpy.combat.zerg.micro_queens import MicroQueens
     from sharpy.combat import GenericMicro

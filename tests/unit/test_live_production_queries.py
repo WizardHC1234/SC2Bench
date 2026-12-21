@@ -55,6 +55,23 @@ def test_protoss_reserved_gateways_warp_cooldown_and_free_templar():
     assert rows["templar pairs"]["available"] == 1
 
 
+def test_extra_warpgate_order_identifies_missing_gateway_without_changing_wait_state():
+    from sc2bench_env.interface.observations import render_brief_observation_text, render_observation_text
+
+    obs = {
+        "game": {"race": "protoss"},
+        "building": {"warpgate": {"completed": 3}},
+        "research": {"warp_gate": "completed"},
+        "production_priority": [{"action": "build", "target": "warpgate", "remaining": 1,
+                                 "state": "waiting_to_start", "waiting_for": "source_unit_unavailable"}],
+    }
+    result = query_production_state(obs, race="protoss", targets=["warpgate"])
+    assert result["persistent_work"][0]["waiting_for"] == "source_unit_unavailable"
+    for text in (render_brief_observation_text(obs), render_observation_text(obs),
+                 render_tool_result("query_production_state", result)):
+        assert "no completed Gateway to convert" in text
+
+
 def test_zerg_sources_are_distinct_from_hatchery_queue():
     obs = {"production": [
         {"facility": "hatchery", "capacity": 2, "free_slots": 0},
@@ -102,6 +119,9 @@ def test_progress_only_for_live_own_race_keeps_static_steps():
 
 @pytest.mark.parametrize("race,target,building,research,key,expected", [
     ("protoss", "zealot", {"warpgate": {"completed": 1}}, {}, "gateway", "ready via warpgate"),
+    ("protoss", "warpgate", {"warpgate": {"completed": 1}}, {"warp_gate": "completed"}, "gateway", "missing"),
+    ("protoss", "warpgate", {"gateway": {"under_construction": 1}, "warpgate": {"completed": 2}},
+     {"warp_gate": "completed"}, "gateway", "under construction"),
     ("zerg", "mutalisk", {"greater_spire": {"completed": 1}}, {}, "spire", "ready via greater_spire"),
     ("zerg", "greater_spire", {"greater_spire": {"completed": 1}}, {}, "spire", "missing"),
     ("terran", "infantry_weapons_2", {}, {"infantry_weapons_1": "in_progress"}, "infantry_weapons_1", "in progress"),
