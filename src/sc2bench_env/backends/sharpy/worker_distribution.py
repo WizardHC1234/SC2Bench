@@ -65,7 +65,21 @@ class DynamicDistributeWorkers(DistributeWorkers):
         super().__init__(aggressive_gas_fill=True)
         self.gas_target = GasTarget()
 
-    def _safe_zone(self, unit):
+    def _outside_gathering_range(self, zone, unit, enemy, worker):
+        """Adjacent bases share a warning ring. Check the gathering area itself."""
+        margin = zone.unit_values.real_range(enemy, unit) + 2
+        if enemy.distance_to(unit) <= margin:
+            return False
+        # A safe destination alone does not establish a safe transfer.
+        if worker is not None and (self.zone_manager.zone_for_unit(worker) is not zone
+                                   or enemy.distance_to(worker) <= margin):
+            return False
+        if unit.type_id in ALL_GAS:
+            return True
+        fields = getattr(zone, "mineral_fields", ())
+        return bool(fields) and all(enemy.distance_to(patch) > margin for patch in fields)
+
+    def _safe_zone(self, unit, worker=None):
         zone = self.zone_manager.zone_for_unit(unit)
         if not zone or not zone.is_ours or zone.needs_evacuation or getattr(zone, "is_enemys", False):
             return False
@@ -84,15 +98,17 @@ class DynamicDistributeWorkers(DistributeWorkers):
             if enemy.tag in enemies:
                 continue
             if hasattr(zone, "center_location") and enemy.distance_to(zone.center_location) > zone.radius:
+                # An unarmed building at the next expansion can stay in the
+                # warning ring indefinitely. It cannot intercept a transfer.
+                if (getattr(enemy, "is_structure", False) and not getattr(enemy, "can_attack_ground", True)
+                        and enemy.type_id != UnitTypeId.BUNKER
+                        and not UnitValue.is_static_ground_defense(enemy.type_id)):
+                    continue
                 if getattr(enemy, "is_memory", False):
                     if not enemy.is_structure and not enemy.is_burrowed:
                         continue
-                elif unit.type_id in ALL_GAS and hasattr(zone, "unit_values"):
-                    # Adjacent bases share the outer warning ring. Keep a gas line
-                    # running unless the attacker can threaten the harvesters.
-                    reach = zone.unit_values.real_range(enemy, unit)
-                    if enemy.distance_to(unit) > reach + 2:
-                        continue
+                elif hasattr(zone, "unit_values") and self._outside_gathering_range(zone, unit, enemy, worker):
+                    continue
             enemies[enemy.tag] = enemy
         if not enemies:
             return True
@@ -101,8 +117,10 @@ class DynamicDistributeWorkers(DistributeWorkers):
         scout = next(iter(enemies.values()))
         return scout.type_id in UnitValue.worker_types and not getattr(scout, "is_attacking", False)
 
-    def _gas_usable(self, unit):
-        return unit.is_ready and unit.has_vespene and self._safe_zone(unit)
+    def _gas_usable(self, unit, worker=None):
+        # Only new assignments depend on the worker's position. Keep existing
+        # miners and capacity stable while a worker returns its gas.
+        return unit.is_ready and unit.has_vespene and self._safe_zone(unit, worker)
 
     @property
     def active_gas_buildings(self):
@@ -161,9 +179,9 @@ class DynamicDistributeWorkers(DistributeWorkers):
         # Limit actual destinations, including multiple idle workers in one frame.
         # Unsafe/empty gas may otherwise be treated as a mineral fallback by Sharpy.
         self.work_queue = [s for s in original if not s.force_exit and (
-            (s.unit.type_id in ALL_GAS and self._gas_usable(s.unit)
-             and worker.type_id != UnitTypeId.MULE and gas_room > 0)
-            or (s.unit.type_id not in ALL_GAS and s.unit.is_ready and self._safe_zone(s.unit))
+            (s.unit.type_id in ALL_GAS and worker.type_id != UnitTypeId.MULE
+             and gas_room > 0 and self._gas_usable(s.unit, worker))
+            or (s.unit.type_id not in ALL_GAS and s.unit.is_ready and self._safe_zone(s.unit, worker))
         )]
         if last_work_status and not last_work_status.force_exit and not source_gas and gas_room > 0:
             # A gas-fill transfer should not bounce miners between two bases.

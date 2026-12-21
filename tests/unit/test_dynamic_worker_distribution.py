@@ -113,6 +113,114 @@ def test_gas_line_checks_local_danger_not_neighboring_fight(extractor):
     assert not allocator._gas_usable(gas)
 
 
+@pytest.mark.parametrize("worker,extractor,building", [
+    (U.SCV, U.REFINERY, U.COMMANDCENTER),
+    (U.PROBE, U.ASSIMILATOR, U.NEXUS),
+    (U.DRONE, U.EXTRACTOR, U.HATCHERY),
+])
+def test_adjacent_raid_checks_new_gas_transfers_without_evicting_existing_workers(worker, extractor, building):
+    allocator, hall, gas = setup_work()
+    hall.type_id = building
+    gas.type_id, gas.ideal_harvesters, gas.assigned_harvesters = extractor, 3, 2
+    allocator.ai = NS(gas_buildings=[gas], townhalls=[])
+    allocator.gas_workers_target = 3
+    allocator.worker_dict[gas.tag] = [11]  # One returning worker and one inside.
+    returning = NS(type_id=worker, tag=11, is_returning=True, is_carrying_vespene=True)
+    remote, exposed, local = (NS(type_id=worker) for _ in range(3))
+    enemy = NS(tag=42, type_id=U.SIEGETANKSIEGED, is_memory=False,
+               distance_to=lambda target: 10 if target is exposed else 23)
+    zone = NS(is_ours=True, is_enemys=False, is_under_attack=True, needs_evacuation=False,
+              radius=20, center_location=(0, 0), known_enemy_units=[], assaulting_enemies=[enemy],
+              unit_values=NS(real_range=lambda attacker, target: 15))
+    home = NS(is_ours=True, is_under_attack=False, needs_evacuation=False)
+    hall.zone = remote.zone = home
+    allocator.zone_manager.zone_for_unit = lambda unit: getattr(unit, "zone", zone)
+    allocator.generate_worker_queue()
+    source, = allocator.work_queue
+    assert not source.force_exit and allocator._gas_usable(gas)
+    assert allocator.get_new_work(remote) is None
+    assert allocator.get_new_work(exposed) is None
+    assert allocator.get_new_work(returning, source) is None
+    assert allocator.active_gas_workers == 2 and source.available == 1
+    assert allocator.get_new_work(local) is gas
+    assert allocator.active_gas_workers == 3 and source.available == 0
+
+    # A worker released at another base must not immediately refill its old slot.
+    returning.zone = home
+    destination = WorkStatus(hall, 4)
+    allocator.work_queue.append(destination)
+    assert allocator.get_new_work(returning, source) is hall
+    assert allocator.active_gas_workers == 2
+    source.available = 1
+    assert allocator.get_new_work(returning, destination) is None
+    assert allocator.active_gas_workers == 2 and source.available == 1
+
+    zone.needs_evacuation = True
+    allocator.generate_worker_queue()
+    assert allocator.work_queue[0].force_exit
+    assert allocator.get_new_work(local) is None
+    zone.needs_evacuation = False
+    enemy.type_id, enemy.is_structure, enemy.can_attack_ground = building, True, False
+    allocator.generate_worker_queue()
+    assert allocator.get_new_work(returning) is gas
+
+
+@pytest.mark.parametrize("worker,base", [
+    (U.SCV, U.ORBITALCOMMAND), (U.PROBE, U.NEXUS), (U.DRONE, U.LAIR),
+])
+def test_adjacent_raid_allows_only_safe_local_mining(worker, base):
+    allocator, hall, _ = setup_work()
+    hall.type_id = base
+    patch = object()
+    local, remote = NS(type_id=worker), NS(type_id=worker)
+    enemy = NS(tag=42, type_id=U.SIEGETANKSIEGED, is_memory=False, distance_to=lambda _: 23)
+    zone = NS(is_ours=True, is_under_attack=True, needs_evacuation=False,
+              radius=20, center_location=(0, 0), known_enemy_units=[], mineral_fields=[patch],
+              unit_values=NS(real_range=lambda attacker, target: 15),
+              assaulting_enemies=[enemy])
+    allocator.zone_manager.zone_for_unit = lambda unit: None if unit is remote else zone
+    allocator.work_queue = [WorkStatus(hall, 8)]
+    assert allocator._safe_zone(hall)
+    assert allocator.get_new_work(local) is hall
+    assert allocator.get_new_work(remote) is None
+    for exposed in (patch, local, hall):
+        enemy.distance_to = lambda target: 14 if target is exposed else 23
+        assert allocator.get_new_work(local) is None
+    enemy.distance_to = lambda _: 23
+    zone.known_enemy_units = [enemy]
+    assert allocator.get_new_work(local) is None
+    zone.known_enemy_units = []
+    zone.needs_evacuation = True
+    assert allocator.get_new_work(local) is None
+
+
+@pytest.mark.parametrize("worker,base", [(U.SCV, U.COMMANDCENTER), (U.PROBE, U.NEXUS), (U.DRONE, U.HATCHERY)])
+def test_transfer_ignores_only_non_threatening_outer_buildings(worker, base):
+    allocator, hall, _ = setup_work()
+    hall.type_id = base
+    remote = NS(type_id=worker)
+    structure = NS(tag=19, type_id=base, is_memory=False, is_structure=True, can_attack_ground=False,
+                   distance_to=lambda _: 28.86)
+    zone = NS(is_ours=True, is_under_attack=True, needs_evacuation=False,
+              radius=15, center_location=(0, 0), known_enemy_units=[], mineral_fields=[object()],
+              unit_values=NS(real_range=lambda attacker, target: 8), assaulting_enemies=[structure])
+    allocator.zone_manager.zone_for_unit = lambda unit: None if unit is remote else zone
+    allocator.work_queue = [WorkStatus(hall, 16)]
+    for memory in [False, True]:
+        structure.is_memory = memory
+        structure.type_id = base
+        assert allocator.get_new_work(remote) is hall
+        for weapon in [U.BUNKER, U.PHOTONCANNON, U.SPINECRAWLER, U.PLANETARYFORTRESS]:
+            structure.type_id = weapon
+            assert allocator.get_new_work(remote) is None
+    structure.type_id = base
+    zone.known_enemy_units = [structure]
+    assert allocator.get_new_work(remote) is None
+    zone.known_enemy_units = []
+    zone.needs_evacuation = True
+    assert allocator.get_new_work(remote) is None
+
+
 @pytest.mark.parametrize("worker,base,extractor", [
     (U.SCV, U.ORBITALCOMMAND, U.REFINERY),
     (U.PROBE, U.NEXUS, U.ASSIMILATOR),
