@@ -13,6 +13,7 @@ from sc2bench_env.catalog import knowledge
 from sc2bench_env.catalog.prerequisites import prerequisite_keys
 from sc2bench_env.catalog.registry import get_catalog, get_target, targets_for_action
 from sc2bench_env.catalog.sources import unit_source_names
+from sc2bench_env.interface.observations import training_slots
 
 
 def catalog_roles(name: str, forms: Sequence[Mapping[str, Any]], race: str) -> List[str]:
@@ -156,6 +157,10 @@ def _spec_payload(spec, *, kind: str, race: str = "terran") -> Dict[str, Any]:
         if len(sources) > 1:
             payload["source_options"] = list(sources)
             payload["source_count"] = 2 if spec.mechanism == "merge" else 1
+        if spec.mechanism in {"queue", "warp"} and spec.produced_at:
+            producers = prerequisite_keys(spec.produced_at, race=race)
+            if len(producers) > 1:
+                payload["producer_options"] = list(producers)
     elif kind == "building":
         worker = {"protoss": "probe", "zerg": "drone"}.get(race, "scv")
         payload.update({"builder": spec.produced_at or spec.morph_from or worker, "kind": spec.kind})
@@ -202,6 +207,9 @@ def _lookup(name: str, *, race: str, expected_actions: Sequence[str], kind: str)
         )
         return payload
     payload = attach(payload, race, spec.name)
+    if kind == "unit" and spec.mechanism == "unit_morph" and payload.get("food_provided"):
+        # The completed form replaces the source's contribution to the cap.
+        payload["supply_cap_change"] = payload["food_provided"] - knowledge.food_provided(race, spec.produced_at)
     # The executable catalog owns platform support. Observation overlays can
     # retain historical entries for units later exposed through production.
     payload["availability"] = "controllable" if spec.executable else "knowledge_only"
@@ -492,17 +500,6 @@ def _training_capacity(spec, rows, observation, *, race, larva):
         if f"{name}_techlab" in spec.prerequisites:
             free, total = row.get("free_techlab_slots"), row.get("techlab_hosts")
             name += " + Tech Lab"
-        elif name == "gateway" and row.get("reserved_for_morph"):
-            reserved = row["reserved_for_morph"]
-            waiting = row.get("waiting_for_queue")
-            # A reserved Gateway with an order is already excluded from free slots.
-            total = max(0, total - reserved) if total is not None else None
-            if free == 0 or total == 0:
-                free = 0
-            elif free is None or waiting is None or (waiting and row.get("unpowered")):
-                free = None
-            else:
-                free = max(0, free - reserved + min(waiting, reserved))
         elif name == "warpgate":
             free = row.get("ready_to_warp", free)
         yield dict(target=spec.name, facility=name, free_slots=free, capacity=total)
@@ -614,6 +611,9 @@ def query_production_state(
                  for row in capacity if isinstance(row, Mapping)
                  and (not target_filter or str(row.get("facility")) in related_facilities)]
                 if isinstance(capacity, (list, tuple)) else None)
+    for row in capacity or ():
+        if row.get("reserved_for_morph"):
+            row["free_slots"], row["capacity"] = training_slots(row)
     training = observation.get("training")
     research = observation.get("research")
     work_targets.update(detail_targets)

@@ -93,7 +93,7 @@ def read_production_capacity(ai, adapter):
         unknown = False
         capacity = occupied = free = 0
         queue_capacity = queued_orders = free_queue_positions = 0
-        reserved_for_morph = 0
+        reserved_for_morph = waiting_for_queue = 0
         unpowered = 0
         reserved_tags = set(getattr(ai, "bench_warp_reserve_tags", set()) or ())
         for parent in parents:
@@ -114,6 +114,7 @@ def read_production_capacity(ai, adapter):
             free_queue_positions += max(0, MAX_TRAIN_QUEUE - len(orders))
             if facility == "gateway" and int(getattr(parent, "tag", 0) or 0) in reserved_tags:
                 reserved_for_morph += 1
+                waiting_for_queue += busy
         row = {
             "facility": facility,
             "ready_grounded": len(parents),
@@ -127,11 +128,7 @@ def read_production_capacity(ai, adapter):
         }
         if facility == "gateway":
             row["reserved_for_morph"] = reserved_for_morph
-            row["waiting_for_queue"] = sum(
-                1 for parent in parents
-                if int(getattr(parent, "tag", 0) or 0) in reserved_tags
-                and (getattr(parent, "orders", None) or [])
-            )
+            row["waiting_for_queue"] = waiting_for_queue
         if unknown:
             row.update({key: None for key in row if key != "facility"})
         rows.append(row)
@@ -185,7 +182,7 @@ def read_ability_facts(ai, buildings, adapter):
     )
     return {
         "nexus_count": int(buildings.get("nexus", 0)),
-        "nexus_energies": [round(energy, 1) for energy in energies],
+        "nexus_energies": energies,
         "chrono_ready": ready,
         "chrono_targets": dict(Counter(
             adapter.normalize_unit_name(b.type_id.name) or b.type_id.name.lower()

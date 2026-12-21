@@ -69,6 +69,31 @@ def test_unpowered_robo_has_no_free_production_slots():
     assert row['free_slots']==0 and row['unpowered']==1
 
 
+def test_reserved_gateway_capacity_agrees_across_brief_and_queries():
+    from sc2bench_env.adapters.llm.tool_results import render_tool_result
+    from sc2bench_env.interface.observations import Observation, agent_observation_view, render_brief_observation_text
+    from sc2bench_env.runtime.query_tools import query_production_state
+
+    gates = [unit(i, U.GATEWAY) for i in range(1, 5)]
+    for gate in gates:
+        gate.build_progress = 1
+        gate.is_powered = gate.tag != 3
+        gate.orders = [object()] if gate.tag in (2, 3) else []
+    ai = inventory(structures=gates)
+    ai.bench_warp_reserve_tags = {1, 2, 3}
+    obs = Observation()
+    obs.game.race = "protoss"
+    obs.production = protoss_production.read_production_capacity(ai, ProtossAdapter())
+    brief = render_brief_observation_text(agent_observation_view(obs).to_dict())
+    assert "gateway 1/1 (1 unpowered) (2 reserved for conversion)" in brief
+    for targets in ([], ["zealot"]):
+        result = query_production_state(obs.to_dict(), race="protoss", targets=targets)
+        text = render_tool_result("query_production_state", result)
+        assert "gateway 4 (unpowered 1, 2 reserved for conversion, free slots 1/1)" in text
+        if targets:
+            assert "zealot via gateway: free slots 1/1" in text
+
+
 def test_brief_production_reports_power_loss_and_distinguishes_unknown():
     from sc2bench_env.interface.observation_text import brief_facility_lines
     assert brief_facility_lines(None)==['unknown']

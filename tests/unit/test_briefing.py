@@ -301,6 +301,37 @@ def test_brief_observation_marks_blockers_and_omitted_zones_without_duplicate_fa
     assert "slot" not in infrastructure.lower()
 
 
+def test_brief_keeps_mixed_factory_slots_through_public_projection():
+    env = Environment(FakeBackend(), record_trajectory=False)
+    try:
+        env.reset()
+        obs = env.latest_observation
+        obs.production = [dict(facility="factory", capacity=5, free_slots=4,
+                               techlab_hosts=1, free_techlab_slots=0,
+                               reactor_hosts=2, free_reactor_slots=4)]
+        obs.production_priority = [dict(action="train", target="siege_tank", remaining=6,
+                                        waiting_to_produce=6, state="waiting_to_start",
+                                        waiting_for="producer_busy")]
+        public = agent_observation_view(obs)
+        text = platform_turn_messages(public, env.latest_feedback, "terran")[1]["content"]
+        assert "factory 4/5 (Tech Lab 0/1, Reactor 4/4)" in text
+        assert "all compatible production lanes are currently occupied" in text
+    finally:
+        env.close()
+
+
+def test_brief_omits_redundant_or_unknown_slot_breakdowns():
+    text = render_brief_observation_text({
+        "game": {"race": "terran"},
+        "production": [
+            dict(facility="factory", capacity=1, free_slots=1, techlab_hosts=1,
+                 free_techlab_slots=1, reactor_hosts=0, free_reactor_slots=0),
+            dict(facility="starport", capacity=2, free_slots=1, techlab_hosts=1),
+        ],
+    })
+    assert "Free training slots (free/total): factory 1/1, starport 1/2\n" in text
+
+
 def test_zerg_brief_separates_overlords_from_controllable_army():
     observation = {
         "game": {"race": "zerg", "enemy_race": "terran", "status": "ongoing"},

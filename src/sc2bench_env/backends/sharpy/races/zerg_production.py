@@ -220,7 +220,7 @@ def read_ability_facts(ai, buildings, adapter):
                     sum(AbilityId.BUILD_CREEPTUMOR_TUMOR in available[t.tag] for t in tumors))
     return {
         "queen_count": len(queens),
-        "queen_energies": [round(energy, 1) for energy in energies],
+        "queen_energies": energies,
         "inject_ready": min(len(ready_queens), targets),
         "inject_queens": len(ready_queens),
         "inject_targets": targets,

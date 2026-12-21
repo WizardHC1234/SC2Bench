@@ -48,6 +48,9 @@ def test_protoss_reserved_gateways_warp_cooldown_and_free_templar():
     result = query_production_state(obs, race="protoss", targets=["stalker", "archon"])
     rows = {row["facility"]: row for row in result["target_capacity"]}
     assert rows["gateway"]["free_slots"] == rows["gateway"]["capacity"] == 2
+    gateway = result["production_capacity"][0]
+    assert (gateway["free_slots"], gateway["capacity"]) == (2, 2)
+    assert obs["production"][0]["free_slots"] == 3
     assert rows["warpgate"]["free_slots"] == 1
     assert rows["templar pairs"]["available"] == 1
 
@@ -70,6 +73,9 @@ def test_zerg_sources_are_distinct_from_hatchery_queue():
     mixed = query_production_state(obs, race="zerg", targets=["zergling", "queen"])
     rows = {row["target"]: row for row in mixed["target_capacity"]}
     assert rows["queen"]["free_slots"] == 0 and rows["zergling"]["available"] == 4
+    text = render_tool_result("query_production_state", mixed)
+    assert "queen via queen_training: free slots 0/2" in text
+    assert "queen_training (free slots 0/2)" in text
 
 
 def test_progress_only_for_live_own_race_keeps_static_steps():

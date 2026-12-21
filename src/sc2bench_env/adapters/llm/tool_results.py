@@ -6,7 +6,7 @@ from typing import Any, Mapping, Sequence
 
 from sc2bench_env.interface.observation_text import (
     army_order_text, clear_search_lines, combat_phase_text, recent_contact_text,
-    dispatch_status, group_position_lines, home_contact_text, production_queue_line, time_clock,
+    dispatch_status, facility_label, group_position_lines, home_contact_text, production_queue_line, time_clock,
 )
 
 def _display_value(value: Any) -> str:
@@ -123,10 +123,20 @@ def _render_catalog_results(result: Mapping[str, Any], *, kind: str) -> str:
                 lines.append(f"  Additional supply: {supply}; final supply per unit: {alive}")
             else:
                 lines.append(f"  Supply per unit: {alive}")
-            lines[-1] += f"; Supply provided when complete: {_display_supply_provided(row.get('food_provided'))}"
+            provided = _display_supply_provided(row.get("food_provided"))
+            if "supply_cap_change" in row:
+                lines[-1] += f"; Supply provided by completed form: {provided}; net cap change: {row['supply_cap_change']}"
+            else:
+                lines[-1] += f"; Supply provided when complete: {provided}"
             if row.get("source_options"):
                 lines.append(f"  Merge sources: {_display_value(row.get('source_count'))} total from "
                              f"{_display_list(row['source_options'])}; mixed pairs allowed")
+            elif row.get("mechanism") == "larva":
+                lines.append("  Hatches from: larva")
+            elif row.get("mechanism") == "unit_morph":
+                lines.append(f"  Morphs from: {_display_value(row.get('produced_at'))}")
+            elif row.get("producer_options"):
+                lines.append(f"  Produced at: {' or '.join(row['producer_options'])}")
             else:
                 lines.append(f"  Produced at: {_display_value(row.get('produced_at'))}")
         elif kind == "building":
@@ -153,8 +163,9 @@ def _render_catalog_results(result: Mapping[str, Any], *, kind: str) -> str:
         if row.get("action") == "morph_townhall":
             lines.append("  Order this with morph_townhall and a townhall_<n> id.")
         prerequisites = row.get("prerequisites")
-        if kind == "research" and isinstance(prerequisites, (list, tuple)):
-            extra = [req for req in prerequisites if req != row.get("facility")]
+        if (kind == "research" or row.get("producer_options")) and isinstance(prerequisites, (list, tuple)):
+            producer = row.get("facility") if kind == "research" else row.get("produced_at")
+            extra = [req for req in prerequisites if req != producer]
             if extra:
                 lines.append(f"  Also requires: {_display_list(extra)}")
             if row.get("availability") != "controllable":
@@ -422,7 +433,7 @@ def _render_production_state(result: Mapping[str, Any]) -> str:
                 detail = f"free slots {_display_value(free)}"
                 if total is not None:
                     detail += f"/{_display_value(total)}"
-            lines.append(f"- {row['target']} via {row['facility']}: {detail}")
+            lines.append(f"- {row['target']} via {facility_label(row['facility'])}: {detail}")
     if result.get("larva_available") is not None and not any(row["facility"] == "larva" for row in compatible):
         lines.append(f"Larva available: {_display_value(result.get('larva_available'))}")
     if "production_capacity" in result:

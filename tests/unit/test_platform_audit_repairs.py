@@ -179,6 +179,20 @@ def _inject_setup():
     return ai, a, b, queens, halls
 
 
+def test_queen_energy_at_inject_threshold_matches_task_state():
+    from sc2bench_env.backends.sharpy.races import zerg_execution, zerg_production
+    ai, _, _, queens, _ = _inject_setup()
+    queens[1].energy = 0
+    for energy, ready in [(24.984375, 0), (25, 1)]:
+        queens[0].energy = energy
+        facts = zerg_production.read_ability_facts(ai, {}, None)
+        assert facts["queen_energies"] == [energy, 0]
+        assert facts["inject_ready"] == ready
+        _, reason = zerg_execution.ability_task_state(
+            "inject_larva", NS(info=facts, units={"queen": 2}), None)
+        assert reason == (None if ready else "energy")
+
+
 def test_inject_and_observation_skip_contaminated_halls_until_recovery():
     from sc2.ids.buff_id import BuffId
     from sc2bench_env.backends.sharpy.races.zerg_production import read_ability_facts

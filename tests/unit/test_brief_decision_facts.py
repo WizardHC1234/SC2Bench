@@ -24,7 +24,20 @@ def test_production_backlog_and_queen_availability_are_distinct_in_brief():
     assert "Unit totals" not in text
     assert "1. train hydralisk x46 | In production: 2 | Unstarted: 44" in text
     assert "Available for deployment: hydralisk 1\n  Defense only: queen 2" in text
-    assert "Pending injections: 1" in text and "Inject ready:" not in text
+    assert "Unconfirmed inject casts: 1" in text and "Inject ready:" not in text
+
+
+@pytest.mark.parametrize("race,key,threshold", [
+    ("terran", "orbital_energies", 50),
+    ("protoss", "nexus_energies", 50),
+    ("zerg", "queen_energies", 25),
+])
+def test_energy_display_never_rounds_up_to_a_cast(race, key, threshold):
+    from sc2bench_env.interface.observation_text import brief_ability_lines, section
+    data = {key: [threshold - 0.001, threshold, threshold * 2 - 0.015625]}
+    expected = f"{threshold - 0.1}, {threshold}, {2 * threshold - 0.1}"
+    assert expected in brief_ability_lines(data, race)[0]
+    assert expected in section("abilities", data, race=race)[0]
 
 
 @pytest.mark.parametrize("worker", ["scv", "probe", "drone"])

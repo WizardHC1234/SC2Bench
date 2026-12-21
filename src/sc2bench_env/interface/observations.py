@@ -38,6 +38,22 @@ def _observed_larva_available(rows: Any) -> Any:
     return None
 
 
+def training_slots(row):
+    """Trainable slots in a raw facility row, excluding Gateway conversions."""
+    free, total = row.get("free_slots"), row.get("capacity")
+    reserved = row.get("reserved_for_morph")
+    if row.get("facility") != "gateway" or not reserved:
+        return free, total
+    total = max(0, total - reserved) if total is not None else None
+    if free == 0 or total == 0:
+        return 0, total
+    # Reserved Gateways finishing paid orders were already counted as busy.
+    busy = row.get("waiting_for_queue")
+    if free is None or busy is None:
+        return None, total
+    return max(0, free - (reserved - min(busy, reserved))), total
+
+
 def _brief_production(rows, race):
     """Expose training slots, keeping waiting queues and morph sources in Read tools."""
     result = []
@@ -47,8 +63,15 @@ def _brief_production(rows, race):
             continue
         if not (row.get("capacity") or row.get("unpowered") or row.get("ready_grounded")):
             continue
-        result.append({k: row[k] for k in ("facility", "free_slots", "capacity", "unpowered")
-                       if k in row})
+        brief = {k: row[k] for k in ("facility", "free_slots", "capacity", "unpowered") if k in row}
+        if facility == "gateway" and row.get("reserved_for_morph"):
+            brief["reserved_for_morph"] = row["reserved_for_morph"]
+            brief["waiting_for_queue"] = row.get("waiting_for_queue")
+        if race == "terran" and row.get("techlab_hosts") and row.get("free_slots"):
+            for key in ("techlab_hosts", "reactor_hosts", "free_techlab_slots", "free_reactor_slots"):
+                if key in row:
+                    brief[key] = row[key]
+        result.append(brief)
     if race == "zerg":
         larva = _observed_larva_available(rows)
         if larva is not None:
@@ -86,6 +109,7 @@ def render_brief_observation_text(
     """
     from sc2bench_env.runtime.observation_builder import compact_observation
     from sc2bench_env.interface.observation_text import (
+        addon_slot_details,
         brief_available_target_lines,
         brief_infrastructure,
         brief_ability_lines,
@@ -95,6 +119,7 @@ def render_brief_observation_text(
         brief_forces_lines,
         brief_priority_lines,
         brief_zone_lines,
+        facility_label,
         section,
         time_clock,
         counts,
@@ -127,11 +152,16 @@ def render_brief_observation_text(
         if row.get("resource") == "larva":
             production_lines.append(f"Larva available: {row['available']}")
             continue
-        name = {"command_center": "town_halls", "hatchery": "queen_training"}.get(
-            row["facility"], row["facility"])
-        detail = f"{name} {value(row.get('free_slots'))}/{value(row.get('capacity'))}"
+        free, total = training_slots(row)
+        detail = f"{facility_label(row['facility'])} {value(free)}/{value(total)}"
+        # An idle Reactor lane cannot train a unit that requires a Tech Lab.
+        breakdown = addon_slot_details(row)
+        if len(breakdown) > 1:
+            detail += f" ({', '.join(breakdown)})"
         if row.get("unpowered"):
             detail += f" ({row['unpowered']} unpowered)"
+        if row.get("reserved_for_morph"):
+            detail += f" ({row['reserved_for_morph']} reserved for conversion)"
         slots.append(detail)
     if slots:
         production_lines.append("Free training slots (free/total): " + ", ".join(slots))

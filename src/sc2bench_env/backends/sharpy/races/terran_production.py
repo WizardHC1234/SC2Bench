@@ -149,7 +149,7 @@ def read_ability_facts(ai, buildings, adapter):
     zones = getattr(getattr(ai, "zone_manager", None), "expansion_zones", None)
     return {"orbital_count": int(buildings.get("orbital_command", 0)),
             "mule_target_count": None if zones is None else sum(1 for _ in mule_mineral_lines(zones)),
-            "orbital_energies": [round(energy, 1) for energy in energies],
+            "orbital_energies": energies,
             "scan_ready": ready, "mule_ready": ready,
             "supply_drop_ready": min(ready, eligible_depots),
             "supply_drop_targets": eligible_depots}

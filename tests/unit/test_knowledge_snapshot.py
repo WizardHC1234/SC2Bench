@@ -35,6 +35,25 @@ def test_race_descriptions_agree_with_versioned_tool_results(version, data_versi
         archon = render_tool_result("query_unit_data", query_unit_data(["archon"], race="protoss"))
         assert "8.57 seconds" in archon and "group_0" in archon
         assert "build_time" not in archon and "1766" not in archon
+        for form in ("overseer", "transport_overlord"):
+            text = render_tool_result("query_unit_data", query_unit_data([form], race="zerg"))
+            assert "Morphs from: overlord" in text
+            assert "Supply provided by completed form: 8; net cap change: 0" in text
+        larvae = render_tool_result("query_unit_data", query_unit_data(["zergling", "roach"], race="zerg"))
+        assert larvae.count("Hatches from: larva") == 2
+        assert "Produced at: hatchery" not in larvae
+        for race, unit, producers, extra in (
+            ("terran", "scv", "command_center or orbital_command or planetary_fortress", None),
+            ("protoss", "stalker", "gateway or warpgate", "cybernetics_core"),
+            ("zerg", "queen", "hatchery or lair or hive", "spawning_pool"),
+        ):
+            result = query_unit_data([unit], race=race)
+            text = render_tool_result("query_unit_data", result)
+            assert f"Produced at: {producers}" in text
+            assert "Prerequisites: " not in text
+            if extra:
+                assert f"Also requires: {extra}" in text
+            assert result["results"][0]["produced_at"] == producers.split()[0]
 
 
 def test_linux_profile_uses_its_extracted_snapshot():

@@ -19,6 +19,11 @@ def value(item: Any) -> str:
     return str(item).replace("\n", " ").replace("|", "/")
 
 
+def energy_value(energy):
+    """Keep the display below a cast threshold until it is actually reached."""
+    return value(int(energy * 10) / 10) if isinstance(energy, float) else value(energy)
+
+
 def combat_phase_text(phase):
     """Contact flags do not establish weapon fire or successful defense."""
     return {"engaging": "enemy contact", "guarding": "no enemy contact reported"}.get(phase, value(phase))
@@ -43,7 +48,7 @@ def label(key):
         "chrono_targets": "Eligible Chrono Boost targets",
         "inject_queens": "Available Queens for Inject",
         "inject_targets": "Eligible town halls for Inject",
-        "inject_pending": "Pending injections",
+        "inject_pending": "Unconfirmed inject casts",
         "pending_casts": "Submitted casts awaiting confirmation",
         "recall_ready": "Main Nexus with Recall energy",
         "spawn_creep_tumor_ready": "Available creep tumor casters",
@@ -98,7 +103,8 @@ def fields(items, indent=""):
             lines.extend(fields(item, indent + "  ") if item else [indent + "  none"])
         elif isinstance(item, list):
             if all(not isinstance(entry, (dict, list)) for entry in item):
-                lines.append(f"{indent}{title}: {', '.join(value(entry) for entry in item) or 'none'}")
+                display = energy_value if key.endswith("_energies") else value
+                lines.append(f"{indent}{title}: {', '.join(display(entry) for entry in item) or 'none'}")
             else:
                 lines.append(f"{indent}{title}:")
                 for index, entry in enumerate(item, 1):
@@ -493,7 +499,12 @@ def brief_zone_lines(zones, base_resources=(), *, located=()):
     return lines
 
 
-def _addon_slot_details(row):
+def facility_label(name):
+    """Town hall variants share worker or Queen training capacity."""
+    return {"command_center": "town_halls", "hatchery": "queen_training"}.get(name, name)
+
+
+def addon_slot_details(row):
     """Subsets of training capacity, separate from research and waiting queues."""
     if row.get("facility") not in {"barracks", "factory", "starport"}:
         return []
@@ -523,7 +534,7 @@ def brief_facility_lines(data, *, race="terran"):
     for row in data:
         if not isinstance(row, dict):
             continue
-        facility = value(row.get("facility"))
+        facility = facility_label(value(row.get("facility")))
         ready = row.get("ready_grounded")
         capacity = row.get("capacity")
         free = row.get("free_slots")
@@ -533,13 +544,15 @@ def brief_facility_lines(data, *, race="terran"):
         detail = []
         if type(row.get('unpowered')) is int and row['unpowered'] > 0:
             detail.append(f"unpowered {row['unpowered']}")
+        if row.get("reserved_for_morph"):
+            detail.append(f"{row['reserved_for_morph']} reserved for conversion")
         if free is not None and capacity is not None:
             detail.append(f"free slots {value(free)}/{value(capacity)}")
         elif free is not None:
             detail.append(f"free slots {value(free)}")
         elif capacity is not None:
             detail.append(f"capacity {value(capacity)}")
-        detail.extend(_addon_slot_details(row))
+        detail.extend(addon_slot_details(row))
         for key, label_text in (
             ("ready_to_warp", "warp ready"),
             ("warp_ready", "warp ready"),
@@ -590,7 +603,7 @@ def brief_ability_lines(abilities, race):
     if "orbital_energies" in data:
         energies = data.pop("orbital_energies")
         lines.append("Orbital energies: " + (
-            (", ".join(map(value, energies)) or "none") if isinstance(energies, (list, tuple))
+            (", ".join(map(energy_value, energies)) or "none") if isinstance(energies, (list, tuple))
             else value(energies)))
     if race == "terran" and "mule_ready" in data:
         ready = data.pop("mule_ready")
@@ -1217,6 +1230,8 @@ def facility_training(facility, training, *, race="terran"):
 
 
 def production_lines(data, buildings, training, *, race="terran"):
+    from sc2bench_env.interface.observations import training_slots
+
     columns = [("Facility", "facility"), ("Ready", "ready_grounded"),
                   ("Ready attached Tech Labs", "techlab_hosts"), ("Ready attached Reactors", "reactor_hosts"),
                   ("Capacity", "capacity"), ("Free production slots", "free_slots"),
@@ -1237,6 +1252,9 @@ def production_lines(data, buildings, training, *, race="terran"):
     # platform cannot actually schedule.
     hidden = {"occupied_slots", "queue_capacity", "queued_orders", "free_queue_positions"}
     rows = [{key: item for key, item in row.items() if key not in hidden} for row in data]
+    for row in rows:
+        if row.get("reserved_for_morph"):
+            row["free_slots"], row["capacity"] = training_slots(row)
     return table(rows, columns)
 
 

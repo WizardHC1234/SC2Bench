@@ -28,7 +28,7 @@ def test_existing_terran_base_and_energy_snapshot():
     assert snapshot.info["base_count"] == 7
     assert build == {"orbital_command": 1, "base": 2, "command_center": 1}
     assert snapshot.info["orbital_count"] == 3
-    assert snapshot.info["orbital_energies"] == [50.0, 50.0, 100.0]
+    assert snapshot.info["orbital_energies"] == [49.999, 50.0, 100.0]
     assert snapshot.info["scan_ready"] == snapshot.info["mule_ready"] == 2
     assert snapshot.info["supply_drop_ready"] == 0
     assert snapshot.info["supply_drop_targets"] == 0
@@ -68,6 +68,8 @@ def test_mule_target_count_matches_execution_and_is_separate_from_energy():
 
 def test_energy_scene_matches_before_refactor_snapshot():
     snapshot = read_snapshot(facts_fixture(), TerranAdapter())[0]
+    # Only the old snapshot rounded energies before recording them.
+    snapshot.info["orbital_energies"] = [round(e, 1) for e in snapshot.info["orbital_energies"]]
     digest = legacy_snapshot_digest(snapshot)
     assert digest == "1d6eb2b9cb19e1fd46cebe64f1931a8fabf5422e8e5933bc651a3f613ff0e93a"
 

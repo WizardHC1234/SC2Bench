@@ -114,7 +114,7 @@ def _ability_lines(facts, tool):
     elif "inject_ready" in facts:
         if facts.get("inject_queens") is not None:
             inject = (f"available Queens for Inject={shown('inject_queens')}, "
-                      f"eligible town halls={shown('inject_targets')}, pending injections={shown('inject_pending')}")
+                      f"eligible town halls={shown('inject_targets')}, unconfirmed inject casts={shown('inject_pending')}")
         else:
             inject = f"Inject ready={shown('inject_ready')} (targets={shown('inject_targets')})"
         yield f"At decision start: {inject}, creep spread sources={shown('creep_ready')} including tumors"
