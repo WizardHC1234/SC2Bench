@@ -96,6 +96,27 @@ def _worker_assignment(ai: Any, total_workers: int, *, hidden_workers: int = 0,
     }
 
 
+def _worker_limit_rows(ai, own_by_zone):
+    """Expose current assignment restrictions using the same zones as the inventory."""
+    if getattr(ai, "bench_worker_distribution", None) is None:
+        return []
+    from sc2bench_env.backends.sharpy.worker_distribution import worker_assignment_limits
+
+    if ai.workers and not any(not hall.is_flying for hall in ai.townhalls.ready):
+        return [{"reason": "no_dropoff"}]
+    limits = worker_assignment_limits(ai)
+    if not limits:
+        return []
+    gas = {site.tag for site in ai.gas_buildings}
+    rows = []
+    for zone_id, entities in own_by_zone.items():
+        affected = {("gas" if site.tag in gas else "minerals", limits[site.tag])
+                    for site in entities if getattr(site, "tag", None) in limits}
+        rows.extend({"zone_id": zone_id, "resource": resource, "reason": reason}
+                    for resource, reason in sorted(affected))
+    return rows
+
+
 def _ideal_harvester_total(structures: Any) -> Optional[int]:
     """Sum SC2's current UI saturation values for completed structures."""
     if structures is None:
@@ -477,6 +498,7 @@ def read_snapshot(
     gas_workers = set()
     worker_assignment = _worker_assignment(ai, total_workers, hidden_workers=hidden_workers,
                                            gas_workers=gas_workers)
+    worker_limits = _worker_limit_rows(ai, own_by_zone)
     registry.observe_units(
         {tag: name for name, tags in ready_unit_tags.items()
          if name != "mule" for tag in tags},
@@ -611,6 +633,7 @@ def read_snapshot(
             }),
             "mineral_worker_saturation": mineral_worker_saturation,
             "vespene_worker_saturation": vespene_worker_saturation,
+            **({"worker_assignment_limits": worker_limits} if worker_limits else {}),
             "mineral_income_per_minute": mineral_per_min,
             "vespene_income_per_minute": vespene_per_min,
             "known_enemy_base_count": enemy_zone_count,

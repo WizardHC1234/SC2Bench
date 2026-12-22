@@ -111,6 +111,7 @@ def build_observation(snapshot, task_manager, config, previous=None) -> Observat
             workers_on_vespene=snapshot.info.get("workers_on_vespene"),
             vespene_worker_saturation=snapshot.info.get("vespene_worker_saturation"),
             workers_other=snapshot.info.get("workers_other"),
+            worker_assignment_limits=snapshot.info.get("worker_assignment_limits", []),
             army_supply=army_supply,
             mineral_income_per_minute=snapshot.info.get("mineral_income_per_minute"),
             vespene_income_per_minute=snapshot.info.get("vespene_income_per_minute"),

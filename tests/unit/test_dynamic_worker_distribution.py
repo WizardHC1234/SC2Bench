@@ -1,12 +1,17 @@
+import asyncio
 from types import SimpleNamespace as NS
 
 import pytest
 from sc2.ids.unit_typeid import UnitTypeId as U
+from sc2.units import Units
+from sharpy.managers.core.roles import UnitTask
 from sharpy.plans.tactics.distribute_workers import DistributeWorkers, WorkStatus
 from sharpy.general.zone import Zone
 from sharpy.managers.core.unit_value import UnitValue
 
-from sc2bench_env.backends.sharpy.worker_distribution import GasTarget, DynamicDistributeWorkers
+from sc2bench_env.backends.sharpy.worker_distribution import (
+    GasTarget, DynamicDistributeWorkers, worker_assignment_limits,
+)
 
 
 def step(controller, time, minerals=1800, gas=30, workers=20, capacity=9, slots=32):
@@ -318,3 +323,166 @@ def test_filling_last_gas_slot_does_not_transfer_between_mineral_lines():
     allocator.work_queue.append(WorkStatus(other, 16))
     assert allocator.get_new_work(NS(type_id=U.SCV), source) is gas
     assert allocator.get_new_work(NS(type_id=U.SCV)) is other
+
+
+@pytest.fixture(params=[
+    (U.SCV, U.ORBITALCOMMAND, U.REFINERY),
+    (U.PROBE, U.NEXUS, U.ASSIMILATOR),
+    (U.DRONE, U.HATCHERY, U.EXTRACTOR),
+])
+def distribution(request):
+    kind, base, extractor = request.param
+    home = NS(is_ours=True, is_enemys=False, is_under_attack=False, needs_evacuation=False)
+    main = NS(is_ours=True, is_enemys=False, is_under_attack=False, needs_evacuation=False)
+    hall = NS(tag=1, type_id=base, zone=home, is_ready=True, is_flying=False, has_vespene=False,
+              assigned_harvesters=0, ideal_harvesters=16)
+    gas = NS(tag=2, type_id=extractor, zone=main, is_ready=True, has_vespene=True,
+             assigned_harvesters=0, ideal_harvesters=3)
+    workers = [NS(tag=10+i, type_id=kind, zone=home, orders=[], is_idle=False,
+                  is_using_ability=lambda _: False) for i in range(20)]
+    ai = NS(time=415, minerals=1800, vespene=10, state=NS(game_loop=100, score=NS()),
+            client=NS(game_step=10), supply_workers=len(workers))
+    ai.workers, ai.townhalls, ai.gas_buildings = (Units(xs, ai) for xs in (workers, [hall], [gas]))
+    act = DynamicDistributeWorkers()
+    act.ai = ai
+    act.zone_manager = NS(zone_for_unit=lambda unit: unit.zone)
+    act.roles = NS(free_workers=ai.workers, unit_role=lambda _: UnitTask.Gathering,
+                   all_from_task=lambda role: ai.workers if role == UnitTask.Gathering else Units([], ai))
+    act.print = lambda *_: None
+    return act, hall, gas
+
+
+def run_pass(act):
+    assert asyncio.run(act.execute())
+    act.ai.state.game_loop += act.ai.client.game_step
+    return worker_assignment_limits(act.ai)
+
+
+def test_lost_gas_zone_limits_real_demand_and_recovers(distribution):
+    act, hall, gas = distribution
+    gas.zone.is_ours = False
+    assert run_pass(act) == {gas.tag: "no_base"}
+    expected = GasTarget()
+    expected.update(415, 20, 0, 16, 1800, 10)
+    assert act.gas_target == expected
+    assert act.gas_workers_target == 0
+    gas.zone.is_ours = True
+    assert worker_assignment_limits(act.ai) == {}
+    assert run_pass(act) == {}
+    assert act.gas_workers_target == 3
+
+
+def test_worker_limits_reach_both_observations_only_while_blocked(distribution):
+    from sc2bench_env.backends.sharpy.state_reader import read_snapshot
+    from sc2bench_env.interface.config import EpisodeConfig
+    from sc2bench_env.interface.observations import render_brief_observation_text, render_observation_text
+    from sc2bench_env.runtime.observation_builder import build_observation
+    from sc2bench_env.runtime.task_manager import TaskManager
+
+    act, hall, gas = distribution
+    race = {U.ORBITALCOMMAND: "terran", U.NEXUS: "protoss", U.HATCHERY: "zerg"}[hall.type_id]
+    ai = act.ai
+    ai.state.upgrades = []
+    ai.zone_manager = NS(expansion_zones=[hall.zone, gas.zone])
+    ai.units = Units([], ai)
+    ai.structures = Units([hall, gas], ai)
+    for index, site in enumerate(ai.structures):
+        site.is_structure, site.orders, site.build_progress = True, [], 1
+        site.zone.center_location = NS(x=index * 30, y=0)
+        site.zone.our_units = [site]
+    adapter = NS(race_name=race, normalize_unit_name=lambda name: name.lower())
+
+    def observe():
+        snapshot, *_ = read_snapshot(ai, adapter)
+        return build_observation(snapshot, TaskManager(race=race), EpisodeConfig(race=race)).to_dict()
+
+    gas.zone.is_ours = False
+    run_pass(act)
+    blocked = observe()
+    assert blocked["economy"]["vespene_worker_saturation"] == 3
+    assert blocked["economy"]["worker_assignment_limits"] == [
+        {"zone_id": "zone_1", "resource": "gas", "reason": "no_base"}]
+    gas.zone.is_ours = True
+    recovered = observe()
+    assert "worker_assignment_limits" not in recovered["economy"]
+    for render in (render_brief_observation_text, render_observation_text):
+        assert render(blocked).count("Worker assignment limited: zone_1 gas (zone not controlled)") == 1
+        assert "Worker assignment limited" not in render(recovered)
+    hall.is_ready = False
+    assert "Resource delivery: no completed base" in render_brief_observation_text(observe())
+    hall.is_ready = True
+    if race == "terran":
+        hall.is_flying = True
+        assert "Resource delivery: no completed base" in render_brief_observation_text(observe())
+        hall.is_flying = False
+    assert "Resource delivery:" not in render_brief_observation_text(observe())
+
+
+def test_unstaffed_minerals_when_every_worker_is_reserved(distribution):
+    act, hall, gas = distribution
+    act.roles.free_workers = Units([], act.ai)
+    assert run_pass(act) == {hall.tag: "no_workers"}
+    act.roles.free_workers = act.ai.workers[:1]
+    assert worker_assignment_limits(act.ai) == {}
+
+
+def test_no_alert_for_unused_gas_capacity_or_expired_evidence(distribution):
+    act, hall, gas = distribution
+    gas.zone.needs_evacuation = True
+    act.roles.free_workers = Units(act.ai.workers[:8], act.ai)
+    assert run_pass(act) == {}
+    act.roles.free_workers = act.ai.workers
+    assert run_pass(act) == {gas.tag: "evacuation"}
+    gas.assigned_harvesters = 3
+    assert worker_assignment_limits(act.ai) == {}
+    gas.assigned_harvesters = 0
+    gas.has_vespene = False
+    assert worker_assignment_limits(act.ai) == {}
+    gas.has_vespene = True
+    for loop in (0, 110, 130):
+        act.ai.state.game_loop = loop
+        assert worker_assignment_limits(act.ai) == {}
+
+
+def test_mineral_warning_needs_a_failed_assignment(distribution):
+    act, hall, gas = distribution
+    act.ai.gas_buildings.clear()
+    hall.zone.is_under_attack = True
+    hall.zone.known_enemy_units = hall.zone.assaulting_enemies = [NS(tag=100, type_id=U.ROACH)]
+    assert run_pass(act) == {}
+    act.ai.workers[0].is_idle = True
+    assert run_pass(act) == {hall.tag: "unsafe"}
+    act.ai.workers[0].is_idle = False
+    assert run_pass(act) == {}
+
+
+def remote_gas_site(distribution):
+    act, hall, gas = distribution
+    act.ai.townhalls.clear()
+    enemy = NS(tag=42, type_id=U.SIEGETANKSIEGED, is_memory=False, distance_to=lambda _: 23)
+    gas.zone = NS(is_ours=True, is_enemys=False, is_under_attack=True, needs_evacuation=False,
+                  radius=20, center_location=(0, 0), known_enemy_units=[], assaulting_enemies=[enemy],
+                  unit_values=NS(real_range=lambda attacker, target: 15))
+    return act, hall, gas
+
+
+def test_remote_workers_blocked_but_local_mining_stays_available(distribution):
+    act, hall, gas = remote_gas_site(distribution)
+    worker = act.ai.workers[0]
+    worker.is_idle = True
+    assert run_pass(act) == {gas.tag: "transfer"}
+    assert act.gas_workers_target == 3
+    worker.zone = gas.zone
+    assert worker_assignment_limits(act.ai) == {}
+    assert act.get_new_work(worker) is gas
+
+
+def test_no_transfer_warning_if_local_workers_fill_the_request(distribution):
+    act, hall, gas = remote_gas_site(distribution)
+    for i, worker in enumerate(act.ai.workers[:4]):
+        worker.is_idle = True
+        worker.zone = hall.zone if i == 0 else gas.zone
+    assigned = []
+    act.assign_to_work = lambda w, site: assigned.append((w.tag, site.tag))
+    assert run_pass(act) == {}
+    assert assigned == [(w.tag, gas.tag) for w in act.ai.workers[1:4]]

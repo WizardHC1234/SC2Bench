@@ -343,6 +343,20 @@ def _supply_status(economy):
     return "; SUPPLY BLOCKED" if type(left) is int and left <= 0 else ""
 
 
+def _worker_limit_lines(economy):
+    limits = economy.get("worker_assignment_limits")
+    if not limits:
+        return []
+    if limits[0]["reason"] == "no_dropoff":
+        return ["Resource delivery: no completed base on the ground"]
+    labels = {"no_base": "zone not controlled", "evacuation": "evacuation",
+              "unsafe": "site unsafe", "transfer": "transfer unsafe",
+              "no_workers": "no available workers for reassignment"}
+    parts = [f"{row['zone_id']} {row['resource']} ({labels.get(row['reason'], row['reason'])})"
+             for row in limits]
+    return ["Worker assignment limited: " + "; ".join(parts)]
+
+
 def brief_economy_lines(economy, *, race="terran"):
     """Account balances and harvesting rates. Unmined deposits belong to zones."""
     if not isinstance(economy, dict):
@@ -364,6 +378,7 @@ def brief_economy_lines(economy, *, race="terran"):
         f"{value(economy.get('mineral_worker_saturation'))}; "
         f"gas {value(economy.get('workers_on_vespene'))}/"
         f"{value(economy.get('vespene_worker_saturation'))}",
+        *_worker_limit_lines(economy),
     ]
 
 
@@ -1377,12 +1392,13 @@ def section(key, data, *, production_priority=None, buildings=None, training=Non
                 f"Vespene workers: {value(data.get('workers_on_vespene'))} / saturation "
                 f"{value(data.get('vespene_worker_saturation'))}",
                 f"Workers not gathering: {value(data.get('workers_other'))}",
+                *_worker_limit_lines(data),
                 f"Estimated collection rate: {value(data.get('mineral_income_per_minute'))} minerals/min, "
                 f"{value(data.get('vespene_income_per_minute'))} gas/min",
                 *extras(data, {"minerals", "vespene", "supply_used", "supply_cap", "supply_left",
                                "army_supply", "worker_count", "workers_on_minerals",
                                "mineral_worker_saturation", "workers_on_vespene",
-                               "vespene_worker_saturation", "workers_other",
+                               "vespene_worker_saturation", "workers_other", "worker_assignment_limits",
                                "mineral_income_per_minute", "vespene_income_per_minute"}, "")]
     if key == "map_control":
         return [*fields({name: item for name, item in data.items() if name != "base_resources"}),

@@ -308,9 +308,13 @@ class EconomyView:
     army_supply: int = 0
     mineral_income_per_minute: Optional[float] = None
     vespene_income_per_minute: Optional[float] = None
+    worker_assignment_limits: List[dict[str, str]] = field(default_factory=list)
 
     def to_dict(self) -> dict[str, Any]:
-        return asdict(self)
+        data = asdict(self)
+        if not self.worker_assignment_limits:
+            data.pop("worker_assignment_limits")
+        return data
 
 
 @dataclass
