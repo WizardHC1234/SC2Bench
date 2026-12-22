@@ -37,12 +37,20 @@ def test_borrowed_expedition_moves_back_despite_frontline_targets(monkeypatch, t
             return
         if "raid" not in state and units.closest_distance_to(goal) > 42:
             state["raid"] = ai.time
+            # VeryEasy otherwise withdraws these debug units before the
+            # expedition can cover nine tiles. Test an ongoing raid.
+            await ai.client.debug_control_enemy()
             await ai.client.debug_create_unit([
                 [U.MARAUDER, 8, goal.towards(ai.game_info.map_center, 6), 2],
                 [U.COMMANDCENTER, 2, units.center.towards(ai.enemy_start_locations[0], 7), 2],
             ])
+        if "raid" not in state:
+            return
+        raiders = [u for u in ai.enemy_units if u.type_id == U.MARAUDER and u.is_visible and not u.is_memory]
+        for raider in raiders:
+            raider.attack(goal)
         borrowed = units.tags_in(getattr(ai, "bench_emergency_defense_tags", set()))
-        if "raid" not in state or not borrowed:
+        if not raiders or not borrowed:
             return
         start = state.setdefault("start", ai.time)
         initial = state.setdefault("initial", {u.tag: u.distance_to(goal) for u in borrowed})
@@ -70,6 +78,61 @@ def test_borrowed_expedition_moves_back_despite_frontline_targets(monkeypatch, t
                 break
         assert progress, state
         assert any(t <= 9 and distance >= 9 for t, distance in progress), progress
+    finally:
+        env.close()
+
+
+@pytest.mark.parametrize("race,kind,scout", [
+    ("terran", U.MARINE, U.SCV),
+    ("protoss", U.ZEALOT, U.PROBE),
+    ("zerg", U.ZERGLING, U.DRONE),
+])
+def test_released_scout_hunter_returns_to_home_pool(monkeypatch, tmp_path, race, kind, scout):
+    from tests.e2e.test_base_abilities_e2e import _install
+    from sc2bench_env.backends.sharpy.defense import PlanZoneDefenseSafe
+
+    state = {}
+    async def collect(act):
+        ai = act.ai
+        if not state:
+            state["setup"] = ai.time
+            await ai.client.debug_control_enemy()
+            center, ramp = ai.start_location, ai.main_base_ramp.top_center
+            await ai.client.debug_create_unit([
+                [kind, 1, center.towards(ramp, 4), 1], [scout, 1, center.towards(ramp, 8), 2],
+            ])
+            return
+        for worker in ai.enemy_units.of_type({scout}):
+            if worker.is_visible and not worker.is_memory and worker.distance_to(ai.start_location) < 48:
+                worker.move(ai.enemy_start_locations[0])
+
+    original = PlanZoneDefenseSafe.execute
+    async def observe(act):
+        ai = act.ai
+        result = await original(act)
+        for unit in ai.units.of_type({kind}):
+            if unit.tag in act._scout_pursuits:
+                state["pursuit"] = unit.tag
+            elif unit.tag == state.get("pursuit"):
+                if any(cmd.unit.tag == unit.tag and cmd.ability.name.startswith("MOVE")
+                       and cmd.target == ai.bench_home_gather.home_point() for cmd in ai.actions):
+                    state["released"] = ai.time
+                if unit.tag in ai.bench_group0_tags:
+                    state["returned"] = ai.time
+        return result
+
+    monkeypatch.setattr(PlanZoneDefenseSafe, "execute", observe)
+    _install(monkeypatch, collect)
+    env = Environment("sharpy", record_dir=tmp_path)
+    try:
+        env.reset(EpisodeConfig(race=race, enemy_race=race, opponent="veryeasy",
+                                map_name="KairosJunctionLE", seed=1, game_time_limit_seconds=45))
+        for _ in range(10):
+            _, _, done, _ = drive(env, [{"name": "advance", "arguments": {"seconds": 2}}])
+            if done or "returned" in state:
+                break
+        assert "released" in state and "returned" in state, state
+        assert state["released"] < state["returned"]
     finally:
         env.close()
 

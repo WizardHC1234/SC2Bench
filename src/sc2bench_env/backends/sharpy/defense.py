@@ -20,6 +20,23 @@ _MOVEMENT_ORDERS = {
 }
 
 
+def _scout_attack(orders, targets, point):
+    """SC2 can prepend a live target attack to the original point order."""
+    if not orders or orders[0].ability.id not in {AbilityId.ATTACK, AbilityId.ATTACK_ATTACK}:
+        return False
+    target = orders[0].target
+    if isinstance(target, int):
+        if target not in targets:
+            return False
+        if len(orders) == 1:
+            return True
+        return (len(orders) == 2 and hasattr(orders[1].target, "x")
+                and orders[1].ability.id in {AbilityId.MOVE, AbilityId.MOVE_MOVE,
+                                             AbilityId.ATTACK, AbilityId.ATTACK_ATTACK})
+    return (len(orders) == 1 and hasattr(target, "x")
+            and point.distance_to_point2((target.x, target.y)) <= 1)
+
+
 class PlanZoneDefenseSafe(PlanZoneDefense):
     """Borrow home and mission troops for owned bases, then release them."""
 
@@ -27,6 +44,7 @@ class PlanZoneDefenseSafe(PlanZoneDefense):
         super().__init__()
         self._emergency_defender_tags = set()
         self._wait_since = {}
+        self._scout_pursuits = {}
 
     async def start(self, knowledge):
         await super().start(knowledge)
@@ -40,13 +58,17 @@ class PlanZoneDefenseSafe(PlanZoneDefense):
     async def execute(self):
         command_boundary = len(getattr(self.ai, "actions", ()))
         self._ahead_this_tick = set()
+        previous_pursuits, self._scout_pursuits = self._scout_pursuits, {}
         offered, held = self._offer_emergency_defenders()
         try:
-            return await self._execute_zone_defense()
+            result = await self._execute_zone_defense()
         finally:
             self._settle_emergency_defenders(offered, held, command_boundary)
             self._wait_since = {tag: start for tag, start in self._wait_since.items()
                                 if tag in self._ahead_this_tick}
+        if previous_pursuits:
+            self._release_scout_hunters(previous_pursuits)
+        return result
 
     def _dispatch_defenders(self, zone, zone_tags, defense_target):
         if self.combat.tags and zone.is_ours:
@@ -298,10 +320,36 @@ class PlanZoneDefenseSafe(PlanZoneDefense):
         prefer_tags: Optional[List[int]] = None,
     ):
         hunters = super()._pick_local_scout_hunters(zone, scout_position, prefer_tags)
-        reserved = self._mission_reserved_tags()
-        if not reserved or not hunters.exists:
-            return hunters
-        kept = [unit for unit in hunters if unit.tag not in reserved]
-        from sc2.units import Units
+        hunters = hunters.tags_not_in(self._mission_reserved_tags())
+        if hunters:
+            scouts = self.worker_enemies(self._current_enemies(zone.known_enemy_units))
+            targets = scouts.tags
+            for unit in hunters:
+                self._scout_pursuits[unit.tag] = (targets, scout_position)
+        return hunters
 
-        return Units(kept, self.ai)
+    def _release_scout_hunters(self, previous):
+        """Clearing a Sharpy role leaves SC2's native attack order running."""
+        from sc2bench_env.backends.sharpy.combat_styles import visible_combat_enemies
+        from sc2bench_env.backends.sharpy.weapon_facts import own_range_bonus
+
+        gather = getattr(self.ai, "bench_home_gather", None)
+        released = previous.keys() - self._scout_pursuits.keys()
+        if not released or gather is None:
+            return
+        released.difference_update(self._mission_reserved_tags())
+        released.difference_update(getattr(self.ai, "unit_tags_received_action", ()))
+        for unit in self.ai.units.tags_in(released):
+            targets, point = previous[unit.tag]
+            if self.roles.unit_role(unit) != UnitTask.Idle or not _scout_attack(unit.orders, targets, point):
+                continue
+
+            # Let an ongoing fight finish before returning to normal home gathering.
+            nearby = visible_combat_enemies(self.ai, unit, unit_values=self.unit_values)
+            bonus = own_range_bonus(unit, getattr(self.ai.state, "upgrades", ()))
+            if any(enemy.tag not in targets or unit.distance_to(enemy) <= max(
+                    self.unit_values.real_range(unit, enemy) + bonus,
+                    self.unit_values.real_range(enemy, unit)) for enemy in nearby):
+                self._scout_pursuits[unit.tag] = previous[unit.tag]
+                continue
+            unit.move(gather.home_point())

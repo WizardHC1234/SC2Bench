@@ -29,7 +29,9 @@ def _install(monkeypatch, collect):
     _ensure_runtime_paths()
     from sharpy.plans import BuildOrder
     from sharpy.plans.acts import ActBase
-    import sc2bench_env.backends.sharpy.races as races
+    # macro imports get_adapter by value. Load it before installing the
+    # scenario so a failed reset cannot leak debug units into the next test.
+    from sc2bench_env.backends.sharpy import macro, races  # noqa: F401
 
     class Watch(ActBase):
         async def execute(self):
@@ -45,7 +47,7 @@ def _install(monkeypatch, collect):
         def create_tactics():
             return BuildOrder([Watch(), create()])
 
-        adapter.create_tactics = create_tactics
+        monkeypatch.setattr(adapter, "create_tactics", create_tactics)
         return adapter
 
     monkeypatch.setattr(races, "get_adapter", wrapped)

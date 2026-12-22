@@ -10,14 +10,14 @@ from sharpy.managers.core.roles import UnitTask
 from sc2bench_env.backends.sharpy.defense import PlanZoneDefenseSafe
 
 
-def scene(race,kind,role,used=False,constructing=False,enemy_distance=0,health=45,shield=0):
+def scene(race,kind,role,used=False,constructing=False,enemy_distance=0,health=45,shield=0,memory=False):
     def worker(tag):
         return NS(tag=tag,type_id=kind,shield=shield,health=health,is_constructing_scv=False)
     protected,eligible=worker(1),worker(2)
     protected.is_constructing_scv=constructing
     bot=NS(_distance_units_to_pos=lambda units,point:[0 for _ in units])
     workers=Units([protected,eligible],bot)
-    enemy=NS(type_id=U.ZEALOT,is_flying=False,position=Point2((enemy_distance,0)),distance_to=lambda _:enemy_distance)
+    enemy=NS(type_id=U.ZEALOT,is_flying=False,is_memory=memory,position=Point2((enemy_distance,0)),distance_to=lambda _:enemy_distance)
     zone=NS(known_enemy_units=Units([enemy],bot),center_location=Point2((0,0)),
         our_workers=workers,our_wall=lambda:False)
     roles={1:role,2:UnitTask.Gathering};sent=[]
@@ -31,6 +31,12 @@ def scene(race,kind,role,used=False,constructing=False,enemy_distance=0,health=4
     tags=[]
     asyncio.run(act.worker_defence(0,NS(power=20),Point2((0,0)),zone,tags,Units([],None)))
     return roles,sent,tags
+
+
+@pytest.mark.parametrize('race,kind',[(Race.Terran,U.SCV),(Race.Protoss,U.PROBE),(Race.Zerg,U.DRONE)])
+def test_old_ground_sighting_cannot_pull_workers(race,kind):
+    roles,sent,tags=scene(race,kind,UnitTask.Scouting,memory=True,shield=20)
+    assert roles[2]==UnitTask.Gathering and not sent and not tags
 
 
 @pytest.mark.parametrize('race,kind',[(Race.Terran,U.SCV),(Race.Protoss,U.PROBE),(Race.Zerg,U.DRONE)])

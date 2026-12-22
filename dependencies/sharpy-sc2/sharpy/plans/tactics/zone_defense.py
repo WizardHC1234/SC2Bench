@@ -39,6 +39,12 @@ class PlanZoneDefense(ActBase):
             self.zone_seen_enemy[i] = -10
 
     @staticmethod
+    def _current_enemies(enemies: Units) -> Units:
+        # Sharpy merges old sightings into the zone, even on visible ground
+        # for possible burrows. Only this frame's contacts can hold defenders.
+        return enemies.filter(lambda enemy: not enemy.is_memory)
+
+    @staticmethod
     def combat_enemies(enemies: Units) -> Units:
         """Enemy units that justify pulling the army (excludes worker scouts)."""
         if not enemies or not enemies.exists:
@@ -169,7 +175,7 @@ class PlanZoneDefense(ActBase):
             unclaimed.difference_update(zone_tags)
             zone_worker_defenders = zone_defenders_all(self.worker_type)
             zone_defenders = zone_defenders_all.exclude_type(self.worker_type)
-            enemies = zone.known_enemy_units
+            enemies = self._current_enemies(zone.known_enemy_units)
             combat_enemies = self.combat_enemies(enemies)
             worker_only_threat = bool(enemies.exists and not combat_enemies.exists)
 
@@ -204,7 +210,7 @@ class PlanZoneDefense(ActBase):
                 # type keeps hunting enemies far outside the zone and can drag
                 # the whole army into the enemy base after a scout or raid flees.
                 leash = zone.radius * 1.25
-                assaulting_combat = self.combat_enemies(zone.assaulting_enemies)
+                assaulting_combat = self.combat_enemies(self._current_enemies(zone.assaulting_enemies))
 
                 if combat_enemies.exists:
                     enemy_center = combat_enemies.closest_to(zone.center_location).position
@@ -278,7 +284,7 @@ class PlanZoneDefense(ActBase):
     async def worker_defence(
         self, defenders: float, defense_required, enemy_center, zone: "Zone", zone_tags, zone_worker_defenders
     ):
-        ground_enemies: Units = zone.known_enemy_units.not_flying
+        ground_enemies: Units = self._current_enemies(zone.known_enemy_units).not_flying
 
         # Enemy value on same level and not on ramp
         hostiles_inside = 0
