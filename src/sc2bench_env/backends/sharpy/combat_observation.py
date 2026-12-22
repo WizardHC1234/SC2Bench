@@ -23,21 +23,26 @@ def member_zones(members, registry):
     return dict(sorted(counts.items(), key=lambda item: (-item[1], item[0])))
 
 
-def update_regrouping(joining, members, cargo_tags, unit_name):
-    """Track first physical contact with the existing group's core, including cargo."""
+def update_regrouping(joining, members, cargo_tags, unit_name, *, defending_tags=()):
+    """Track first contact with the active mission's core, including cargo."""
     if not joining:
         return {}
+    defending = set(defending_tags)
     positions = {u.tag: (u, u.position) for u in members}
     for u in members:
         for passenger in getattr(u, "passengers", ()) or ():
             if passenger.tag in cargo_tags:
                 positions[passenger.tag] = (passenger, u.position)
+                if u.tag in defending:
+                    defending.add(passenger.tag)
+    # A borrowed unit remains a member, but cannot meet or anchor the column.
     joining.intersection_update(positions)
-    core = [p for tag, (_, p) in positions.items() if tag not in joining]
-    if not core:
-        joining.clear()  # Surviving reinforcements now constitute the group.
+    incoming = joining - defending
+    if not incoming:
         return {}
-    if not joining:
+    core = [p for tag, (_, p) in positions.items() if tag not in joining and tag not in defending]
+    if not core:
+        joining.difference_update(incoming)  # Active survivors form the new core.
         return {}
     # Anchor on an actual member near the median so a straggler cannot
     # acknowledge arrival for an entire column moving behind the group.
@@ -46,7 +51,7 @@ def update_regrouping(joining, members, cargo_tags, unit_name):
     # A wide formation can meet reinforcements along its edge.
     nearby = [p for p in core if p.distance_to(anchor) <= REGROUP_RADIUS]
     counts = Counter()
-    for tag in joining.copy():
+    for tag in incoming:
         unit, position = positions[tag]
         if any(position.distance_to(p) <= REGROUP_RADIUS for p in nearby):
             joining.remove(tag)

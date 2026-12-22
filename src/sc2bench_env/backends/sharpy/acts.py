@@ -859,7 +859,7 @@ class ActCombatMission(ActBase):
         self.units = {str(name): int(count) for name, count in dict(units or {}).items()}
         self._tags: List[int] = []
         self._joining_tags = set()
-        self.regrouping_counts = {}
+        self._regrouping_counts = {}
         self._bound = False
         self.end_reason: Optional[str] = None
         self.failure_reason: Optional[str] = None
@@ -1699,11 +1699,17 @@ class ActCombatMission(ActBase):
         self.peak_loaded_units = max(self.peak_loaded_units, len(cargo_tags & living_tags))
         return Units(free, self.ai), cargo_tags
 
+    @property
+    def regrouping_counts(self) -> Dict[str, int]:
+        # A withdrawal (including Recall) can begin after this frame's count.
+        return {} if self.phase == "withdrawing" else self._regrouping_counts
+
     def _refresh_alive_counts(self, free_units, cargo_tags: set) -> None:
         from sc2bench_env.backends.sharpy.combat_observation import update_regrouping
 
-        self.regrouping_counts = update_regrouping(
+        self._regrouping_counts = update_regrouping(
             self._joining_tags, free_units, cargo_tags, self._platform_name,
+            defending_tags=getattr(self.ai, "bench_emergency_defense_tags", ()),
         )
         counts = {name: 0 for name in self.units}
         cloaked_counts: Dict[str, int] = {}

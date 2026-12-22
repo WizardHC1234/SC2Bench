@@ -73,12 +73,67 @@ def test_borrowed_members_stay_under_defense_control_during_reinforcement():
     assert not any(unit.commands for unit in act.ai.units)
 
 
+@pytest.mark.parametrize("race, kind", [
+    ("terran", U.MARINE), ("protoss", U.STALKER), ("zerg", U.ROACH),
+])
+def test_active_reinforcements_take_over_when_only_defenders_remain(race, kind):
+    act, front, joining = reinforced_attack(race, kind)
+    borrowed = joining[0]
+    act.ai.bench_emergency_defense_tags = {u.tag for u in [*front, borrowed]}
+    assert not frame(act)
+    assert set(act.driven) == {8, 9}
+    assert act.alive_counts == {act._platform_name(kind): 9}
+    assert act.regrouping_counts == {}
+    assert act._joining_tags == {borrowed.tag}
+
+    # Returning from defense, this reinforcement must meet the new front.
+    borrowed.position = front[0].position
+    act.ai.bench_emergency_defense_tags.remove(borrowed.tag)
+    act._refresh_alive_counts(act.ai.units, set())
+    assert act.regrouping_counts == {act._platform_name(kind): 1}
+    borrowed.position = joining[-1].position
+    act._refresh_alive_counts(act.ai.units, set())
+    assert not act._joining_tags
+
+
+def test_passing_borrowed_defenders_is_not_arrival():
+    act, front, joining = reinforced_attack()
+    act.ai.bench_emergency_defense_tags = {u.tag for u in front[:4]}
+    for unit in front[:4]:
+        unit.position = joining[0].position
+    act._refresh_alive_counts(act.ai.units, set())
+    assert act.regrouping_counts == {"marine": 3}
+    assert act._joining_tags == {7, 8, 9}
+
+
+def test_borrowed_carrier_and_passenger_keep_membership_until_released():
+    act, front, joining = reinforced_attack()
+    carrier = UnitStub(10, U.MEDIVAC, position=front[0].position, flying=True,
+                       passengers=joining, cargo_used=len(joining))
+    act.ai.units = Units([*front, carrier], act.ai)
+    act.ai.bench_group0_tags = {carrier.tag}
+    act.sync_membership({"marine": 9, "medivac": 1}, revision=2)
+    act.ai.bench_emergency_defense_tags = {carrier.tag}
+    act._refresh_alive_counts(*act._collect_mission_units())
+    assert act.loaded_counts == {"marine": 3}
+    assert act.alive_counts == {"marine": 9, "medivac": 1}
+    assert act.regrouping_counts == {}
+    assert act._joining_tags == {7, 8, 9, 10}
+    act.ai.bench_emergency_defense_tags.clear()
+    act._refresh_alive_counts(*act._collect_mission_units())
+    assert not act._joining_tags
+
+
 def test_withdrawal_sends_both_cohorts_home(monkeypatch):
     act, front, joining = reinforced_attack()
     _native_combat(act, monkeypatch)
     act.combat.pather.find_influence_ground_path = lambda start, goal, distance: goal
+    act._refresh_alive_counts(act.ai.units, set())
+    assert act.regrouping_counts == {"marine": 3}
     act.update_order("attack", "zone_0", True, 1)
+    assert act.regrouping_counts == {}
     assert not frame(act)
+    assert act.regrouping_counts == {}
     assert all(u.commands == [("move", act.ai.start_location)] for u in front + joining)
 
 
