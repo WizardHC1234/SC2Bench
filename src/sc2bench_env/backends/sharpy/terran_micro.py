@@ -321,9 +321,10 @@ class MicroRavenSupport(MicroStep):
     def unit_solve_combat(self, unit, command):
         if self.move_type in RETREAT:
             return Action(command.position if command.position is not None else self.original_target, False)
-        enemies = [e for e in self.enemies_near_by if visible_enemy(e)]
+        # Structures cannot be targeted or count toward an anti-armor cluster.
+        enemies = [e for e in self.enemies_near_by if visible_enemy(e) and not e.is_structure]
         if unit.energy >= 75 and self.cd_manager.is_ready(unit.tag, AbilityId.EFFECT_INTERFERENCEMATRIX):
-            targets = [e for e in enemies if not e.is_structure and e.distance_to(unit) <= 9
+            targets = [e for e in enemies if e.distance_to(unit) <= 9
                        and (e.is_mechanical or e.is_psionic)
                        and not e.has_buff(BuffId.RAVENSCRAMBLERMISSILE)
                        and self.claimed_until.get(e.tag, 0) <= self.ai.time]

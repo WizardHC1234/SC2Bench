@@ -111,6 +111,28 @@ def test_raven_matrix_ignores_organic_and_structures(monkeypatch):
     assert result.ability is None
 
 
+@pytest.mark.parametrize("unit_count", [0, 1, 2, 3])
+def test_raven_antiarmor_excludes_structures_from_targets_and_cluster(unit_count):
+    missile = AbilityId.EFFECT_ANTIARMORMISSILE
+    buildings = [enemy(i, type_id=UnitTypeId.BARRACKS, is_structure=True) for i in range(2, 5)]
+    troops = [enemy(i) for i in range(5, 5 + unit_count)]
+    for i, troop in enumerate(troops):
+        troop.health = 40 + i
+    raven = UnitStub(1, UnitTypeId.RAVEN, energy=100)
+    micro = build_combat_micro_rules().unit_micros[UnitTypeId.RAVEN]
+    configure(micro, buildings + troops, [missile])
+    used = []
+    micro.cd_manager.used_ability = lambda tag, ability: used.append((tag, ability))
+    result = micro.unit_solve_combat(raven, Action(Point2((10, 10)), False))
+    if unit_count < 3:
+        assert result.ability is None
+        assert not micro.claimed_until and not used
+    else:
+        assert result.ability == missile and result.target is troops[-1]
+        assert set(micro.claimed_until) == {troops[-1].tag}
+        assert used == [(raven.tag, missile)]
+
+
 def test_raven_turret_requires_validated_placement():
     micro = configure(MicroRavenSupport(), [], [AbilityId.BUILDAUTOTURRET_AUTOTURRET])
     unit = UnitStub(1, UnitTypeId.RAVEN, energy=50)
