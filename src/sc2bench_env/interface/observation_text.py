@@ -1089,6 +1089,7 @@ def blocker_text(reason, *, target=None):
         "builder_path_blocked": "no path to the selected building site, retrying placement",
         "build_order_rejected": "SC2 rejected the build order (NotSupported), retrying shortly",
         "no_powered_build_location": "Pylon power at a usable building location",
+        "no_powered_warp_location": "no clear warp-in space found in a powered area",
         "no_tumor_location": "no legal nearby creep tumor placement",
         "no_available_expansion": "an eligible expansion site",
         "expansion_unsafe": "known enemy forces at the selected expansion site",

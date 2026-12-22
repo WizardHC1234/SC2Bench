@@ -78,6 +78,23 @@ def home_warp_point(ai):
     return None
 
 
+def _alternate_warp_points(ai):
+    """Sample across ready power fields when the home anchor is congested."""
+    home = getattr(ai, "bench_group0_home_point", None) or getattr(ai, "start_location", None)
+    if home is None:
+        return
+    pylons = sorted((p.position for p in ai.structures(UnitTypeId.PYLON).ready),
+                    key=lambda p: p.distance_to(home))
+    combat = getattr(ai, "bench_combat_tags", set()) or set()
+    outbound = [u.position for u in ai.units if u.tag in combat]
+    # Visit each field before trying another position in a crowded field.
+    for offset in ((3, 0), (-3, 0), (0, 3), (0, -3), (3, 3), (-3, -3), (-3, 3), (3, -3)):
+        for pylon in pylons:
+            candidate = pylon.offset(offset)
+            if all(candidate.distance_to(other) > 15 for other in outbound):
+                yield candidate
+
+
 async def clear_warp_placement(ai, ability, point):
     """Native terrain/power placement plus live and same-frame unit space."""
     frame = getattr(getattr(ai, 'state', None), 'game_loop', 0)
@@ -97,13 +114,22 @@ async def clear_warp_placement(ai, ability, point):
         return (all(candidate.distance_to(u.position) > float(u.radius) + .75 for u in ground)
                 and all(candidate.distance_to(other) >= 1.5 for other in reserved))
 
-    placement = await ai.find_placement(ability, near=point, max_distance=8,
-                                       random_alternative=False, placement_step=1)
-    if placement is None or clear(placement):
-        return placement
-    candidates = [point.offset((x,y)) for x in range(-8,9,2) for y in range(-8,9,2)
-                  if x*x+y*y<=64 and clear(point.offset((x,y)))]
-    candidates.sort(key=lambda p:p.distance_to(point))
+    candidates = []
+    if point is not None:
+        placement = await ai.find_placement(ability, near=point, max_distance=8,
+                                           random_alternative=False, placement_step=1)
+        if placement is not None:
+            if clear(placement):
+                return placement
+            candidates = [point.offset((x,y)) for x in range(-8,9,2) for y in range(-8,9,2)
+                          if x*x+y*y<=64 and clear(point.offset((x,y)))]
+            candidates.sort(key=lambda p:p.distance_to(point))
+    # One bounded native query for the local alternatives and other Pylons.
+    for candidate in _alternate_warp_points(ai):
+        if candidate not in candidates and clear(candidate):
+            candidates.append(candidate)
+            if len(candidates) >= 96:
+                break
     if not candidates:
         return None
     allowed = await ai.can_place(ai._game_data.abilities[ability.value], candidates)
@@ -263,9 +289,6 @@ class ActGatewayTrain(ActBase):
             self.waiting_reason = "warpgate_cooldown"
             return False
         point = home_warp_point(self.ai)
-        if point is None:
-            self.waiting_reason = "no_powered_warp_location"
-            return False
         if not self.ai.can_afford(self.unit_type):
             self.waiting_reason = _unit_resource_waiting(self.ai, self.unit_type)
             return False

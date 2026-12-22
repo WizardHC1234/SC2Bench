@@ -130,6 +130,38 @@ def test_warp_location_retry_expires_without_using_unseen_enemies():
     assert choose() == point and not ai._bench_rejected_warps
 
 
+@pytest.mark.parametrize("hint", ["occupied", "missing", "no_anchor"])
+def test_warp_alternatives_cover_other_pylons_in_one_query(hint):
+    ability = A.WARPGATETRAIN_STALKER
+    home, alternate, outbound = (Point2((x, 30)) for x in (10, 30, 60))
+    pylons = []
+    for tag, pos in enumerate([home, alternate, outbound]):
+        pylon = unit(tag, U.PYLON)
+        pylon.position = pos
+        pylons.append(pylon)
+    army = NS(tag=7, is_flying=False, position=outbound, radius=.5)
+    ai = inventory(army, structures=pylons)
+    ai.bench_combat_tags = {army.tag}
+    ai.start_location = home
+    ai._game_data = NS(abilities={ability.value: object()})
+    ai.find_placement = AsyncMock(return_value=home if hint == "occupied" else None)
+    ai._bench_warp_positions = (0, [home, alternate.offset((3, 0))])
+    ai.can_place = AsyncMock(side_effect=lambda _, ps: [p.distance_to(alternate) <= 5 for p in ps])
+    point = None if hint == "no_anchor" else home
+    chosen = asyncio.run(warp.clear_warp_placement(ai, ability, point))
+    assert chosen is not None and chosen.distance_to(alternate) <= 5
+    ai.can_place.assert_awaited_once()
+    candidates = ai.can_place.await_args.args[1]
+    assert all(p.distance_to(outbound) > 15 for p in candidates)
+    assert all(p.distance_to(r) >= 1.5 for p in candidates for r in ai._bench_warp_positions[1])
+
+
+def test_warp_blocker_reports_space_and_power_separately_from_producer_power():
+    from sc2bench_env.interface.observation_text import blocker_text
+    assert blocker_text("no_powered_warp_location") == "no clear warp-in space found in a powered area"
+    assert blocker_text("unpowered") == "compatible production or research buildings have no Pylon power"
+
+
 @pytest.mark.parametrize("target,command", [
     ("stalker", "WARPGATETRAIN_STALKER"), ("adept", "TRAINWARP_ADEPT"),
     ("high_templar", "WARPGATETRAIN_HIGHTEMPLAR"),

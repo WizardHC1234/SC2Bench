@@ -7,7 +7,8 @@ from tests.helpers.drive import drive
 pytestmark = sc2_required
 
 
-def test_warp_in_recovers_from_a_rejected_point(monkeypatch, tmp_path):
+@pytest.mark.parametrize("blocked", ["rejected", "no_local_placement"])
+def test_warp_in_recovers_from_a_rejected_point(monkeypatch, tmp_path, blocked):
     from sc2.ids.unit_typeid import UnitTypeId as U
     from sc2.ids.ability_id import AbilityId as A
     from sc2bench_env import Environment, EpisodeConfig
@@ -30,10 +31,10 @@ def test_warp_in_recovers_from_a_rejected_point(monkeypatch, tmp_path):
             original = ai.find_placement
 
             async def suggested(ability, *args, **kwargs):
-                # Force only the first-choice hint. SC2 validates both the
-                # attempted warp and the alternative point selected on retry.
+                # Only force the primary hint. SC2 validates alternative sites
+                # and performs the actual warp-in.
                 if ability == A.WARPGATETRAIN_STALKER:
-                    return state["blocked"]
+                    return state["blocked"] if blocked == "rejected" else None
                 return await original(ability, *args, **kwargs)
 
             monkeypatch.setattr(ai, "find_placement", suggested)
@@ -49,6 +50,6 @@ def test_warp_in_recovers_from_a_rejected_point(monkeypatch, tmp_path):
         _, feedback, _, _ = drive(env, [{"name": "train", "arguments": {"target": "stalker", "count": 1}}, _wait(20)])
         assert feedback.receipts and feedback.receipts[0].result == "accepted", feedback
         assert state["ready"] == 1, (state, failures)
-        assert len(failures) == 1, failures
+        assert len(failures) == (1 if blocked == "rejected" else 0), failures
     finally:
         env.close()
