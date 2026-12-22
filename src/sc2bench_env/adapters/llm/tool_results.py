@@ -5,7 +5,7 @@ from __future__ import annotations
 from typing import Any, Mapping, Sequence
 
 from sc2bench_env.interface.observation_text import (
-    army_order_text, clear_search_lines, combat_phase_text, recent_contact_text,
+    army_order_text, clear_search_lines, combat_phase_text, paused_order_text, recent_contact_text,
     dispatch_status, facility_label, group_position_lines, home_contact_text, production_queue_line, time_clock,
 )
 
@@ -501,8 +501,12 @@ def _render_army_state(result: Mapping[str, Any]) -> str:
             lines.append(f"  Home rally target: {_display_value(row.get('target'))}; not an observed unit location")
             if contact := home_contact_text(row):
                 lines.append(f"  Contact: {contact}")
+        elif row.get("phase") == "recall_pending":
+            lines.append("  Return requested, Nexus Recall pending")
         elif row.get("phase") == "withdrawing":
             lines.append("  Current activity: withdrawing to home")
+        elif paused := paused_order_text(row):
+            lines.append(f"  Current order: {paused}")
         elif holding_after_attack:
             lines.append(
                 f"  Current activity: holding at {_display_value(row.get('target'))}"

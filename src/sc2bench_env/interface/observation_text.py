@@ -203,9 +203,17 @@ def army_order_text(style, target):
     return f"{value(style)} {value(target)}"
 
 
+def paused_order_text(row):
+    """A borrowed group keeps its order but has no members free to carry it out."""
+    defenders = row.get("auto_defense_units")
+    if defenders and defenders == row.get("alive"):
+        return f"{army_order_text(row.get('style'), row.get('target'))}; paused for automatic defense"
+    return None
+
+
 def clear_search_lines(row):
     search = row.get("search")
-    if row.get("phase") == "withdrawing" or not isinstance(search, dict):
+    if not isinstance(search, dict) or row.get("phase") in {"withdrawing", "recall_pending"} or paused_order_text(row):
         return []
     detail = []
     if search.get("target_kind"):
@@ -286,6 +294,8 @@ def combat_lines(groups):
             lines.append("  Return requested, Nexus Recall pending")
         elif row.get("phase") == "withdrawing":
             lines.append("  Current activity: withdrawing to home")
+        elif paused := paused_order_text(row):
+            lines.append(f"  Current order: {paused}")
         elif holding_after_attack:
             lines.append(f"  Current activity: holding at {value(row.get('target'))}")
             if "holding_seconds" in row:
@@ -413,15 +423,18 @@ def brief_combat_lines(groups):
         nearest = None if row.get("members_by_zone") else row.get("nearest_zone")
         withdrawing = row.get("phase") == "withdrawing"
         pending = row.get("phase") == "recall_pending"
+        paused = paused_order_text(row) if group != "group_0" else None
         if pending:
             header = f"{group}: return requested, Nexus Recall pending"
         elif withdrawing:
             header = f"{group}: withdrawing to home"
+        elif paused:
+            header = f"{group}: {paused}"
         elif holding_after_attack:
             header = f"{group}: defend {target}; holding_after_attack"
         if nearest and (withdrawing or nearest != row.get("target")):
             header += f"; near {value(nearest)}"
-        if not withdrawing and not pending:
+        if not withdrawing and not pending and not paused:
             if holding_after_attack and "holding_seconds" in row:
                 header += f"; holding {value(row.get('holding_seconds'))} s"
             elif not holding_after_attack and group != "group_0" and "order_seconds" in row:
@@ -715,11 +728,17 @@ def brief_available_target_lines(data):
 
 def dispatch_status(data, assigned, render_counts=counts):
     home = data.get("home_defense")
+    outside = data.get("outside_pool")
     if home and home == assigned:
         return f"Unavailable from group_0 (assigned to automatic defense): {render_counts(assigned)}"
+    if outside and outside == assigned:
+        return f"Unavailable from group_0 (ungrouped): {render_counts(assigned)}"
     line = f"Unavailable from group_0: {render_counts(assigned)}"
     if home:
         line += f" | Of these, assigned to automatic defense outside groups: {render_counts(home)}"
+    if outside:
+        label = "Other ungrouped" if home else "Of these, ungrouped"
+        line += f" | {label}: {render_counts(outside)}"
     return line
 
 
@@ -1499,11 +1518,13 @@ def section(key, data, *, production_priority=None, buildings=None, training=Non
             rows.append(view)
         return table(rows, columns)
     if key == "own_forces":
-        names = {"workers": "Living workers", "army": "Living army", "assigned": "Unavailable from group_0",
+        names = {"workers": "Living workers", "army": "Living army",
                  "free": "Available for dispatch from home pool",
-                 "home_defense": "Assigned to automatic defense outside groups",
                  "bunker_garrison": "Bunker garrison"}
-        return [f"{names.get(name, label(name))}: {counts(item)}" for name, item in data.items()]
+        return [
+            dispatch_status(data, item) if name == "assigned" else f"{names.get(name, label(name))}: {counts(item)}"
+            for name, item in data.items() if name not in {"home_defense", "outside_pool"}
+        ]
     if key == "structures":
         columns = [("Object ID", "id"), ("Type", "type")]
         if any(row.get("morphing_to") for row in data):

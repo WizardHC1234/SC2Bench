@@ -21,17 +21,61 @@ from sc2bench_env.runtime.observation_builder import (
 from tests.unit.test_combat_execution import UnitStub
 
 
+def army_views(row, race="terran"):
+    from sc2bench_env.adapters.llm.tool_results import render_tool_result
+    from sc2bench_env.interface.observations import render_observation_text
+    from sc2bench_env.runtime.query_tools import query_army_state
+
+    data = {"game": {"race": race}, "combat": {"group_1": row}}
+    query = query_army_state(data)
+    return (platform_messages("contract", data)[1]["content"], render_observation_text(data),
+            render_tool_result("query_army_state", query))
+
+
+@pytest.mark.parametrize("race,unit", [("terran", "marine"), ("protoss", "stalker"), ("zerg", "mutalisk")])
+@pytest.mark.parametrize("style", ["attack", "defend", "clear"])
+def test_whole_group_on_automatic_defense_pauses_order_only_in_text(race, unit, style):
+    row = {"style": style, "target": "zone_12", "status": "active", "nearest_zone": "zone_2",
+           "phase": "searching" if style == "clear" else "executing", "order_seconds": 30,
+           "alive": {unit: 14}, "auto_defense_units": {unit: 14}}
+    if style == "clear":
+        row["search"] = {"target_kind": "visible_structure", "parties": [{"units": 14, "zone": "zone_11"}]}
+    before = deepcopy(row)
+    for text in army_views(row, race):
+        assert text.count("paused for automatic defense") == 1
+        assert ("clear -> zone_12" if style == "clear" else f"{style} zone_12") in text
+        assert "zone_2" in text and "executing" not in text and "searching" not in text
+        assert "order active" not in text and "— active" not in text
+        assert "Search:" not in text and "zone_11" not in text
+    assert row == before
+    row["auto_defense_units"] = {unit: 13}
+    for text in army_views(row, race):
+        assert "paused" not in text
+        assert f"assigned to automatic defense: {unit} 13" in text
+    row.pop("auto_defense_units")
+    assert row["phase"] in army_views(row, race)[0]
+
+
+def test_full_automatic_defense_does_not_override_recall_request():
+    row = {"style": "attack", "target": "zone_12", "phase": "recall_pending",
+           "alive": {"stalker": 2}, "auto_defense_units": {"stalker": 2},
+           "recall": {"status": "pending", "waiting_for": "automatic_defense"}}
+    for text in army_views(row, "protoss"):
+        assert "Nexus Recall pending" in text and "paused" not in text and "zone_12" not in text
+
+
 @pytest.mark.parametrize("style", ["attack", "clear", "defend"])
 def test_withdrawing_group_does_not_advertise_an_obsolete_destination(style):
     from sc2bench_env.adapters.llm.tool_results import _render_army_state
     groups = {"group_1": {
         "style": style, "phase": "withdrawing", "target": "zone_13", "nearest_zone": "zone_4",
         "order_seconds": 50, "search": {"target_kind": "visible_structure"}, "alive": {"marine": 2},
+        "auto_defense_units": {"marine": 2},
     }}
     brief = "\n".join(brief_combat_lines(groups))
     assert "withdrawing to home; near zone_4" in brief
     for text in (brief, "\n".join(combat_lines(groups)), _render_army_state({"groups": groups})):
-        assert "withdrawing to home" in text
+        assert "withdrawing to home" in text and "paused" not in text
         assert "zone_13" not in text and "Search:" not in text and "50 s" not in text
 
 
@@ -137,6 +181,7 @@ def test_home_defense_reports_only_unavailable_non_mission_members(race, unit, m
     snapshot = read_snapshot(ai, adapter)[0]
     data = own_forces_view(snapshot, manager).to_dict()
     assert data["home_defense"] == {unit: 1}
+    assert "outside_pool" not in data
     assert data["assigned"] == {unit: 2} and data["free"] == {unit: 1}
     for text in ("\n".join(brief_forces_lines(data, race=race)), _render_army_state({"own_forces": data})):
         assert "assigned to automatic defense outside groups" in text
@@ -144,10 +189,42 @@ def test_home_defense_reports_only_unavailable_non_mission_members(race, unit, m
     data = own_forces_view(read_snapshot(ai, adapter)[0], manager).to_dict()
     assert data["assigned"] == data["home_defense"] == {unit: 2}
     assert "Unavailable from group_0 (assigned to automatic defense)" in "\n".join(brief_forces_lines(data, race=race))
+    ai.bench_emergency_defense_tags.remove(2)
+    data = own_forces_view(read_snapshot(ai, adapter)[0], manager).to_dict()
+    assert data["home_defense"] == data["outside_pool"] == {unit: 1}
+    assert data["free"] == {unit: 1}
+    assert f"Other ungrouped: {unit} x1" in _render_army_state({"own_forces": data})
     ai.bench_emergency_defense_tags.clear()
     snapshot = read_snapshot(ai, adapter)[0]
-    assert "home_defense" not in own_forces_view(snapshot, manager).to_dict()
-    assert snapshot.info["outside_pool"] == {unit: 2}
+    data = own_forces_view(snapshot, manager).to_dict()
+    assert "home_defense" not in data
+    assert snapshot.info["outside_pool"] == data["outside_pool"] == {unit: 2}
+    assert f"Unavailable from group_0 (ungrouped): {unit} 2" in brief_forces_lines(data, race=race)
+
+
+@pytest.mark.parametrize("race,unit", [("terran", "viking"), ("protoss", "colossus"), ("zerg", "roach")])
+def test_ungrouped_units_are_a_subset_of_unavailable_in_brief_and_query(race, unit):
+    from sc2bench_env.adapters.llm.tool_results import render_tool_result
+    from sc2bench_env.interface.observations import render_observation_text
+    from sc2bench_env.runtime.query_tools import query_army_state
+
+    snapshot = BackendSnapshot(units={unit: 3}, info={
+        "unavailable_army": {unit: 2}, "outside_pool": {unit: 1},
+    })
+    groups = {"group_0": {"alive": {unit: 1}}, "group_1": {"alive": {unit: 1}}}
+    forces = own_forces_view(snapshot, NS(race=race, active_demands=lambda: []), combat=groups)
+    data = {"game": {"race": race}, "combat": groups, "own_forces": forces.to_dict()}
+    assert forces.free == {unit: 1} and forces.assigned == {unit: 2}
+    query = query_army_state(data, groups=["group_0"])
+    assert query["own_forces"]["outside_pool"] == {unit: 1}
+    brief = platform_messages("contract", data)[1]["content"]
+    detail = render_tool_result("query_army_state", query)
+    assert f"Available for deployment: {unit} 1" in brief
+    assert f"Available from group_0: {unit} x1" in detail
+    for text, prefix in ((brief, ""), (render_observation_text(data), ""), (detail, "x")):
+        assert text.count("ungrouped") == 1
+        assert f"Unavailable from group_0: {unit} {prefix}2 | Of these, ungrouped: {unit} {prefix}1" in text
+        assert "automatic defense" not in text
 
 
 def test_auto_defense_survives_compaction_and_reaches_actual_model_text():
