@@ -71,6 +71,12 @@ def test_feedback_loop_full_session_and_saved_analysis(tmp_path, capsys, race, w
             assert specs["train"]["parameters"]["properties"]["count"]["minimum"] == 1
             assert "Call advance as the only tool in a reply" in specs["advance"]["description"]
             assert "after reviewing the current plan" in specs["advance"]["description"]
+            timing = (
+                "Consider how quickly the situation may change when choosing the interval. "
+                "Shorter intervals allow earlier responses to enemy contact, losses, and reinforcement needs."
+            )
+            assert timing not in system
+            assert [name for name, spec in specs.items() if timing in spec["description"]] == ["advance"]
             return reply("query_unit_data", {"race": race, "names": [worker]}, "Check the worker cost.")
         if len(seen) == 2:
             assert seen[-1][-1]["role"] == "tool"

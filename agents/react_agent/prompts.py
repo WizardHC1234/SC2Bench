@@ -64,7 +64,9 @@ def gameplay_tool_schemas(specs):
         if function["name"] == "advance":
             function["description"] = (
                 "Submit all staged actions and advance the game by up to the specified duration. "
-                "Call advance as the only tool in a reply after reviewing the current plan."
+                "Call advance as the only tool in a reply after reviewing the current plan. "
+                "Consider how quickly the situation may change when choosing the interval. "
+                "Shorter intervals allow earlier responses to enemy contact, losses, and reinforcement needs."
             )
     return schemas
 
