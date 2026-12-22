@@ -125,3 +125,35 @@ def test_recovery_keeps_the_future_townhall_footprint_clear():
     result=combat.legal_deployment_action(tank,Action(None,False,A.SIEGEMODE_SIEGEMODE),Point2((12,10)))
     assert result.position is not None
     assert not overlaps_townhall_site(result.position,combat.rules.reserved_base_center,tank.radius)
+
+
+@pytest.mark.parametrize("release", ["move", "unsiege", "attack", "retreat", "opening"])
+def test_pinned_tank_does_not_repeat_failed_siege_and_dropped_move(release):
+    combat, tank, neighbor = scene([failure()])
+    # A deployed neighbor overlaps the tank. The only clear exit is in
+    # the same direction as the move that SC2 silently dropped.
+    goal = Point2((16, 10))
+    combat.rules.boundary = lambda p: p.x > 11 and abs(p.y - 10) < .5
+    combat.ai.time = 10
+    siege = Action(None, False, A.SIEGEMODE_SIEGEMODE)
+    solve = lambda proposal: combat.legal_deployment_action(tank, proposal, goal)
+    assert solve(siege).position.x > 11
+    combat.ai.state.action_errors = []
+    combat.ai._units_previous_map = {tank.tag: NS(position=tank.position, orders=[])}
+    for i in range(1, 22):
+        combat.ai.time = 10 + i * .45
+        assert isinstance(solve(siege), NoAction)
+    if release == "opening":
+        combat.rules.boundary = lambda p: p.x <= 10
+        combat.ai.time += 3
+        assert solve(siege).position.x <= 10
+        return
+    command = siege
+    if release == "move":
+        tank.position = Point2((14, 10))
+    elif release == "unsiege":
+        neighbor.type_id = U.SIEGETANK
+    else:
+        command = Action(goal, release == "attack")
+    assert solve(command) is command
+    assert not combat.ai._bench_siege_relocations

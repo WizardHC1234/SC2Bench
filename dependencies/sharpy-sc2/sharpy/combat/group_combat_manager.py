@@ -1,4 +1,4 @@
-from typing import List, Dict, Optional, Union
+from typing import List, Dict, NamedTuple, Optional, Union
 
 from sharpy.combat import *
 from sharpy.general.extended_power import ExtendedPower
@@ -16,6 +16,12 @@ import numpy as np
 from sklearn.cluster import DBSCAN
 
 ignored = {UnitTypeId.MULE, UnitTypeId.LARVA, UnitTypeId.EGG, UnitTypeId.INTERCEPTOR}
+
+
+class _PinnedDeployment(NamedTuple):
+    origin: Point2
+    dropped_goal: Point2
+    recheck_at: float
 
 
 class GroupCombatManager(ManagerBase, ICombatManager):
@@ -265,6 +271,20 @@ class GroupCombatManager(ManagerBase, ICombatManager):
         if not failed and point is None:
             return action
         radius = float(unit.radius)
+        def pinned():
+            return any(other.tag != unit.tag and other.type_id == UnitTypeId.SIEGETANKSIEGED
+                       and unit.distance_to(other.position) < radius + other.radius
+                       for other in self.ai.all_own_units)
+
+        stalled = None
+        if isinstance(point, _PinnedDeployment):
+            if unit.distance_to(point.origin) > .5 or not pinned():
+                relocations.pop(unit.tag, None)
+                return action
+            if self.ai.time < point.recheck_at:
+                return NoAction()
+            stalled, point, failed = point.dropped_goal, None, True
+            relocations.pop(unit.tag, None)
         obstacles = [other for other in list(self.ai.all_own_units) + list(self.ai.all_enemy_units)
                      if other.tag != unit.tag and not other.is_flying
                      and not getattr(other, 'is_memory', False)]
@@ -279,7 +299,6 @@ class GroupCombatManager(ManagerBase, ICombatManager):
                            for other in obstacles)
         # The path grid can stay connected while SC2 drops a move in a crowd.
         # Try a different direction only if both native observations are idle.
-        stalled = None
         if point is not None and unit.distance_to(point) > .5 and not unit.orders:
             previous = getattr(self.ai, '_units_previous_map', {}).get(unit.tag)
             if previous is not None and not previous.orders and unit.distance_to(previous.position) < .05:
@@ -315,6 +334,10 @@ class GroupCombatManager(ManagerBase, ICombatManager):
                 goal = objective.position if isinstance(objective, Unit) else objective
                 point = min(candidates, key=lambda p: p.distance_to(goal)) if goal is not None else candidates[0]
                 relocations[unit.tag] = point
+            elif stalled is not None and pinned():
+                # A dropped move with no other exit leaves the rejected footprint
+                # unchanged. Allow normal fire while waiting for space to open.
+                relocations[unit.tag] = _PinnedDeployment(unit.position, stalled, self.ai.time + 2)
         if point is not None:
             if unit.distance_to(point) > .5:
                 return Action(point, False)
