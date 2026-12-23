@@ -27,7 +27,7 @@ from agents.react_agent.agent import DEFAULT_TEMPERATURE
 from agents.react_agent.prompts import add_guidance_argument, guidance_settings
 from agents.llm_agent.agent import CONVERSATION_MODES
 from agents.llm_agent.client import make_llm_call
-from agents.llm_agent.config import parse_temperature, positive_float, positive_int
+from agents.llm_agent.config import DEFAULT_MODEL, parse_temperature, positive_float, positive_int
 from agents.llm_agent.prompts import MAX_TOOL_ROUNDS
 from agents.run_suite import (
     LAUNCH_ATTEMPTS,
@@ -76,7 +76,7 @@ def main(argv=None) -> int:
     try:
         if args.model_key is None:
             args.model_key = json.loads(args.config.read_text(encoding="utf-8-sig")).get(
-                "default_model_key", "deepseek-v4-flash")
+                "default_model_key", DEFAULT_MODEL)
         model = load_model(args.config, args.model_key)
         suite = BenchmarkSuite.load(args.suite)
         if trigger:

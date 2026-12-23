@@ -83,7 +83,7 @@ def test_shared_tokenizer_compaction_usage_and_resume_end_to_end(tmp_path, reaso
     try:
         dry = subprocess.run(command + ["--dry-run"], cwd=root, capture_output=True, text=True, timeout=30)
         assert dry.returncode == 0, dry.stderr
-        assert json.loads(dry.stdout)["temperature"] == .2
+        assert json.loads(dry.stdout)["temperature"] == 0.0
         assert not record.exists()
         result = subprocess.run(command, cwd=root, capture_output=True, text=True, timeout=90)
         assert result.returncode == 0, result.stdout + result.stderr
@@ -100,8 +100,8 @@ def test_shared_tokenizer_compaction_usage_and_resume_end_to_end(tmp_path, reaso
         assert all("tools" not in r and "tool_choice" not in r for r in summary_calls)
         assert all(r.get("tools") for r in received if limit_key not in r)
         assert report["run_settings"]["thinking"] is bool(reasoning_effort)
-        assert report["run_settings"]["temperature"] == .2
-        assert all(r["temperature"] == .2 for r in received)
+        assert report["run_settings"]["temperature"] == 0.0
+        assert all(r["temperature"] == 0.0 for r in received)
         assert report["run_settings"]["reasoning_effort"] == reasoning_effort
         if reasoning_effort:
             assert all(r["reasoning_effort"] == reasoning_effort for r in received)

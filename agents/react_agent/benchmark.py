@@ -40,7 +40,7 @@ from agents.react_agent.token_counting import (
 )
 from agents.react_agent.agent import DEFAULT_TEMPERATURE
 from agents.react_agent.prompts import add_guidance_argument, guidance_settings
-from agents.llm_agent.config import parse_temperature
+from agents.llm_agent.config import DEFAULT_MODEL, parse_temperature
 from agents.llm_agent.prompts import MAX_TOOL_ROUNDS as DEFAULT_TOOL_ROUNDS
 from agents.llm_agent.skills import AVAILABLE_SKILLS, load_skill, skill_race
 from agents.react_agent.compacting_agent import RECOVERY_INSTRUCTION, RECOVERY_SYSTEM, SUMMARY_INSTRUCTION
@@ -336,10 +336,10 @@ def main(argv=None):
     except (OSError, ValueError, TypeError) as error:
         parser.error(str(error))
     if args.model_key is None:
-        args.model_key = json.loads(args.config.read_text(encoding="utf-8-sig")).get("default_model_key", "deepseek-v4-flash")
+        args.model_key = json.loads(args.config.read_text(encoding="utf-8-sig")).get("default_model_key", DEFAULT_MODEL)
     model = dict(load_model(args.config, args.model_key))
     model["temperature"] = args.temperature
-    temperature = model.get("temperature", .2)
+    temperature = model["temperature"]
     if type(temperature) not in (int, float) or not math.isfinite(temperature) or temperature < 0:
         parser.error("temperature must be a finite nonnegative number")
     try:
@@ -389,7 +389,7 @@ def main(argv=None):
                           "backend": args.backend,
                           "schedule": "repetition_major; native rolling queue; failed task appended unchanged",
                           "max_attempts_per_task": args.max_attempts_per_task,
-                          "model": model["model_name"], "temperature": model.get("temperature", .2),
+                          "model": model["model_name"], "temperature": model["temperature"],
                           "thinking": reasoning["thinking_requested"], "reasoning_effort": reasoning["reasoning_effort"],
                           "reference_counter": reference_counter_info(),
                           "trigger_tokens": TRIGGER_TOKENS, "keep_recent_decisions": KEEP_RECENT_DECISIONS,
@@ -410,7 +410,7 @@ def main(argv=None):
                 "implementation": "agents.react_agent.compacting_agent.CompactingReActAgent",
                 "model_requested": model["model_name"], "settings": {
                     "backend": args.backend,
-                    "temperature": model.get("temperature", .2), "thinking": reasoning["thinking_requested"],
+                    "temperature": model["temperature"], "thinking": reasoning["thinking_requested"],
                     "reasoning_effort": reasoning["reasoning_effort"], "direct_http": args.direct_http, "skill": skill_settings["skill"],
                     "conversation_mode": "full_session", "api_timeout": args.api_timeout, "max_api_attempts": args.api_attempts,
                     "api_retry_delay_seconds": 1, "max_consecutive_rejections": 3,
@@ -451,7 +451,7 @@ def main(argv=None):
         atomic_json(HERE / "protocol.json", {
             "backend": args.backend, "suite_sha256": suite.sha256,
             "agent_source_sha256": metadata["agent_source_sha256"],
-            "model": model["model_name"], "temperature": model.get("temperature", .2),
+            "model": model["model_name"], "temperature": model["temperature"],
             "thinking": reasoning["thinking_requested"], "reasoning_effort": reasoning["reasoning_effort"],
             "direct_http": args.direct_http, "trigger_tokens": TRIGGER_TOKENS,
             "terran_formation_modes": formation_modes,

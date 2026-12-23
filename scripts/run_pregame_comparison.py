@@ -19,6 +19,7 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
+from agents.llm_agent.config import DEFAULT_MODEL, DEFAULT_TEMPERATURE
 from agents.react_agent.benchmark import atomic_json, coordinator_lock
 from agents.react_agent.benchmark_runtime import reasoning_options
 from agents.react_agent.prompts import add_guidance_argument, guidance_settings
@@ -36,12 +37,12 @@ def parser():
     result = argparse.ArgumentParser(description=__doc__)
     result.add_argument("--record-dir", type=Path, required=True)
     result.add_argument("--config", type=Path, default=ROOT / "agents/config.json")
-    result.add_argument("--model-key", default="deepseek-v4.1-flash")
+    result.add_argument("--model-key", default=DEFAULT_MODEL)
     result.add_argument("--suite", type=Path, default=ROOT / "benchmarks/kairos_tvt_200.json")
     result.add_argument("--tokenizer-dir", help=argparse.SUPPRESS)
     result.add_argument("--max-parallel", type=int, default=10)
     result.add_argument("--max-attempts-per-task", type=int, default=10)
-    result.add_argument("--temperature", type=float, default=.2)
+    result.add_argument("--temperature", type=float, default=DEFAULT_TEMPERATURE)
     result.add_argument("--trigger-tokens", type=int, default=DEFAULT_TRIGGER_TOKENS)
     add_guidance_argument(result)
     result.add_argument("--keep-recent-decisions", type=int, default=4)

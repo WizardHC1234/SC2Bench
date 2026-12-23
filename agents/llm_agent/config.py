@@ -11,10 +11,10 @@ from pathlib import Path
 
 DEFAULT_API_KEY = "EMPTY"
 DEFAULT_API_BASE_URL = "https://api.deepseek.com"
-DEFAULT_MODEL = "deepseek-v4-flash"
+DEFAULT_MODEL = "deepseek-v4.1-flash"
 _MODEL_CONFIG_PATH = Path(__file__).resolve().parents[1] / "config.json"
 
-DEFAULT_TEMPERATURE = 0.5
+DEFAULT_TEMPERATURE = 0.0
 
 SAFE_API_ERROR_TYPES = frozenset({
     "HTTPError", "URLError", "TimeoutError", "ConnectionError", "OSError",

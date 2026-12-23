@@ -26,11 +26,11 @@ ReAct 默认关闭 `Strategic guidance`。需要时用 `--strategic-guidance` �
 
 ```powershell
 .\venv\Scripts\python.exe -m agents.react_agent --help
-.\venv\Scripts\python.exe -m agents.react_agent --model-key deepseek-v4-flash --opponent hard --enemy-style rush --dry-run
-.\venv\Scripts\python.exe -m agents.react_agent --model-key deepseek-v4-flash --opponent hard --enemy-style rush
+.\venv\Scripts\python.exe -m agents.react_agent --model-key deepseek-v4.1-flash --opponent hard --enemy-style rush --dry-run
+.\venv\Scripts\python.exe -m agents.react_agent --model-key deepseek-v4.1-flash --opponent hard --enemy-style rush
 ```
 
-`--model-key` 复用 `agents/config.json` 中的模型配置；不传时使用现有 `llm_agent` 的模型环境变量及默认配置。ReAct 的单局、Suite 和 benchmark 入口默认使用统一温度 `0.2`，不读取模型条目中可能不同的温度；其他温度须通过 `--temperature` 显式指定。`--thinking` / `--no-thinking` 可以覆盖所选配置的 Thinking 设置。
+`--model-key` 复用 `agents/config.json` 中的模型配置；不传时使用现有 `llm_agent` 的模型环境变量及默认配置。ReAct 的单局、Suite 和 benchmark 入口默认使用统一温度 `0.0`，不读取模型条目中可能不同的温度；其他温度须通过 `--temperature` 显式指定。`--thinking` / `--no-thinking` 可以覆盖所选配置的 Thinking 设置。
 
 未显式选择模型时，地址、密钥和模型名按 `LLM_*` 环境变量 → 本地 `agents/config.json` 的 `default_model_key` 所选条目 → 公共默认值的顺序解析。该回退不改变温度和 Thinking 的原有规则。本地配置不提交，公开格式参考 `agents/config.example.json`。
 
@@ -50,7 +50,7 @@ ReAct 默认关闭 `Strategic guidance`。需要时用 `--strategic-guidance` �
 .\venv\Scripts\python.exe scripts/run_react_suite.py --quiet
 ```
 
-Suite 入口默认读取配置中的 `default_model_key`；公开示例未设置该字段时使用 `deepseek-v4-flash` 条目。默认温度为 `0.2`，可通过 `--temperature` 显式指定。`--max-tool-rounds` 默认 24，实际取值会写入 dry-run 输出和 Agent metadata。默认记录目录为 `records/react_agent/example/`；更换模型或实验配置时使用新的 `--record-dir`。
+Suite 入口默认读取配置中的 `default_model_key`；公开示例未设置该字段时使用 `deepseek-v4.1-flash` 条目。默认温度为 `0.0`，可通过 `--temperature` 显式指定。`--max-tool-rounds` 默认 24，实际取值会写入 dry-run 输出和 Agent metadata。默认记录目录为 `records/react_agent/example/`；更换模型或实验配置时使用新的 `--record-dir`。
 
 ## 模块职责与可选接口
 
@@ -78,7 +78,7 @@ Suite 入口默认读取配置中的 `default_model_key`；公开示例未设置
 ```bash
 python scripts/run_react_benchmark.py --model-key deepseek-v4.1-flash \
   --suite benchmarks/react_example.json --record-dir records/my_run \
-  --temperature 0.2 --max-parallel 10 --direct-http
+  --temperature 0.0 --max-parallel 10 --direct-http
 
 python scripts/analyze_react_benchmark.py --record-dir records/my_run
 ```
@@ -118,7 +118,7 @@ records/my_run/
 ```bash
 python scripts/run_react_benchmark.py --model-key deepseek-v4.1-flash \
   --suite benchmarks/react_example.json --record-dir records/pregame_run \
-  --temperature 0.2 --max-parallel 10 --direct-http --pregame-strategy
+  --temperature 0.0 --max-parallel 10 --direct-http --pregame-strategy
 ```
 
 初始化开放五个知识工具、`calculate_production`、`read_file`、`write_file`、`edit_file`、`submit_strategy`。每个独立会话最多 200 轮模型回复、200 次工具执行。每次请求的尝试次数由 `--api-attempts` 指定，默认五次。初始化无法执行游戏动作或推进时间。公开开局资产及知识版本取自当前环境，难度、对手风格和实验种子不会进入初始化输入。仅当整个 Suite 使用同一地图时提供该地图名称。

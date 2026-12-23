@@ -7,16 +7,13 @@ from agents.llm_agent.agent import (
     _tool_query_title,
 )
 from agents.llm_agent.client import make_llm_call
-from agents.llm_agent.config import llm_api_key, llm_base_url, llm_model
+from agents.llm_agent.config import DEFAULT_TEMPERATURE, llm_api_key, llm_base_url, llm_model
 from sc2bench_env.adapters.llm import LLMAdapter
 from sc2bench_env.interface.agent import AgentInput, AgentStopped, AgentTurn
 from sc2bench_env.interface.observation_text import time_clock
 from sc2bench_env.interface.tools import ToolCall, ToolResult
 
 from .prompts import ADVANCE_REMINDER, DECISION_REMINDER, NO_TOOLS, POLICY_GUIDANCE, gameplay_tool_schemas, react_prompt_parts
-
-
-DEFAULT_TEMPERATURE = 0.2
 
 
 def query_receipt(seen, call, result, rendered):

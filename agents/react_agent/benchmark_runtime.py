@@ -15,6 +15,7 @@ from urllib.request import ProxyHandler, build_opener
 from uuid import uuid4
 
 from agents.llm_agent import client as client_module
+from agents.llm_agent.config import DEFAULT_TEMPERATURE
 from agents.llm_agent.tools import CLEAR_NOTE
 from agents.react_agent.compacting_agent import CompactingReActAgent
 from .token_counting import ReferenceTokenCounter
@@ -219,7 +220,7 @@ def agent_factory(model, options):
     audit = EpisodeAudit(options["record_dir"], uuid4().hex)
     settings = dict(api_key=model["api_key"], base_url=model["api_url"],
                     model=model["model_name"], timeout=options["api_timeout"],
-                    temperature=model.get("temperature", .2), preserve_think_tags=True)
+                    temperature=model.get("temperature", DEFAULT_TEMPERATURE), preserve_think_tags=True)
     native = _NATIVE_CALL(**settings, thinking=options["thinking_requested"])
     pregame_only = options.get("pregame_thinking", False) and not options["thinking_requested"]
     initialize = _NATIVE_CALL(**settings, thinking=True) if pregame_only else native

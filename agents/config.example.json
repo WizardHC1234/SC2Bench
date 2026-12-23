@@ -1,11 +1,11 @@
 {
-  "default_model_key": "deepseek-v4-flash",
+  "default_model_key": "deepseek-v4.1-flash",
   "llm_agents_pool": {
-    "deepseek-v4-flash": {
+    "deepseek-v4.1-flash": {
       "api_url": "https://api.deepseek.com",
       "api_key": "EMPTY",
-      "model_name": "deepseek-v4-flash",
-      "temperature": 0.5,
+      "model_name": "deepseek-v4.1-flash",
+      "temperature": 0.0,
       "top_p": null,
       "max_tokens": null,
       "is_reasoning": false,

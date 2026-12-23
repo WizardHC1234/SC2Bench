@@ -18,7 +18,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 CONFIG_PATH = ROOT / "agents" / "config.json"
-DEFAULT_NAME = "deepseek-v4-flash"
+DEFAULT_NAME = "deepseek-v4.1-flash"
 
 
 def load_agent(name: str) -> dict:

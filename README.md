@@ -116,7 +116,7 @@ python scripts/run_react_suite.py --quiet
 
 默认 Suite 为 [`benchmarks/react_example.json`](benchmarks/react_example.json)：KairosJunctionLE、人族镜像、MediumHard / Macro、1 局、30 分钟游戏时间。其他评测设置通过 `--suite` 指定，实验记录写入 `records/`。
 
-模型配置格式参考 `agents/config.example.json`，实际地址和密钥放在被忽略的 `agents/config.json` 或环境变量中。未显式指定 `--model-key` 时，连接配置按 `LLM_*` 环境变量 → 本地 `default_model_key` 所选条目 → 公共默认值解析；Suite 入口默认显式选择 `deepseek-v4-flash` 条目。温度和 Thinking 按各入口原有选项解析。
+模型配置格式参考 `agents/config.example.json`，实际地址和密钥放在被忽略的 `agents/config.json` 或环境变量中。未显式指定 `--model-key` 时，连接配置按 `LLM_*` 环境变量 → 本地 `default_model_key` 所选条目 → 公共默认值解析；ReAct Suite 和 benchmark 入口默认读取 `default_model_key`，缺省时使用 `deepseek-v4.1-flash`。ReAct 对局默认温度为 `0`，可用 `--temperature` 覆盖。
 
 ReAct 目录还提供 `CompactingReActAgent` 和 `PhasedReActAgent` 两个可选 Python 接口，默认 CLI 不启用。压缩接口需调用方提供计数器、摘要回调和审计目录；摘要按需要通常控制在 1000–1400 token，默认输出上限为 1600 token。接口边界与接入要求见 [ReAct 文档](agents/react_agent/README.md)。
 

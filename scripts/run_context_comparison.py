@@ -11,6 +11,7 @@ import sys
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
+from agents.llm_agent.config import DEFAULT_MODEL, DEFAULT_TEMPERATURE
 from agents.react_agent.benchmark import atomic_json, coordinator_lock
 from agents.react_agent.prompts import add_guidance_argument, guidance_settings
 from agents.react_agent.token_counting import DEFAULT_TRIGGER_TOKENS, reference_counter_info
@@ -26,12 +27,12 @@ def now():
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--config", type=Path, default=ROOT / "agents/config.json")
-    parser.add_argument("--model-key", default="deepseek-v4.1-flash")
+    parser.add_argument("--model-key", default=DEFAULT_MODEL)
     parser.add_argument("--suite", type=Path, default=ROOT / "benchmarks/kairos_tvt_context_100.json")
     parser.add_argument("--record-dir", type=Path, required=True)
     parser.add_argument("--tokenizer-dir", help=argparse.SUPPRESS)
     parser.add_argument("--max-parallel", type=int, default=10)
-    parser.add_argument("--temperature", type=float, default=0.2)
+    parser.add_argument("--temperature", type=float, default=DEFAULT_TEMPERATURE)
     parser.add_argument("--summary-max-tokens", type=int, default=1600)
     add_guidance_argument(parser)
     parser.add_argument("--dry-run", action="store_true")

@@ -14,7 +14,7 @@ from urllib.error import HTTPError, URLError
 from urllib.parse import urlsplit
 from urllib.request import Request, urlopen
 
-from .config import DEFAULT_API_BASE_URL, DEFAULT_MODEL
+from .config import DEFAULT_API_BASE_URL, DEFAULT_MODEL, DEFAULT_TEMPERATURE
 from .tool_arguments import repair_arguments
 
 
@@ -108,7 +108,7 @@ def build_chat_payload(
 
 def make_llm_call(
     *, api_key: str, base_url: str = DEFAULT_API_BASE_URL, model: str = DEFAULT_MODEL,
-    timeout: float = 120, temperature: float = 0.5, thinking: bool = False,
+    timeout: float = 120, temperature: float = DEFAULT_TEMPERATURE, thinking: bool = False,
     preserve_think_tags: bool = False,
 ) -> Callable[..., dict[str, Any]]:
     if not api_key.strip():

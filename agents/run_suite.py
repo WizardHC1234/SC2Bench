@@ -5,7 +5,7 @@
 
     python agents/run_suite.py --dry-run
     python agents/run_suite.py --model-key kimi-k2.5 --suite benchmarks/kimi_k25_ai.json --record-dir records/batch_kimi --max-parallel 5 --quiet
-    python agents/run_suite.py --model-key deepseek-v4-flash --suite benchmarks/deepseek_flash_ai.json --max-parallel 5 --quiet
+    python agents/run_suite.py --model-key deepseek-v4.1-flash --suite benchmarks/deepseek_flash_ai.json --max-parallel 5 --quiet
 """
 from __future__ import annotations
 
@@ -23,7 +23,7 @@ if str(_PROJECT_ROOT) not in sys.path:
 
 from agents.llm_agent import LLMAgent, make_llm_call
 from agents.llm_agent.agent import CONVERSATION_MODES
-from agents.llm_agent.config import positive_float, positive_int
+from agents.llm_agent.config import DEFAULT_TEMPERATURE, positive_float, positive_int
 from sc2bench_env.benchmark import BenchmarkRunner, BenchmarkSuite, Evaluator
 from sc2bench_env.paths import resolve_record_dir
 from sc2bench_env.recording.trajectory import source_fingerprints
@@ -209,7 +209,7 @@ def main(argv=None) -> int:
     except (OSError, ValueError, TypeError) as error:
         parser.error(str(error))
     thinking = bool(model.get("is_reasoning"))
-    temperature = model.get("temperature", 0.5)
+    temperature = model.get("temperature", DEFAULT_TEMPERATURE)
     if not isinstance(temperature, (int, float)):
         parser.error("temperature in config.json must be a number")
     root = (

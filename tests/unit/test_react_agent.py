@@ -185,7 +185,7 @@ def test_factory_and_original_agent_are_separate():
     assert LLMAgent._append_turn_input is not ReActAgent._append_turn_input
 
 
-@pytest.mark.parametrize("temperature_args,expected_temperature", [([], 0.2), (["--temperature", "0.4"], 0.4)])
+@pytest.mark.parametrize("temperature_args,expected_temperature", [([], 0.0), (["--temperature", "0.4"], 0.4)])
 def test_cli_selects_model_without_printing_secret(tmp_path, capsys, temperature_args, expected_temperature):
     from agents.react_agent.cli import main
     config = tmp_path / "models.json"
@@ -242,7 +242,7 @@ def test_factory_passes_native_thinking_setting(monkeypatch):
     monkeypatch.setattr(module, "make_llm_call", make)
     module.create_agent(thinking_requested=True)
     assert options["thinking"] is True
-    assert options["temperature"] == 0.2
+    assert options["temperature"] == 0.0
 
 
 def test_prompted_analysis_survives_transport_history_and_recording_without_native_thinking(
