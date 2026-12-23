@@ -276,6 +276,9 @@ class CodexAppSession:
                     done.set()
             elif method == "error":
                 params = payload.get("params") if isinstance(payload.get("params"), dict) else {}
+                # The CLI keeps the current turn alive during a reconnect.
+                if params.get("willRetry") is True:
+                    continue
                 message = str(params.get("message") or params.get("error") or "Codex error")
                 with self._lock:
                     self._turn_error = message
