@@ -56,7 +56,8 @@ ACTION_FIELDS = {
     },
     "retreat_group": {
         "group": "observed outbound group ID string",
-        "method": "move, or recall for the Protoss main Nexus",
+        "target": "optional zone_id to withdraw to and defend",
+        "method": "move, or recall for the Protoss main Nexus without a target",
     },
     "advance": {"seconds": "positive number of game seconds"},
 }

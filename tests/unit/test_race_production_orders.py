@@ -8,7 +8,9 @@ from types import SimpleNamespace as NS
 import pytest
 
 from sc2bench_env.backends.sharpy.races.base import RaceAdapter
+from sc2bench_env.backends.sharpy.races.protoss import ProtossAdapter
 from sc2bench_env.backends.sharpy.races.terran import TerranAdapter, UNITS
+from sc2bench_env.backends.sharpy.races.zerg import ZergAdapter
 from sc2bench_env.backends.sharpy.state_reader import read_snapshot
 from sc2bench_env.catalog.registry import targets_for_action
 from tests.unit.test_platform_information import building
@@ -37,6 +39,62 @@ def snapshot_fixture():
     return NS(structures=Units([cc, depot, barracks, lab, factory]),
               units=Units([worker, marine]), townhalls=Units([cc]), gas_buildings=Units(),
               state=NS(upgrades=[]), time=42, minerals=300, vespene=100)
+
+
+@pytest.mark.parametrize("adapter,worker,structure,ability,target", [
+    (TerranAdapter, "SCV", "COMMANDCENTER", "TERRANBUILD_COMMANDCENTER", "command_center"),
+    (TerranAdapter, "SCV", "REFINERY", "TERRANBUILD_REFINERY", "refinery"),
+    (ProtossAdapter, "PROBE", "NEXUS", "PROTOSSBUILD_NEXUS", "nexus"),
+    (ZergAdapter, "DRONE", "HATCHERY", "ZERGBUILD_HATCHERY", "hatchery"),
+])
+@pytest.mark.parametrize("resume", [True, False])
+def test_only_worker_going_to_a_new_site_counts_as_en_route(adapter, worker, structure,
+                                                            ability, target, resume):
+    ai = snapshot_fixture()
+    site = building(structure, 25, ready=False)
+    site.position = NS(x=124.5, y=80.5)
+    ai.structures = Units([site])
+    builders = Units()
+    for i, destination in enumerate([site.tag if resume else NS(x=124.5, y=80.5),
+                                     NS(x=87.5, y=35.5)]):
+        job = order(ability)
+        job.target = destination
+        builder = building(worker, 30 + i, orders=[job])
+        builder.is_structure = False
+        builders.append(builder)
+    ai.units = builders
+    race = adapter()
+    # This fixture covers only worker orders and construction sites.
+    race.read_ability_facts = race.read_production_capacity = None
+    snap = read_snapshot(ai, race)[0]
+    assert snap.info["under_construction"][target] == 1
+    assert snap.info["workers_en_route"] == {target: 1}
+    ai.units = Units(builders[:1])
+    snap = read_snapshot(ai, race)[0]
+    assert snap.info["workers_en_route"] == {}
+
+
+@pytest.mark.parametrize("adapter,worker,structure,ability", [
+    (TerranAdapter, "SCV", "REFINERY", "TERRANBUILD_REFINERY"),
+    (ProtossAdapter, "PROBE", "ASSIMILATOR", "PROTOSSBUILD_ASSIMILATOR"),
+    (ZergAdapter, "DRONE", "EXTRACTOR", "ZERGBUILD_EXTRACTOR"),
+])
+def test_gas_order_points_to_the_geyser_not_the_structure(adapter, worker, structure, ability):
+    ai = snapshot_fixture()
+    gas = building(structure, 25, ready=False)
+    gas.position = NS(x=127.5, y=30.5)
+    ai.structures = ai.gas_buildings = Units([gas])
+    ai.vespene_geyser = [NS(tag=21, position=gas.position), NS(tag=22, position=NS(x=117.5, y=20.5))]
+    job = order(ability)
+    job.target = 21
+    builder = building(worker, 30, orders=[job])
+    builder.is_structure = False
+    ai.units = Units([builder])
+    race = adapter()
+    race.read_ability_facts = race.read_production_capacity = None
+    assert read_snapshot(ai, race)[0].info["workers_en_route"] == {}
+    job.target = 22
+    assert read_snapshot(ai, race)[0].info["workers_en_route"] == {structure.lower(): 1}
 
 
 def test_terran_snapshot_preserves_counts_and_worker_dispatch():

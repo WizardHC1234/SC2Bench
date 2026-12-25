@@ -763,6 +763,8 @@ class SharpyBackend(Backend):
                 elif action == "combat":
                     progress = dict(self._bridge.snapshot.info.get("combat_progress") or {})
                     row = dict(progress.get(task_id) or {})
+                    if row.get("withdraw_arrival") is not None:
+                        details["withdraw_arrival"] = row["withdraw_arrival"]
                     if row.get("recall"):
                         details["recall"] = dict(row["recall"])
                     end_reason = row.get("end_reason")

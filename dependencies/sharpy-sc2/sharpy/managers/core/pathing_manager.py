@@ -47,6 +47,12 @@ class PathingManager(ManagerBase):
         self.path_finder_terrain = sc2pathlib.PathFinder(_data)
         self.path_finder_terrain.normalize_influence(20)
 
+        # Ramp rocks can be baked into both initial grids. Track only those
+        # cells so a later SC2 pathing update can open the underlying ramp.
+        rocks = sc2pathlib.PathFinder(np.ones_like(_data))
+        self.set_rocks(rocks)
+        self._rock_cells = np.nonzero((_data == 0) & (np.asarray(rocks.map) == 0))
+
     @property
     def overlord_spots(self) -> List[Point2]:
         points = []
@@ -69,11 +75,10 @@ class PathingManager(ManagerBase):
             elif rock_type in breakable_rocks_2x2:
                 grid.create_block(rock.position, (2, 2))
             elif rock_type in breakable_rocks_4x4:
-                grid.create_block(rock.position, (4, 3))
-                grid.create_block(rock.position, (3, 4))
+                grid.create_block(rock.position, (4, 4))
             elif rock_type in breakable_rocks_6x6:
+                # The four corner cells on a 6x6 rock are walkable.
                 grid.create_block(rock.position, (6, 4))
-                grid.create_block(rock.position, (5, 5))
                 grid.create_block(rock.position, (4, 6))
             elif rock_type in breakable_rocks_4x2:
                 grid.create_block(rock.position, (4, 2))
@@ -83,31 +88,12 @@ class PathingManager(ManagerBase):
                 grid.create_block(rock.position, (6, 2))
             elif rock_type in breakable_rocks_2x6:
                 grid.create_block(rock.position, (2, 6))
-            elif rock_type in breakable_rocks_diag_BLUR:
-                for y in range(-4, 6):
-                    if y == -4:
-                        grid.create_block(rock.position + Point2((y + 2, y)), (1, 1))
-                    elif y == 5:
-                        grid.create_block(rock.position + Point2((y - 2, y)), (1, 1))
-                    elif y == -3:
-                        grid.create_block(rock.position + Point2((y - 1, y)), (3, 1))
-                    elif y == 4:
-                        grid.create_block(rock.position + Point2((y + 1, y)), (3, 1))
-                    else:
-                        grid.create_block(rock.position + Point2((y, y)), (5, 1))
-
-            elif rock_type in breakable_rocks_diag_ULBR:
-                for y in range(-4, 6):
-                    if y == -4:
-                        grid.create_block(rock.position + Point2((-y - 2, y)), (1, 1))
-                    elif y == 5:
-                        grid.create_block(rock.position + Point2((-y + 2, y)), (1, 1))
-                    elif y == -3:
-                        grid.create_block(rock.position + Point2((-y + 1, y)), (3, 1))
-                    elif y == 4:
-                        grid.create_block(rock.position + Point2((-y - 1, y)), (3, 1))
-                    else:
-                        grid.create_block(rock.position + Point2((-y, y)), (5, 1))
+            elif rock_type in huge_rock_sizes:
+                grid.create_block(rock.position, huge_rock_sizes[rock_type])
+            elif rock_type in breakable_rocks_diag_BLUR or rock_type in breakable_rocks_diag_ULBR:
+                rows = diagonal_rock_rows if rock_type in breakable_rocks_diag_BLUR else reversed(diagonal_rock_rows)
+                for y, (x, width) in enumerate(rows, start=-5):
+                    grid.create_block(rock.position + Point2((x, y)), (width, 1))
 
     async def update_influence(self):
         power = ExtendedPower(self.unit_values)
@@ -117,6 +103,17 @@ class PathingManager(ManagerBase):
             self.knowledge.my_race == Race.Protoss and len(self.cache.own(UnitTypeId.COLOSSUS)) > 0
         )
         self.map.enable_reaper_map(self.knowledge.my_race == Race.Terran and len(self.cache.own(UnitTypeId.REAPER)) > 0)
+
+        # Reset restores the initial obstacles. Reopen ground confirmed by SC2
+        # before applying the current rocks, mineral fields and buildings.
+        x, y = self._rock_cells
+        if x.size:
+            walkable = self.ai.game_info.pathing_grid.data_numpy[y, x] != 0
+            opened = list(zip(x[walkable].tolist(), y[walkable].tolist()))
+            if opened:
+                self.map.remove_block(opened, (1, 1))
+                for cell in opened:
+                    self.path_finder_terrain.remove_block(cell, (1, 1))
 
         positions = []
 

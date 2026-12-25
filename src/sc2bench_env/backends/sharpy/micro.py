@@ -203,7 +203,7 @@ class MicroDefendTanks(MicroTanks):
                 and (local.closest_distance_to(unit) <= self.LOCAL_SIEGE_MIN
                      or self._has_mobile_weapon_contact(unit, local))):
             return super().unit_solve_combat(unit, current_command)
-        if at_defend_station(self, unit):
+        if at_defend_station(self, unit) or (not local.exists and self._behind_defenders(unit)):
             status = self.get_siege_status(unit)
             if unit.type_id == UnitTypeId.SIEGETANK:
                 order = status.relay_order(
@@ -235,11 +235,34 @@ class MicroDefendTanks(MicroTanks):
             return Action(station,False)
         return super().unit_solve_combat(unit, current_command)
 
+    def _behind_defenders(self, unit: Unit) -> bool:
+        """Allow two tank rows behind a stationary screen at a field hold."""
+        from sc2bench_env.backends.sharpy.holding import overlaps_townhall_site
+
+        rules = getattr(self, "rules", None)
+        center = getattr(rules, "reserved_base_center", None)
+        if center is None or getattr(rules, "compact_station", False):
+            return False
+        depth = 4 * unit.radius
+        if not at_defend_station(self, unit, DEFEND_DEPLOY_RADIUS + depth):
+            return False
+        if overlaps_townhall_site(unit.position, center, unit.radius):
+            return False
+        return any(
+            not ally.is_flying and ally.distance_to(rules.return_point) <= DEFEND_DEPLOY_RADIUS
+            and unit.distance_to(ally) <= depth + ally.radius and rules._stationary(ally)
+            for ally in self.group.units
+        )
+
 
 class MicroDefendLurkers(MicroLurkers):
     """Burrow at a reached defend station and remain able to fire there."""
 
     def unit_solve_combat(self, unit: Unit, current_command: Action) -> Action:
+        if (unit.type_id == UnitTypeId.LURKERMPBURROWED and self.move_type == MoveType.Assault
+                and getattr(self.rules, "defense_goal", None) is not None and unit.weapon_cooldown > 0):
+            # A burrowed Lurker acquires targets natively while the line holds.
+            return NoAction()
         if at_defend_station(self, unit):
             status = self.get_siege_status(unit)
             if unit.type_id == UnitTypeId.LURKERMP:
@@ -268,8 +291,11 @@ class MissionMicroRules(MicroRules):
         self.formation_context = None
         self.spacing = None
         self.immediate_attack_siege = False
+        self.defense_goal = None
         self.mission_units = ()
         self.support_ground_expected = False
+        self.escorting_attack = False
+        self.waiting_escorts = set()
         self.boundary = None
         self.return_point = None
         self.hold_position = False
@@ -277,8 +303,17 @@ class MissionMicroRules(MicroRules):
         self.reserved_base_center = None
         self._builder_yields = {}
         self.compact_station = False
+        self.approaching_home = set()
+        self.ramp_returns = {}
         self._station_origin = None
         self._settled_at = {}
+
+    async def prepare_combat(self, units, ai):
+        """Query spell placement for this dispatch before synchronous micro."""
+        self.waiting_escorts.clear()
+        ravens = [unit for unit in units if unit.type_id == UnitTypeId.RAVEN]
+        if ravens:
+            await self.unit_micros[UnitTypeId.RAVEN].prepare(ravens, ai)
 
     @staticmethod
     def _stationary(unit):
@@ -295,6 +330,8 @@ class MissionMicroRules(MicroRules):
         distance = unit.distance_to(point)
         if not self.compact_station or getattr(unit, 'is_flying', False):
             return distance <= DEFEND_DEPLOY_RADIUS
+        if unit.tag in self.approaching_home:
+            return False
         if self._station_origin is None or self._station_origin.distance_to(point) > .5:
             self._settled_at.clear()
             self._station_origin = point
@@ -340,6 +377,9 @@ class MissionMicroRules(MicroRules):
 
     def solve_unit_action(self, micro, unit, command, solve):
         """Keep specialized micro first and mission boundaries last."""
+        # Focus fire reserves damage during solve, before the command is sent.
+        if native_command_locked(unit):
+            return NoAction()
         state = getattr(getattr(micro, "ai", None), "state", None)
         clouds = [(center, effect.radius + unit.radius)
                   for effect in getattr(state, "effects", ()) if effect.id == EffectId.BLINDINGCLOUDCP
@@ -358,10 +398,19 @@ class MissionMicroRules(MicroRules):
             # A discarded focus-fire action must not reserve imaginary damage.
             micro.focus_fired.clear()
             micro.focus_fired.update(claims)
-        return self.guard_action(
+        guarded = self.guard_action(
             unit, adjusted,
             group_units=getattr(getattr(micro, "group", None), "units", ()),
         )
+        # When vision flickers after a shot, recheck contact during the
+        # existing reload instead of starting an irreversible transform.
+        if (unit.type_id == UnitTypeId.SIEGETANKSIEGED
+                and guarded.ability == AbilityId.UNSIEGE_UNSIEGE
+                and micro.move_type == MoveType.Assault
+                and (self.hold_position or self.immediate_attack_siege)
+                and unit.weapon_cooldown > 0):
+            return NoAction()
+        return guarded
 
     def _cloud_action(self, micro, unit, action, clouds):
         """Leave a cloud and keep pursuit from sending the unit back through it."""
@@ -416,11 +465,12 @@ class MissionMicroRules(MicroRules):
                 if any(point.distance_to(center) < radius + .25 for center, radius in clouds):
                     continue
                 clearance = min((point.distance_to(e.position) for e in enemies), default=0)
-                cost = distance + .5 * point.distance_to(micro.group.center) - clearance
-                # Allow a small detour to avoid stepping closer to the enemy.
+                # Leave by the nearest safe edge instead of crossing the pack
+                # to regroup. Prefer more clearance between equally short exits.
+                cost = distance
                 if clearance < current_clearance:
-                    cost += 1
-                candidates.append((cost, point))
+                    cost += 1 + (current_clearance - clearance)
+                candidates.append(((cost, -clearance), point))
                 break
         for _, point in sorted(candidates, key=lambda item: item[0]):
             if self._formation_point_is_reachable(micro, unit, point):
@@ -631,6 +681,12 @@ class MissionMicroRules(MicroRules):
             # Station packing must not replace that with an illegal move/hold
             # or a repeated unsiege/siege cycle before the first shot.
             return command
+        passage = getattr(getattr(self, "ai", None), "bench_passage", None)
+        if (self.defense_goal is not None and passage and isinstance(command.target, Point2)
+                and command.ability is None and not command.is_final and not unit.is_flying
+                and not visible_combat_enemies(self.ai, unit, group_units, unit_values=self.unit_values)):
+            passage.approach(unit, self.defense_goal)
+            return command
         if self.boundary is None or self.return_point is None:
             return command
         # Local combat can cross the station edge. Sight alone must not keep
@@ -642,6 +698,11 @@ class MissionMicroRules(MicroRules):
                 or any(self.boundary(enemy.position) for enemy in enemies)
                 or self._weapon_contact(unit, enemies)):
             return command
+        if (passage and self.hold_position and not enemies and self.boundary(unit.position)
+                and unit.type_id in {UnitTypeId.SIEGETANK, UnitTypeId.SIEGETANKSIEGED}):
+            opening = passage.open_lane(unit)
+            if opening is not None:
+                return opening
         if (self.hold_position and not enemies and not getattr(unit, 'is_flying', False)
                 and command.ability is None and not command.is_final):
             yield_point = self._builder_passage(unit)
@@ -668,7 +729,6 @@ class MissionMicroRules(MicroRules):
                         return command
                 except (AttributeError,TypeError,ValueError):
                     pass
-            passage = getattr(getattr(self, "ai", None), "bench_passage", None)
             if (passage and unit.tag in passage.yielding and not enemies
                     and self.boundary(unit.position) and command.ability is None
                     and not command.is_final and self._stationary(unit)):
@@ -683,7 +743,12 @@ class MissionMicroRules(MicroRules):
         outside = not self.boundary(unit.position)
         target_outside = command.position is not None and not self.boundary(command.position)
         if outside or target_outside:
-            return self._return_to_station(unit)
+            waypoint = self.ramp_returns.get(unit.tag) if outside and not enemies else None
+            action = self._return_to_station(unit, waypoint)
+            if (outside and self.hold_position and passage and not enemies and waypoint is None
+                    and action.ability is None and not getattr(unit, "is_flying", False)):
+                passage.approach(unit, self.return_point)
+            return action
         if self.hold_position:
             if self.at_station(unit, group_units=group_units):
                 if any(getattr(getattr(order,"ability",None),"id",None) in {
@@ -835,19 +900,23 @@ def _tank_transform_pending(unit):
     } for order in getattr(unit,"orders",()) or ())
 
 
-def _form_change_pending(unit):
-    if _tank_transform_pending(unit):
-        return True
+def _form_change_orders():
     changes = {
         UnitTypeId.OBSERVER: {
             AbilityId.MORPH_OBSERVERMODE, AbilityId.MORPH_SURVEILLANCEMODE,
+        },
+        UnitTypeId.WARPPRISM: {
+            AbilityId.MORPH_WARPPRISMPHASINGMODE, AbilityId.MORPH_WARPPRISMTRANSPORTMODE,
         },
         UnitTypeId.VIKINGFIGHTER: {
             AbilityId.MORPH_VIKINGASSAULTMODE, AbilityId.MORPH_VIKINGFIGHTERMODE,
         },
         UnitTypeId.HELLION: {AbilityId.MORPH_HELLBAT, AbilityId.MORPH_HELLION},
         UnitTypeId.THOR: {AbilityId.MORPH_THORHIGHIMPACTMODE, AbilityId.MORPH_THOREXPLOSIVEMODE},
-        UnitTypeId.LIBERATOR: {AbilityId.MORPH_LIBERATORAGMODE, AbilityId.LIBERATORMORPHTOAG_LIBERATORAGMODE},
+        UnitTypeId.LIBERATOR: {
+            AbilityId.MORPH_LIBERATORAGMODE, AbilityId.LIBERATORMORPHTOAG_LIBERATORAGMODE,
+            AbilityId.MORPH_LIBERATORAAMODE, AbilityId.LIBERATORMORPHTOAA_LIBERATORAAMODE,
+        },
         UnitTypeId.WIDOWMINE: {
             AbilityId.BURROWDOWN_WIDOWMINE, AbilityId.BURROWUP_WIDOWMINE,
             AbilityId.BURROWDOWN, AbilityId.BURROWUP,
@@ -856,16 +925,34 @@ def _form_change_pending(unit):
                              AbilityId.BURROWDOWN, AbilityId.BURROWUP},
     }
     changes[UnitTypeId.OBSERVERSIEGEMODE] = changes[UnitTypeId.OBSERVER]
+    changes[UnitTypeId.WARPPRISMPHASING] = changes[UnitTypeId.WARPPRISM]
     changes[UnitTypeId.VIKINGASSAULT] = changes[UnitTypeId.VIKINGFIGHTER]
     changes[UnitTypeId.HELLIONTANK] = changes[UnitTypeId.HELLION]
     changes[UnitTypeId.THORAP] = changes[UnitTypeId.THOR]
-    changes[UnitTypeId.LIBERATORAG] = {AbilityId.MORPH_LIBERATORAAMODE, AbilityId.LIBERATORMORPHTOAA_LIBERATORAAMODE}
+    # SC2 changes the unit type before the transformation order finishes.
+    changes[UnitTypeId.LIBERATORAG] = changes[UnitTypeId.LIBERATOR]
     changes[UnitTypeId.WIDOWMINEBURROWED] = changes[UnitTypeId.WIDOWMINE]
     changes[UnitTypeId.LURKERMPBURROWED] = changes[UnitTypeId.LURKERMP]
     changes[UnitTypeId.OVERSEER] = changes[UnitTypeId.OVERSEERSIEGEMODE] = {
         AbilityId.MORPH_OVERSIGHTMODE, AbilityId.MORPH_OVERSEERMODE,
     }
-    abilities = changes.get(unit.type_id, ())
+    return changes
+
+
+_FORM_CHANGE_ORDERS = _form_change_orders()
+
+
+def native_command_locked(unit):
+    """SC2 temporarily prevents the unit from carrying out a new order."""
+    return BuffId.GRAVITONBEAM in getattr(unit, "buffs", ()) or _form_change_pending(unit)
+
+
+def _form_change_pending(unit):
+    if _tank_transform_pending(unit):
+        return True
+    abilities = _FORM_CHANGE_ORDERS.get(unit.type_id)
+    if not abilities:
+        return False
     # AbilityData.id may be the generic remap (e.g. Widow Mine burrow),
     # while exact_id retains the native command that started the transition.
     return any(

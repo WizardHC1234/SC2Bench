@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import pytest
 
 from sc2bench_env import Environment, EpisodeConfig, ToolCall
 from sc2bench_env.interface.actions import parse_advance_action
@@ -107,30 +108,33 @@ def test_same_turn_dispatch_keeps_legal_reservations():
     env.close()
 
 
-def test_partial_return_home_keeps_retry_id():
-    env = _env("terran")
-    env.backend.units["marine"] = 6
+@pytest.mark.parametrize("race,unit", [("terran", "marine"), ("protoss", "zealot"), ("zerg", "roach")])
+def test_partial_return_home_keeps_retry_id(race, unit):
+    env = _env(race)
+    env.backend.units[unit] = 6
     _play(env, [
-        ("dispatch_group", {"source": "group_0", "units": {"marine": 4}, "order": "defend", "target": "zone_1"}),
+        ("dispatch_group", {"source": "group_0", "units": {unit: 4}, "order": "defend", "target": "zone_1"}),
         ("advance", {"seconds": 1}),
     ])
     group = next(demand.group for demand in env.task_manager.active_demands() if demand.group)
-    _, feedback = _play(env, [
-        ("reinforce_group", {"source": group, "destination": "group_0", "units": {"marine": 2}}),
+    move = [
+        ("reinforce_group", {"source": group, "destination": "group_0", "units": {unit: 2}}),
         ("advance", {"seconds": 1}),
-    ], retry=["home-1"])
+    ]
+    _, feedback = _play(env, move, retry=["home-1"])
     assert feedback.receipts[0].action_id == "home-1"
     assert "home-1" in env.task_manager.seen_action_ids
-    turn = env.begin_tool_turn()
-    again = turn.call(ToolCall(
-        name="reinforce_group",
-        arguments={"source": group, "destination": "group_0", "units": {"marine": 2}},
-    ))
-    assert again.status == "no_op"
+    # The retry ID arrives on submission, after the transfer has been staged.
+    staged, feedback = _play(env, move, retry=["home-1"])
+    assert staged[0][1].status == "staged"
+    assert feedback.receipts[0].result == "ignored_duplicate_action_id"
+    assert next(d.units[unit] for d in env.task_manager.active_demands() if d.group == group) == 2
     withdrawing = [
         demand for demand in env.task_manager.demands.values() if demand.withdrawing
     ]
     assert len(withdrawing) == 1
+    _, feedback = _play(env, move, retry=["home-2"])
+    assert feedback.receipts[0].result == "accepted"
     env.close()
 
 

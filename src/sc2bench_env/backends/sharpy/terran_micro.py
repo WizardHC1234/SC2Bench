@@ -12,7 +12,7 @@ from sharpy.combat.action import NoAction
 from sharpy.combat.terran import MicroLiberators, MicroVikings, MicroBattleCruisers
 from sc2bench_env.backends.sharpy.combat_styles import at_defend_station
 from sc2bench_env.backends.sharpy.compat import has_antiarmor_debuff
-from sc2bench_env.backends.sharpy.combat_actions import NativeChannelNoAction, SafetyRetreatAction
+from sc2bench_env.backends.sharpy.combat_actions import NativeChannelNoAction, SafetyRetreatAction, escort_route
 
 RETREAT = {MoveType.DefensiveRetreat, MoveType.PanicRetreat}
 IMMOBILE_RELEASE = {
@@ -48,7 +48,11 @@ class MicroGhost(GenericMicro):
             if targets:
                 target = max(targets, key=lambda e: getattr(e, "shield", 0) + getattr(e, "energy", 0))
                 return cast(self, unit, AbilityId.EMP_EMP, target.position)
-        if self.cd_manager.is_ready(unit.tag, AbilityId.EFFECT_GHOSTSNIPE):
+        # Damage cancels Steady Targeting. If the channel broke under
+        # fire, allow cloak or ordinary combat instead of immediately recasting.
+        prior = getattr(self.ai, "_units_previous_map", {}).get(unit.tag)
+        hit = prior is not None and prior.health > unit.health
+        if not hit and self.cd_manager.is_ready(unit.tag, AbilityId.EFFECT_GHOSTSNIPE):
             targets = [e for e in enemies if not e.is_structure and e.is_biological
                        and e.distance_to(unit) <= 10 and e.health >= 100]
             if targets:
@@ -199,9 +203,24 @@ class MicroLiberatorSafe(MicroLiberators):
     def __init__(self):
         super().__init__()
         self.deployed_points = {}
+        self._unfired = set()
+        self._retry = {}
+
+    async def start(self, knowledge):
+        await super().start(knowledge)
+        # The same aircraft can switch between home and mission controllers.
+        if not hasattr(self.ai, "_liberator_deployments"):
+            self.ai._liberator_deployments = (self.deployed_points, self._unfired, self._retry)
+        self.deployed_points, self._unfired, self._retry = self.ai._liberator_deployments
 
     def unit_solve_combat(self, unit, command):
+        from sc2bench_env.backends.sharpy.micro import _form_change_pending
+
+        if _form_change_pending(unit):
+            return NoAction()
         if self.move_type in RETREAT:
+            self._unfired.discard(unit.tag)
+            self._retry.pop(unit.tag, None)
             if unit.type_id == UnitTypeId.LIBERATORAG:
                 return Action(None, False, AbilityId.MORPH_LIBERATORAAMODE)
             return Action(command.position if command.position is not None else self.original_target, False)
@@ -214,13 +233,32 @@ class MicroLiberatorSafe(MicroLiberators):
             point = self.deployed_points.get(unit.tag)
             if point is not None:
                 ground = [e for e in ground if e.distance_to(point) <= 5 + float(getattr(e, 'radius', .5))]
+            if getattr(unit, "weapon_cooldown", 0) > 0:
+                self._unfired.discard(unit.tag)
             if ground:
                 return NoAction()
+            if unit.tag in self._unfired:
+                self._unfired.discard(unit.tag)
+                self._retry[unit.tag] = (self.ai.time, None, None)
             return Action(None, False, AbilityId.MORPH_LIBERATORAAMODE)
         return super().unit_solve_combat(unit, command)
 
     def final_solve(self, unit, command):
         proposed = super().final_solve(unit, command)
+        retry = self._retry.get(unit.tag)
+        if retry:
+            # After an empty deployment, require brief contact in the same
+            # area before trying again. Keep moving while contact is uncertain.
+            ended, point, since = retry
+            if self.ai.time - ended >= 8:
+                self._retry.pop(unit.tag)
+            elif proposed.ability != AbilityId.MORPH_LIBERATORAGMODE:
+                self._retry[unit.tag] = (ended, None, None)
+            elif point is None or proposed.position.distance_to(point) > 5:
+                self._retry[unit.tag] = (ended, proposed.position, self.ai.time)
+                return command
+            elif self.ai.time - since < 1:
+                return command
         if proposed.ability == AbilityId.MORPH_LIBERATORAGMODE:
             if not self.cd_manager.is_ready(unit.tag, AbilityId.MORPH_LIBERATORAGMODE):
                 return command
@@ -228,6 +266,8 @@ class MicroLiberatorSafe(MicroLiberators):
             # circle. Targeting an enemy at 10 range directly fails natively.
             point = proposed.position
             point = unit.position.towards(point, min(4.9, unit.distance_to(point)))
+            self._retry.pop(unit.tag, None)
+            self._unfired.add(unit.tag)
             self.deployed_points[unit.tag] = point
             return Action(point, False, AbilityId.MORPH_LIBERATORAGMODE)
         return proposed
@@ -241,8 +281,19 @@ class MicroVikingSafe(MicroVikings):
         # Group contact can be far behind a flying Viking. Stay mobile
         # until a ground contact is within this fighter's own sight range.
         sight = getattr(unit, "sight_range", 10)
-        if any(not enemy.is_flying and visible_enemy(enemy) and unit.distance_to(enemy) <= sight
-               for enemy in self.enemies_near_by):
+        # A fighter can see over a ledge that its ground form cannot.
+        height = getattr(self.ai, "get_terrain_height", None)
+        for enemy in self.enemies_near_by:
+            if enemy.is_flying or not visible_enemy(enemy):
+                continue
+            distance = unit.distance_to(enemy)
+            if distance > sight or (height and height(enemy.position) > height(unit.position)):
+                continue
+            # A mobile contact at the edge of vision can vanish in one step.
+            if not enemy.is_structure and distance + getattr(enemy, "distance_per_step", 0) > sight:
+                previous = self.ai._enemy_units_previous_map.get(enemy.tag)
+                if previous is None or not visible_enemy(previous):
+                    continue
             return action
         if command.is_attack and getattr(command.target, "is_flying", None) is False:
             return Action(command.target.position, True)
@@ -257,52 +308,99 @@ class MicroVikingSafe(MicroVikings):
 
 
 class MicroBattlecruiserSafe(MicroBattleCruisers):
+    @staticmethod
+    def no_repair_crew(ai):
+        # Workers inside refineries still count. A temporary gap in mining
+        # or a replacement SCV in training must not release damaged ships.
+        return (getattr(ai, "supply_workers", None) == 0
+                and not ai.can_afford(UnitTypeId.SCV, check_supply_cost=False)
+                and not ai.already_pending(UnitTypeId.SCV)
+                and not ai.units(UnitTypeId.MULE))
+
+    def _repair_site(self, unit):
+        # A worker can move out of reach for a moment during a mining trip.
+        # Use the mineral line, not the starting location or remaining minerals.
+        manager = getattr(self, "zone_manager", None)
+        sites = []
+        for zone in getattr(manager, "our_zones", ()):
+            if not zone.our_townhall or not zone.our_townhall.is_ready:
+                continue
+            point = zone.mineral_line_center
+            # Zone alerts extend 30 units and can refer to a neighbouring base.
+            if any(visible_enemy(e) and e.distance_to(point) <= 12
+                   for e in zone.assaulting_enemies):
+                continue
+            if unit.tag in zone.our_units.tags and any(
+                    visible_enemy(e) and e.distance_to(unit) <= max(10, self.unit_values.real_range(e, unit))
+                    for e in self.enemies_near_by):
+                continue
+            if any(w.type_id == UnitTypeId.SCV and not w.is_constructing_scv
+                   and w.distance_to(point) <= 12 for w in zone.our_workers):
+                sites.append(zone)
+        return min(sites, key=lambda z: unit.distance_to(z.mineral_line_center), default=None)
+
     def unit_solve_combat(self, unit, command):
         orders = [str(getattr(getattr(order, "ability", None), "id", ""))
                   for order in getattr(unit, "orders", [])]
         if any("TACTICALJUMP" in order for order in orders):
             return NativeChannelNoAction()  # Do not overwrite the real teleport wind-up.
-        health = getattr(unit, "health_percentage", 1.0)
-        if (health < 0.3
-                and self.cd_manager.is_ready(unit.tag, AbilityId.EFFECT_TACTICALJUMP)):
-            return cast(self, unit, AbilityId.EFFECT_TACTICALJUMP, self.ai.start_location)
+        critical = getattr(unit, "health_percentage", 1.0) < self.CRITICAL_HP
+        recover = critical and not self.no_repair_crew(self.ai)
+        if recover:
+            site = self._repair_site(unit)
+            if (self.cd_manager.is_ready(unit.tag, AbilityId.EFFECT_TACTICALJUMP)
+                    and (site is None or unit.tag not in site.our_units.tags)):
+                target = site.mineral_line_center if site else self.ai.start_location
+                return cast(self, unit, AbilityId.EFFECT_TACTICALJUMP, target)
         if self.move_type in RETREAT:
             return Action(command.position if command.position is not None else self.original_target, False)
         if any("YAMATO" in order for order in orders):
             return NativeChannelNoAction()  # Preserve charging; ordinary fire can cancel it.
-        if health < 0.3:
-            if self._wait_for_repairs(unit):
+        if recover:
+            if self._repair_in_progress(unit):
                 return SafetyRetreatAction(unit.position)
-            # The repair grace expiring must not send a critical BC back to
-            # its attack objective. Reuse the upstream emergency-jump anchor
-            # and the existing air influence path while jump is unavailable.
-            zones = getattr(getattr(self, "zone_manager", None), "our_zones_with_minerals", ()) or ()
-            home = getattr(zones[0], "behind_mineral_position_center", None) if zones else None
+            home = site.mineral_line_center if site else None
             if home is None:
-                home = self.ai.start_location
+                zones = getattr(getattr(self, "zone_manager", None), "our_zones_with_minerals", ()) or ()
+                home = (getattr(zones[0], "behind_mineral_position_center", None) if zones else None)
+                home = home or self.ai.start_location
             return SafetyRetreatAction(self.pather.find_influence_air_path(unit.position, home))
+        if critical:
+            # Bypass the parent's emergency jump too. Keep normal targeting.
+            return self._fight(unit, command)
         return super().unit_solve_combat(unit, command)
 
 
 class MicroRavenSupport(MicroStep):
+    @staticmethod
+    def _blocks_turret(point, body):
+        # Distance to the nearest point of the 2x2 footprint. A circle
+        # enclosing the whole square also rejects clear lanes along its sides.
+        dx = max(abs(point.x - body.position.x) - 1, 0)
+        dy = max(abs(point.y - body.position.y) - 1, 0)
+        return dx * dx + dy * dy <= getattr(body, "radius", 0) ** 2
+
     def __init__(self):
         super().__init__()
         self.turret_points = {}
         self.prepared_at = -100
         self.claimed_until = {}
+        self.missile_targets = set()
 
     async def prepare(self, units, ai):
+        self.turret_points.clear()
         if ai.time - self.prepared_at < 1:
             return
-        self.prepared_at = ai.time
-        self.turret_points.clear()
         self.claimed_until = {tag: until for tag, until in self.claimed_until.items() if until > ai.time}
+        self.missile_targets.intersection_update(self.claimed_until)
         enemies = [e for e in ai.enemy_units if visible_enemy(e)]
+        reserved = []
         for unit in units:
             if unit.type_id != UnitTypeId.RAVEN or unit.energy < 50:
                 continue
             nearby = [e for e in enemies if e.distance_to(unit) <= 8]
             if nearby:
+                self.prepared_at = ai.time
                 enemy = min(nearby, key=lambda e: e.distance_to(unit))
                 # A 2x2 turret must be aligned to the building grid. The single
                 # unrounded forward point may be invalid or occupied by the
@@ -311,11 +409,21 @@ class MicroRavenSupport(MicroStep):
                 creation = ai._game_data.units[UnitTypeId.AUTOTURRET.value].creation_ability
                 if creation is None:
                     continue
-                for offset in ((0, 0), (2, 0), (-2, 0), (0, 2), (0, -2),
-                               (2, 2), (-2, 2), (2, -2), (-2, -2)):
-                    point = center + Point2(offset)
+                # A placement query can succeed in a moving column. Leave
+                # the 2x2 footprint clear of ground bodies and other turrets.
+                ground = [p for p in (*getattr(ai, "units", ()), *nearby)
+                          if not p.is_flying and unit.distance_to(p) <= 8]
+                # Check intervening grid cells too, keeping the existing bound
+                # of nine placement queries even in a crowded formation.
+                origin = unit.position.rounded
+                cells = (origin + Point2((x, y)) for x in range(-3, 4) for y in range(-3, 4))
+                open_cells = [p for p in cells if unit.distance_to(p) <= 3 and enemy.distance_to(p) <= 7
+                              and not any(self._blocks_turret(p, g) for g in ground)
+                              and all(site.distance_to(p) >= 2 for site in reserved)]
+                for point in sorted(open_cells, key=center.distance_to)[:9]:
                     if await ai.can_place_single(creation, point):
                         self.turret_points[unit.tag] = point
+                        reserved.append(point)
                         break
 
     def unit_solve_combat(self, unit, command):
@@ -335,17 +443,23 @@ class MicroRavenSupport(MicroStep):
         if unit.energy >= 75 and self.cd_manager.is_ready(unit.tag, AbilityId.EFFECT_ANTIARMORMISSILE):
             version = getattr(getattr(getattr(self, "knowledge", None), "version_manager", None),
                               "full_version", "")
-            targets = [e for e in enemies if e.distance_to(unit) <= 10
-                       and not has_antiarmor_debuff(e, version)
-                       and not e.has_buff(BuffId.RAVENSHREDDERMISSILETINT)
+            incoming = [e for e in enemies if e.has_buff(BuffId.RAVENSHREDDERMISSILETINT)
+                        or (e.tag in self.missile_targets and self.claimed_until.get(e.tag, 0) > self.ai.time)]
+            uncovered = [e for e in enemies if not has_antiarmor_debuff(e, version)
+                         and not any(e.distance_to(other) <= 3 for other in incoming)]
+            targets = [e for e in uncovered if e.distance_to(unit) <= 10
                        and self.claimed_until.get(e.tag, 0) <= self.ai.time
-                       and sum(other.distance_to(e) <= 3 for other in enemies) >= 3]
+                       and sum(other.distance_to(e) <= 3 for other in uncovered) >= 3]
             if targets:
                 target = max(targets, key=lambda e: e.health)
                 self.claimed_until[target.tag] = self.ai.time + 3
+                self.missile_targets.add(target.tag)
                 return cast(self, unit, AbilityId.EFFECT_ANTIARMORMISSILE, target)
         point = self.turret_points.pop(unit.tag, None)
         ability = AbilityId.BUILDAUTOTURRET_AUTOTURRET
         if point is not None and unit.energy >= 50 and self.cd_manager.is_ready(unit.tag, ability):
             return cast(self, unit, ability, point)
+        cover, _ = escort_route(self, unit)
+        if cover is not None:
+            return Action(cover, False)
         return Action(command.position if command.position is not None else self.original_target, False)

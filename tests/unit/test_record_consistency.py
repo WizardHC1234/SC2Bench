@@ -132,6 +132,9 @@ def test_empty_content_tool_call_is_submitted_and_recorded(tmp_path):
     assert [event["name"] for event in metrics["tool_calls"]] == [
         "query_map_overview", "advance",
     ]
+    for events in (metrics["model_calls"], metrics["tool_calls"]):
+        assert [(e["step_index"], e["input_game_time_seconds"]) for e in events] == [(1, 0), (1, 0)]
+    assert metrics["model_calls"][-1]["game_time_seconds"] == 5
     assert any(
         message.get("role") == "user"
         and message.get("content", "").startswith("[Current Observation]")

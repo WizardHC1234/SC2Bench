@@ -48,7 +48,8 @@ def test_e2e_same_unit_form_round_trip(monkeypatch, name):
     state = {"phase": 0, "prepared": 0, "samples": []}
 
     async def setup(act):
-        if not state["phase"]:
+        # Rally defense can deploy the tank before the training step returns.
+        if not state["phase"] and name != "siege_tank":
             return
         units = act.ai.units.of_type({base, deployed})
         if not units:
@@ -57,23 +58,33 @@ def test_e2e_same_unit_form_round_trip(monkeypatch, name):
         if unit is None:
             return
         tracker.sample(unit.tag, unit.type_id)
+        if name == "siege_tank" and state["phase"]:
+            if state["phase"] == 1 and unit.type_id == deployed and unit.weapon_cooldown > 0:
+                state["fired_from"] = unit.position
+            if state["phase"] == 2 and unit.type_id == base and unit.distance_to(state["fired_from"]) > 2 * unit.radius:
+                state["moved"] = True
         state["samples"].append((round(act.ai.time, 2), unit.tag, unit.type_id.name))
         if len(state["samples"]) > 15:
             del state["samples"][5]
-        if state["prepared"] == state["phase"]:
+        if not state["phase"] or state["prepared"] == state["phase"]:
             return
         enemies = act.ai.all_enemy_units.filter(lambda e: not e.is_memory and not e.is_snapshot)
         if enemies:
             await act.ai.client.debug_kill_unit(enemies)
         enemy_type = UnitTypeId.OVERLORD if name == "thor" else UnitTypeId.ULTRALISK
-        if name == "siege_tank":
-            # Passive stationary ground target stays inside the siege band
-            # while Sharpy's per-tank deployment delay elapses.
-            enemy_type = UnitTypeId.PYLON
         if state["phase"] == 1 or name == "thor":
             if state["phase"] == 2:
                 enemy_type = UnitTypeId.MUTALISK
             point = unit.position.towards(act.ai.enemy_start_locations[0], 6)
+            if name == "siege_tank":
+                # A fixed offset can fall on a cliff or a blocked footprint.
+                enemy_type = UnitTypeId.PYLON
+                candidates = [unit.position.rounded.offset((x, y))
+                              for x in (-5, 0, 5) for y in (-5, 0, 5) if x or y]
+                valid = await act.ai.can_place(enemy_type, candidates)
+                sites = [p for p, ok in zip(candidates, valid) if ok and act.ai.is_visible(p)]
+                assert sites, ("no visible siege target site", unit.position)
+                point = min(sites, key=point.distance_to)
             await act.ai.client.debug_create_unit([[enemy_type, 1, point, 2]])
         state["prepared"] = state["phase"]
 
@@ -93,13 +104,24 @@ def test_e2e_same_unit_form_round_trip(monkeypatch, name):
         assert feedback.receipts[0].result == "accepted", feedback.receipts
         for phase, required_stage in ((1, 1), (2, 2)):
             state["phase"] = phase
+            evidence = None
+            if name == "siege_tank":
+                evidence = "fired_from" if phase == 1 else "moved"
+                if phase == 2:
+                    # A tank guarding its station can stay deployed after contact ends.
+                    # Request a new destination through the normal group interface.
+                    goal = next(z["zone_id"] for z in obs.zone_state if z["zone_role"] == "own_natural")
+                    order = {"name": "retreat_group", "arguments": {"group": "group_1", "target": goal}}
+                    obs, feedback, terminated, _ = drive(env, [order, _wait(.5)])
+                    assert feedback.receipts[0].result == "accepted", feedback.receipts
             for _ in range(40):
                 obs, _, terminated, _ = drive(env, [_wait(.5)])
                 assert_obs_consistent(obs)
                 assert obs.units.get(name) == 1 and obs.own_forces.assigned.get(name) == 1, obs
-                if tracker.stage >= required_stage or terminated:
+                if terminated or (tracker.stage >= required_stage and (not evidence or evidence in state)):
                     break
             assert not terminated and tracker.stage >= required_stage, state
+            assert not evidence or evidence in state, state
         assert tracker.stage == 2 and tracker.tag is not None, state
     finally:
         state["phase"] = 0

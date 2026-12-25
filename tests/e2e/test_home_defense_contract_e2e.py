@@ -17,7 +17,7 @@ pytestmark = pytest.mark.skipif(os.environ.get('SC2BENCH_E2E') != '1', reason='r
     ("protoss", U.NEXUS, U.STALKER, "stalker"),
     ("zerg", U.HATCHERY, U.HYDRALISK, "hydralisk"),
 ])
-def test_borrowed_expedition_moves_back_despite_frontline_targets(monkeypatch, tmp_path, race, base, kind, key):
+def test_remote_expedition_keeps_fighting_despite_home_raid(monkeypatch, tmp_path, race, base, kind, key):
     from tests.e2e.test_base_abilities_e2e import _install
 
     state, progress = {}, []
@@ -37,8 +37,7 @@ def test_borrowed_expedition_moves_back_despite_frontline_targets(monkeypatch, t
             return
         if "raid" not in state and units.closest_distance_to(goal) > 42:
             state["raid"] = ai.time
-            # VeryEasy otherwise withdraws these debug units before the
-            # expedition can cover nine tiles. Test an ongoing raid.
+            # Keep the raid active while the expedition has a separate target.
             await ai.client.debug_control_enemy()
             await ai.client.debug_create_unit([
                 [U.MARAUDER, 8, goal.towards(ai.game_info.map_center, 6), 2],
@@ -50,13 +49,13 @@ def test_borrowed_expedition_moves_back_despite_frontline_targets(monkeypatch, t
         for raider in raiders:
             raider.attack(goal)
         borrowed = units.tags_in(getattr(ai, "bench_emergency_defense_tags", set()))
-        if not raiders or not borrowed:
+        if not raiders:
             return
-        start = state.setdefault("start", ai.time)
-        initial = state.setdefault("initial", {u.tag: u.distance_to(goal) for u in borrowed})
-        gains = [initial[u.tag] - u.distance_to(goal) for u in borrowed if u.tag in initial]
-        if gains:
-            progress.append((ai.time - start, median(gains)))
+        assert not borrowed, (ai.time, borrowed.tags)
+        state.setdefault("first_contact", ai.time)
+        if any(u.weapon_cooldown > 0 for u in units):
+            state["firing"] = ai.time
+        progress.append((ai.time - state["first_contact"], median(u.distance_to(goal) for u in units)))
 
     _install(monkeypatch, collect)
     env = Environment("sharpy", record_dir=tmp_path)
@@ -74,10 +73,11 @@ def test_borrowed_expedition_moves_back_despite_frontline_targets(monkeypatch, t
         assert feedback.receipts[0].result == "accepted"
         for _ in range(34):
             _, _, done, _ = drive(env, [wait])
-            if done or (progress and (progress[-1][0] > 9 or progress[-1][1] >= 9)):
+            if done or (progress and progress[-1][0] >= 5 and "firing" in state):
                 break
-        assert progress, state
-        assert any(t <= 9 and distance >= 9 for t, distance in progress), progress
+        assert progress and progress[-1][0] >= 5, state
+        assert "firing" in state, state
+        assert min(distance for _, distance in progress) > 35, progress
     finally:
         env.close()
 
@@ -175,11 +175,17 @@ def test_distant_base_defense_moves_home_tanks_with_infantry(monkeypatch, tmp_pa
             if len(parked) < 4 or len(ai.units(U.MARINE).tags & home_tags) < 12:
                 return
             state["raid"] = ai.time
+            if not mixed:
+                # Otherwise VeryEasy withdraws the raiders while tanks are still packing.
+                await ai.client.debug_control_enemy()
             state["initial"] = {u.tag: u.distance_to(third.center_location) for u in parked}
             contact = third.center_location.towards(ai.game_info.map_center, 5)
             attackers = [(U.CYCLONE, 2), (U.LIBERATOR, 2)] if mixed else [(U.MARAUDER, 4)]
             await ai.client.debug_create_unit([[kind, n, contact, 2] for kind, n in attackers])
             return
+        if not mixed:
+            for enemy in ai.enemy_units(U.MARAUDER).visible:
+                enemy.attack(third.center_location)
         if mixed and "second_wave" not in state and ai.time > state["raid"] + 3:
             state["second_wave"] = ai.time
             await ai.client.debug_create_unit([

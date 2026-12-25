@@ -9,20 +9,23 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any, Optional
 from urllib.parse import urlparse
 
+from sc2bench_env.adapters.llm.react import ADVANCE_DESCRIPTION, query_receipt
 from sc2bench_env.external.channel import PlayerChannel
-from sc2bench_env.interface.tools import ToolSpec
+from sc2bench_env.interface.tools import ToolCall, ToolResult, ToolSpec
 
 
 _PROTOCOL = "2025-03-26"
 
 
 def _tool_schema(spec: ToolSpec) -> dict[str, Any]:
+    # Codex renders each oneOf branch independently. Keep its full properties
+    # or the two army orders appear as untyped objects in the tool list.
     parameters = dict(spec.parameters or {})
     if parameters.get("type") != "object":
         parameters = {"type": "object", "properties": {}, "additionalProperties": False}
     return {
         "name": spec.name,
-        "description": spec.description,
+        "description": ADVANCE_DESCRIPTION if spec.name == "advance" else spec.description,
         "inputSchema": parameters,
     }
 
@@ -35,24 +38,33 @@ def _rpc_error(request_id: Any, code: int, message: str) -> dict[str, Any]:
     return {"jsonrpc": "2.0", "id": request_id, "error": {"code": code, "message": message}}
 
 
+def tool_payload(channel: PlayerChannel, call: ToolCall, result: ToolResult) -> dict[str, Any]:
+    """Render a read once for both the transcript and the MCP client."""
+    payload = result.to_dict()
+    if result.status == "ok" and call.name.startswith("query_"):
+        text = _agent_visible_text(call.name, payload)
+        payload["receipt"] = query_receipt(channel.seen_queries, call, result, text)
+    return payload
+
+
 def _agent_visible_text(name: str, payload: dict[str, Any]) -> str:
     """The text Codex reads. Status stays on the first line for the match tests."""
     status = payload.get("status")
-    if status == "committed":
-        return (
-            "Status: committed\n"
-            "The decision was submitted. Stop and wait for the next decision."
-        )
-    if status in {"ok", "staged", "no_op", "rejected", "decision_ready"}:
+    if "receipt" in payload:
+        return payload["receipt"]
+    if status in {"ok", "staged", "no_op", "rejected", "decision_ready", "committed"}:
         from sc2bench_env.adapters.llm.adapter import LLMAdapter
-        from sc2bench_env.interface.tools import ToolCall, ToolResult
 
         result = ToolResult(
-            status=status,
+            status="decision_ready" if status == "committed" else status,
             data=payload.get("data") if isinstance(payload.get("data"), dict) else {},
             decision_boundary=bool(payload.get("decision_boundary")),
         )
-        return LLMAdapter().render_tool_result(ToolCall(name, {}), result)
+        text = LLMAdapter().render_tool_result(ToolCall(name, {}), result)
+        if status == "committed":
+            text = text.replace("Status: decision_ready", "Status: committed", 1)
+            text += "\nStop and wait for the next decision."
+        return text
     return json.dumps(payload, ensure_ascii=False, default=str)
 
 

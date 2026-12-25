@@ -64,6 +64,10 @@ def test_liberator_deploy_point_is_inside_cast_range(monkeypatch):
 @pytest.mark.parametrize('kind,ability', [
     (U.LIBERATOR, A.MORPH_LIBERATORAGMODE),
     (U.LIBERATORAG, A.MORPH_LIBERATORAAMODE),
+    (U.LIBERATORAG, A.MORPH_LIBERATORAGMODE),
+    (U.LIBERATOR, A.MORPH_LIBERATORAAMODE),
+    (U.LIBERATORAG, A.LIBERATORMORPHTOAG_LIBERATORAGMODE),
+    (U.LIBERATOR, A.LIBERATORMORPHTOAA_LIBERATORAAMODE),
     (U.LIBERATOR, A.LIBERATORMORPHTOAG_LIBERATORAGMODE),
     (U.LIBERATORAG, A.LIBERATORMORPHTOAA_LIBERATORAAMODE),
     (U.WIDOWMINE, A.BURROWDOWN_WIDOWMINE),
@@ -72,6 +76,80 @@ def test_liberator_deploy_point_is_inside_cast_range(monkeypatch):
 def test_form_changes_are_not_interrupted(kind, ability):
     unit = UnitStub(1, kind, orders=[NS(ability=NS(id=ability))])
     assert _form_change_pending(unit)
+
+
+@pytest.mark.parametrize("case", ["transient", "moved", "stable", "fired", "expired", "retreat"])
+def test_liberator_confirms_contact_only_after_empty_circle(monkeypatch, case):
+    from sharpy.combat.terran import MicroLiberators
+    deploy = A.MORPH_LIBERATORAGMODE
+    command = Action(Point2((25, 0)), True)
+    proposed = Action(Point2((8, 0)), False, deploy)
+    monkeypatch.setattr(MicroLiberators, "final_solve", lambda *args: proposed)
+    micro = configure(MicroLiberatorSafe(), ready=[deploy])
+    unit = UnitStub(1, U.LIBERATOR, flying=True, orders=[])
+    assert micro.final_solve(unit, command).ability == deploy
+    unit.type_id = U.LIBERATORAG
+    unit.orders = [NS(ability=NS(id=A.LIBERATORMORPHTOAG_LIBERATORAGMODE))]
+    assert isinstance(micro.unit_solve_combat(unit, command), NoAction)
+    unit.orders.clear()
+    unit.weapon_cooldown = 5 if case == "fired" else 0
+    assert micro.unit_solve_combat(unit, command).ability == A.MORPH_LIBERATORAAMODE
+    unit.type_id = U.LIBERATOR
+    micro.ai.time = 10 if case == "expired" else 2
+    if case in ("fired", "expired"):
+        assert micro.final_solve(unit, command).ability == deploy
+        return
+    assert micro.final_solve(unit, command) is command
+    assert micro.final_solve(UnitStub(2, U.LIBERATOR, flying=True), command).ability == deploy
+    if case == "retreat":
+        micro.move_type = MoveType.PanicRetreat
+        assert not micro.unit_solve_combat(unit, command).is_attack
+        return
+    if case == "transient":
+        proposed = command
+        assert micro.final_solve(unit, command) is command
+        proposed = Action(Point2((8, 0)), False, deploy)
+    elif case == "moved":
+        proposed = Action(Point2((-8, 0)), False, deploy)
+    micro.ai.time += 1.1
+    assert (micro.final_solve(unit, command).ability == deploy) == (case == "stable")
+
+
+def test_liberator_handoff_and_save_keep_deployment_history_per_match(monkeypatch):
+    import asyncio
+    from sharpy.combat.terran import MicroLiberators
+
+    async def bind(micro, knowledge):
+        micro.ai = knowledge.ai
+
+    monkeypatch.setattr(MicroLiberators, "start", bind)
+    deploy = A.MORPH_LIBERATORAGMODE
+    command = Action(Point2((25, 0)), True)
+    proposed = Action(Point2((8, 0)), False, deploy)
+    monkeypatch.setattr(MicroLiberators, "final_solve", lambda *args: proposed)
+    bot = object.__new__(BenchBot)
+    match = NS(ai=NS(time=0))
+    home, mission, other = [configure(MicroLiberatorSafe(), ready=[deploy]) for _ in range(3)]
+    for micro in (home, mission):
+        asyncio.run(micro.start(match))
+    asyncio.run(other.start(NS(ai=NS(time=0))))
+    bot.bench_home_gather = NS(_micro_rules=NS(unit_micros={U.LIBERATOR: home}))
+    unit = UnitStub(1, U.LIBERATOR, flying=True, orders=[])
+    assert mission.final_solve(unit, command).ability == deploy
+    assert home.deployed_points[1] == mission.deployed_points[1]
+    unit.type_id = U.LIBERATORAG
+    bot._remember_home_micro()
+    assert home.unit_solve_combat(unit, command).ability == A.MORPH_LIBERATORAAMODE
+    unit.type_id = U.LIBERATOR
+    assert mission.final_solve(unit, command) is command
+    assert other.final_solve(unit, command).ability == deploy
+    bot._restore_home_micro()
+    assert not mission._retry and 1 in mission._unfired
+    assert mission.deployed_points is home.deployed_points
+    unit.type_id = U.LIBERATORAG
+    home.move_type = MoveType.PanicRetreat
+    assert home.unit_solve_combat(unit, command).ability == A.MORPH_LIBERATORAAMODE
+    assert not mission._unfired
 
 
 def bot_and_order(kind, ability, target=None, **kwargs):

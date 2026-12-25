@@ -402,13 +402,19 @@ class Environment:
                 row = {
                     "group": demand.group,
                     "order": "retreat" if returning or recalling else order,
-                    "target": home_target if returning or recalling else demand.target,
+                    "target": home_target if recalling or (returning and demand.retreat_method != "zone") else demand.target,
                     "observed_units": dict(observed),
                     "allocated_units": {k: v for k, v in allocated.items() if v > 0},
                     "submission": "committed" if demand.demand_id in original else "staged",
                 }
+                if observed_group.get("auto_defense_units"):
+                    row["auto_defense_units"] = dict(observed_group["auto_defense_units"])
+                    if observed_group.get("auto_defense_targets"):
+                        row["auto_defense_targets"] = dict(observed_group["auto_defense_targets"])
                 if returning or recalling:
-                    row["method"] = demand.retreat_method
+                    row["method"] = "move" if demand.retreat_method == "zone" else demand.retreat_method
+                    if demand.retreat_method == "zone":
+                        row["hold_on_arrival"] = True
                 if demand.merge_pending_into:
                     row["merge_pending_into"] = demand.merge_pending_into
                 if demand.merge_source_ids:
@@ -457,6 +463,7 @@ class Environment:
                 "idle_army": dict(idle_army),
                 "source_pool": dict(source_pool),
                 "group_army": deepcopy(observed_groups),
+                "zone_ids": {z["zone_id"] for z in snapshot.info.get("zone_state", ())},
                 "bunker_garrison": snapshot.info.get("bunker_garrison"),
             }
             prior_actions = tuple(actions[:-1])
@@ -532,6 +539,7 @@ class Environment:
             idle_army=self._idle_army_counts(snapshot),
             source_pool=self._idle_army_counts(snapshot, include_morph_reservations=False),
             group_army=self._outbound_group_counts(snapshot),
+            zone_ids={z["zone_id"] for z in snapshot.info.get("zone_state", ())},
             bunker_garrison=snapshot.info.get("bunker_garrison"),
         )
         self.backend.submit(self.task_manager.active_demands())

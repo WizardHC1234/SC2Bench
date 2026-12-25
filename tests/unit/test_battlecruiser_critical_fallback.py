@@ -88,6 +88,112 @@ def test_critical_bc_keeps_available_jump_before_fallback():
     assert result.position == micro.ai.start_location and not calls
 
 
+@pytest.mark.parametrize("crew", ["none", "working", "pending", "affordable", "mule"])
+@pytest.mark.parametrize("jump_ready", [False, True])
+def test_last_ships_resume_attack_only_when_a_repair_crew_is_unavailable(crew, jump_ready):
+    from sc2.ids.unit_typeid import UnitTypeId as U
+    from sc2.units import Units
+
+    micro, bc, worker, command, _, waypoint, _ = critical_scene(jump_ready=jump_ready)
+    micro.ai.supply_workers = int(crew == "working")
+    micro.ai.can_afford = lambda kind, check_supply_cost: crew == "affordable"
+    micro.ai.already_pending = lambda kind: int(crew == "pending")
+    if crew == "mule":
+        worker.type_id = U.MULE
+    if crew not in {"working", "mule"}:
+        micro.ai.units = Units([bc], micro.ai)
+    result = solve(micro, bc, command, health=40)
+    if crew == "none":
+        assert result.is_attack and result.position == command.position
+        assert result.ability is None
+        micro.move_type = MoveType.DefensiveRetreat
+        result = solve(micro, bc, command, loop=10, health=40)
+        assert not result.is_attack and result.position == command.position
+        bc.orders = [order(A.EFFECT_TACTICALJUMP, Point2((0, 0)))]
+        assert isinstance(solve(micro, bc, command, loop=20, health=40), NoAction)
+    elif jump_ready:
+        assert result.ability == A.EFFECT_TACTICALJUMP
+    else:
+        assert not result.is_attack and result.position == waypoint
+
+
+def test_ready_jump_does_not_interrupt_local_repairs_or_freeze_an_idle_ship():
+    micro, bc, worker, command, _, waypoint, _ = critical_scene(
+        worker_orders=[order(A.EFFECT_REPAIR_SCV, 1)], jump_ready=True)
+    worker.is_constructing_scv = False
+    zone = NS(our_townhall=NS(is_ready=True), assaulting_enemies=[], mineral_line_center=Point2((11, 10)),
+              our_units=micro.ai.units, our_workers=[worker])
+    micro.zone_manager.our_zones = [zone]
+    assert solve(micro, bc, command, health=100).position == bc.position
+    assert solve(micro, bc, command, loop=10, health=105).position == bc.position
+    assert solve(micro, bc, command, loop=40, health=105).position == waypoint
+    worker.orders = []
+    assert solve(micro, bc, command, loop=50, health=105).position == waypoint
+    micro.move_type = MoveType.DefensiveRetreat
+    assert solve(micro, bc, command, loop=60, health=105).position == command.position
+
+
+@pytest.mark.parametrize("unavailable", ["unfinished", "unmanned", "building", "unsafe"])
+def test_critical_ship_returns_to_staffed_base_even_if_minerals_run_low(unavailable):
+    micro, bc, worker, command, _, waypoint, calls = critical_scene()
+    worker.is_constructing_scv = False
+    local = NS(our_townhall=NS(is_ready=True), our_workers=[worker], assaulting_enemies=[], our_units=micro.ai.units,
+               mineral_line_center=Point2((12, 13)))
+    other = NS(our_townhall=NS(is_ready=unavailable != "unfinished"), our_units=NS(tags=set()),
+               assaulting_enemies=[NS(distance_to=lambda _: 4)] if unavailable == "unsafe" else [],
+               mineral_line_center=Point2((10, 11)),
+               behind_mineral_position_center=Point2((10, 15)),
+               our_workers=[] if unavailable == "unmanned" else [
+                   NS(type_id=worker.type_id, is_constructing_scv=unavailable == "building", distance_to=lambda _: 2)])
+    micro.zone_manager.our_zones = [other, local]
+    micro.zone_manager.our_zones_with_minerals = [other]
+    assert solve(micro, bc, command, health=90).position == waypoint
+    assert calls == [(bc.position, local.mineral_line_center)]
+    micro.move_type = MoveType.PanicRetreat
+    assert solve(micro, bc, command, loop=10, health=90).position == command.position
+    assert len(calls) == 1
+
+
+@pytest.mark.parametrize("reason", ["danger", "unstaffed", "distant", "unfinished"])
+def test_local_repair_exception_still_allows_emergency_jump(reason):
+    micro, bc, worker, command, *_ = critical_scene(jump_ready=True)
+    worker.is_constructing_scv = False
+    if reason == "distant":
+        worker.position = Point2((40, 10))
+    micro.zone_manager.our_zones = [
+        NS(our_townhall=NS(is_ready=reason != "unfinished"), mineral_line_center=Point2((10, 11)),
+           assaulting_enemies=[NS(distance_to=lambda _: 4)] if reason == "danger" else [],
+           our_units=micro.ai.units, our_workers=[] if reason == "unstaffed" else [worker])
+    ]
+    assert solve(micro, bc, command, health=100).ability == A.EFFECT_TACTICALJUMP
+
+
+def test_distant_attack_does_not_pull_ship_away_from_staffed_expansion():
+    micro, bc, worker, command, *_ = critical_scene(jump_ready=True)
+    worker.is_constructing_scv = False
+    worker.position = Point2((20, 10))
+    zone = NS(our_townhall=NS(is_ready=True), mineral_line_center=Point2((22, 10)), our_units=micro.ai.units,
+              our_workers=[worker], assaulting_enemies=[NS(distance_to=lambda _: 26)])
+    micro.zone_manager.our_zones = [zone]
+    micro.move_type = MoveType.PanicRetreat
+    assert solve(micro, bc, command, health=123).position == command.position
+
+
+def test_ready_jump_uses_safe_staffed_expansion_after_losing_main_workers():
+    micro, bc, worker, command, *_ = critical_scene(jump_ready=True)
+    worker.is_constructing_scv = False
+    worker.position = Point2((37, 12))
+    site = Point2((37, 10))
+    micro.zone_manager.our_zones = [
+        NS(our_townhall=NS(is_ready=True), mineral_line_center=micro.ai.start_location, our_units=micro.ai.units,
+           our_workers=[], assaulting_enemies=[]),
+        NS(our_townhall=NS(is_ready=True), mineral_line_center=site, our_units=NS(tags=set()),
+           our_workers=[worker], assaulting_enemies=[]),
+    ]
+    action = solve(micro, bc, command, health=123)
+    assert action.ability == A.EFFECT_TACTICALJUMP and action.position == site
+
+
 @pytest.mark.parametrize("ability", [A.EFFECT_TACTICALJUMP, A.YAMATO_YAMATOGUN])
 def test_critical_fallback_does_not_interrupt_a_native_spell_channel(ability):
     micro, bc, _, command, _, _, calls = critical_scene()

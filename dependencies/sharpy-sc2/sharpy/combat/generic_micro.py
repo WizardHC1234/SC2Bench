@@ -176,6 +176,19 @@ class GenericMicro(MicroStep):
                 # A ready short-range unit must still consider enemies it
                 # can shoot now, before chasing a siege unit outside reach.
 
+        if (closest is not None and self.model in {CombatModel.StalkerToStalker, CombatModel.StalkerToRoach}
+                and not self.ready_to_shoot(unit)
+                and (self.unit_values.real_range(closest, unit) <= 0
+                     or self.unit_values.real_range(unit, closest) <= 0)):
+            # Kite relative to a combatant, not a nearby wall or a passing
+            # aircraft the unit cannot engage. Keep the mission if none exists.
+            closest = min((enemy for enemy in self.enemies_near_by
+                           if self.is_target(enemy) and self.unit_values.real_range(enemy, unit) > 0
+                           and self.unit_values.real_range(unit, enemy) > 0),
+                          key=unit.distance_to, default=None)
+            if closest is None:
+                return current_command
+
         if self.model == CombatModel.StalkerToStalker:
             if self.ready_to_shoot(unit):
                 if self.closest_group:
@@ -226,11 +239,10 @@ class GenericMicro(MicroStep):
                     current_command = Action(current_command.target, True)
             else:
                 # Instead of backstep, move forward
-                current_command = self.focus_fire(unit, current_command, self.prio_dict)
-                if isinstance(current_command.target, Unit):
-                    current_command.target = current_command.target.position
-                    current_command.is_attack = False
-                return current_command
+                focus = self.focus_fire(unit, current_command, self.prio_dict)
+                if isinstance(focus.target, Unit):
+                    return Action(focus.target.position, False)
+                return focus
 
         if self.ready_to_shoot(unit) and (current_command.is_attack or self.move_type == MoveType.ReGroup):
             return self.focus_fire(unit, current_command, self.prio_dict)

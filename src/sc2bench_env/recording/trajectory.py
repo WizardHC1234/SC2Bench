@@ -569,8 +569,9 @@ class TrajectoryRecorder:
         self._write_session()
         self._write_metrics()
 
-    def record_agent_calls(self, agent_context: Optional[Dict[str, Any]], *, game_time: float) -> None:
-        """Persist harness-supplied model calls. Missing tokens stay null."""
+    def record_agent_calls(self, agent_context: Optional[Dict[str, Any]], *, game_time: float,
+                           input_time: Optional[float] = None, step_index: Optional[int] = None) -> None:
+        """Keep the legacy record time and identify the observation used for the call."""
         if self.summary is not None or not isinstance(agent_context, dict):
             return
         calls = agent_context.get("agent_calls")
@@ -587,6 +588,8 @@ class TrajectoryRecorder:
                 "type": "agent_call",
                 "recorded_at": _utc_now(),
                 "game_time_seconds": float(game_time),
+                "input_game_time_seconds": float(game_time if input_time is None else input_time),
+                "step_index": self._decision_count + 1 if step_index is None else step_index,
                 "decision_index": self._decision_count or None,
                 **normalized,
             }
@@ -655,7 +658,7 @@ class TrajectoryRecorder:
 
     def _remember_tool_call(
         self, *, kind: Optional[str], name: Any, status: Any,
-        execution_state: str, decision_index: Optional[int], payload: Any = None,
+        execution_state: str, decision_index: Optional[int], game_time_seconds: float, payload: Any = None,
     ) -> None:
         self._tool_call_records.append(_json_safe({
             "name": str(name or ""),
@@ -664,6 +667,8 @@ class TrajectoryRecorder:
             "execution_state": execution_state,
             "error_code": self._tool_error_code(payload),
             "decision_index": decision_index,
+            "step_index": self._decision_count + 1,
+            "input_game_time_seconds": float(game_time_seconds),
         }))
 
     @property
@@ -697,6 +702,7 @@ class TrajectoryRecorder:
             status=status,
             execution_state=execution_state,
             decision_index=decision_index,
+            game_time_seconds=game_time_seconds,
             payload=payload,
         )
         self._append({
@@ -749,6 +755,7 @@ class TrajectoryRecorder:
             status=status,
             execution_state=execution_state,
             decision_index=self._decision_count + 1,
+            game_time_seconds=game_time_seconds,
             payload=result,
         )
         self._append({
@@ -833,7 +840,9 @@ class TrajectoryRecorder:
             decision_index=self._decision_count,
             game_time=self._game_time,
         )
-        self.record_agent_calls(agent_context, game_time=self._game_time)
+        input_game = (previous_observation or {}).get("game") or {}
+        self.record_agent_calls(agent_context, game_time=self._game_time, step_index=self._decision_count,
+                                input_time=input_game.get("game_time_seconds", before))
         self._append(trajectory_entry)
         self._write_session()
         self._write_metrics()
@@ -859,7 +868,7 @@ class TrajectoryRecorder:
                 decision_index=self._decision_count,
                 game_time=self._game_time,
             )
-            self.record_agent_calls(agent_context, game_time=self._game_time)
+            self.record_agent_calls(agent_context, game_time=self._game_time, step_index=self._decision_count)
         self._append(error_entry)
         self._write_session()
         self._write_metrics()

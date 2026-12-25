@@ -112,3 +112,33 @@ def test_a_group_contact_only_lands_fighters_in_local_contact():
     assert approach.target == building.position and approach.is_attack
     building.is_memory = True
     assert micro.final_solve(near, command) is command
+
+
+@pytest.mark.parametrize("kind", [U.SCV, U.PROBE, U.DRONE])
+def test_edge_contact_must_persist_before_landing(kind):
+    scout = UnitStub(2, kind, position=(9, 0), distance_per_step=1.7)
+    fighter = own(U.VIKINGFIGHTER)
+    micro, command = scene(MicroVikingSafe, [scout])
+    micro.ai._enemy_units_previous_map = {}
+    assert micro.final_solve(fighter, command) is command
+    micro.ai._enemy_units_previous_map[2] = UnitStub(2, kind, is_memory=True)
+    assert micro.final_solve(fighter, command) is command
+    micro.ai._enemy_units_previous_map[2] = scout
+    assert micro.final_solve(fighter, command).ability == A.MORPH_VIKINGASSAULTMODE
+    micro.ai._enemy_units_previous_map.clear()
+    scout.position = Point2((4, 0))
+    assert micro.final_solve(fighter, command).ability == A.MORPH_VIKINGASSAULTMODE
+
+
+def test_viking_clears_ledge_before_landing_unless_there_is_another_local_target():
+    depot = UnitStub(2, U.SUPPLYDEPOT, position=(9, 0), is_structure=True)
+    fighter = own(U.VIKINGFIGHTER)
+    micro, command = scene(MicroVikingSafe, [depot])
+    micro.ai.get_terrain_height = lambda p: 207 if p.x >= 6 else 191
+    assert micro.final_solve(fighter, command) is command
+    assert micro.final_solve(fighter, Action(depot, True)).target == depot.position
+    fighter.position = Point2((6, 0))
+    assert micro.final_solve(fighter, command).ability == A.MORPH_VIKINGASSAULTMODE
+    fighter.position = Point2((0, 0))
+    micro.enemies_near_by.append(UnitStub(3, U.MARINE, position=(4, 0)))
+    assert micro.final_solve(fighter, command).ability == A.MORPH_VIKINGASSAULTMODE

@@ -35,6 +35,88 @@ def tick(r, now):
     return r.ai.bench_passage.yielding
 
 
+@pytest.mark.parametrize("kind", [U.SIEGETANK, U.STALKER, U.ROACH])
+def test_stalled_defenders_with_dropped_orders_can_pass_a_held_row(kind):
+    r, mover, guard = scene(kind, style="defend")
+    mover.orders.clear()
+    goal = Point2((24, 10))
+    r.return_point = goal
+    r.boundary = lambda p: p.x > 20
+    for now in [0, 1, 2, 3]:
+        assert r.guard_action(mover, Action(goal, False)).target == goal
+        released = tick(r, now)
+    assert released == {guard.tag}
+    r.ai.all_enemy_units = [UnitStub(99, position=(10, 9))]
+    assert not tick(r, 3.5)
+
+
+def test_stale_lane_cannot_pack_a_tank_when_the_mover_has_gone():
+    r, mover, tank = scene(U.SIEGETANK, style="defend")
+    tank.type_id, tank.orders = U.SIEGETANKSIEGED, []
+    passage = r.ai.bench_passage
+    passage._lanes[tank.tag] = tank.position, 6
+    passage._open_now.add(tank.tag)
+    r.ai.units.remove(mover)
+    tick(r, .5)
+    assert isinstance(r.guard_action(tank, NoAction()), NoAction)
+
+
+@pytest.mark.parametrize("sealed", [True, False])
+def test_only_a_single_quiet_tank_that_reopens_the_lane_can_pack(sealed):
+    import numpy as np
+
+    r, mover, guard = scene(U.SIEGETANK, style="defend")
+    mover.orders.clear()
+    guard.type_id, guard.radius, guard.orders = U.SIEGETANKSIEGED, .875, []
+    grid = np.zeros((30, 30), dtype=np.uint8)
+    grid[9:11, 1:29] = 1
+    if sealed:
+        grid[9:11, 9:11] = 0
+    before = grid.copy()
+    r.ai.game_info = NS(pathing_grid=NS(data_numpy=grid))
+    for now in (0, 3):
+        r.ai.bench_passage.approach(mover, Point2((24, 10)))
+        tick(r, now)
+    assert np.array_equal(grid, before)
+    command = r.guard_action(guard, NoAction())
+    assert command.ability == (A.UNSIEGE_UNSIEGE if sealed else None)
+    r.ai.all_enemy_units = [UnitStub(99, position=(12, 10))]
+    shot = Action(r.ai.all_enemy_units[0], True)
+    assert r.guard_action(guard, shot) is shot
+    r.ai.all_enemy_units = []
+    tick(r, 10)
+    assert isinstance(r.guard_action(guard, NoAction()), NoAction)
+
+
+@pytest.mark.parametrize("kind", [U.MARINE, U.MARAUDER, U.SIEGETANK])
+@pytest.mark.parametrize("ability", [A.MOVE_MOVE, A.ATTACK_ATTACK])
+def test_home_rally_opens_only_a_stalled_idle_row(kind, ability):
+    r, mover, guard = scene(kind)
+    r.ai._macro_tasks = []
+    r.ai.bench_group0_home_point = Point2((16, 10))
+    mover.orders = [NS(ability=NS(id=ability), target=r.ai.bench_group0_home_point)]
+    r.ai.bench_combat_tags = {5}
+    r.ai.units[-1].position = Point2((11, 10))
+    deployed = r.ai.units[3]
+    deployed.type_id = U.SIEGETANKSIEGED
+    deployed.position = Point2((12, 10))
+    assert not tick(r, 1)
+    assert tick(r, 4) == {guard.tag}
+    assert r.guard_action(guard, NoAction()).ability == A.STOP_STOP
+    mover.orders.clear()
+    assert not tick(r, 5)
+
+
+@pytest.mark.parametrize("kind", [U.ROACH, U.STALKER, U.SCV])
+def test_terran_rally_does_not_change_other_movement(kind):
+    r, mover, _ = scene(kind)
+    r.ai._macro_tasks = []
+    r.ai.bench_group0_home_point = Point2((16, 10))
+    mover.orders[0].target = r.ai.bench_group0_home_point
+    assert not tick(r, 1)
+    assert not tick(r, 5)
+
+
 def builder_scene(worker=U.SCV, ability=A.TERRANBUILD_COMMANDCENTER):
     r, mover, guard = scene()
     r.ai._macro_tasks = []
@@ -211,6 +293,36 @@ def test_defense_takes_priority_during_passage_and_on_new_contact():
     shot = Action(enemy, True)
     assert r.guard_action(guard, shot) is shot
     assert not tick(r, 3.2)
+
+
+def test_stalled_rescue_tank_can_cross_idle_screen_until_contact():
+    r, tank, guard = scene(U.MARINE)
+    tank.type_id = U.SIEGETANK
+    r.ai._macro_tasks.clear()
+    r.ai.bench_emergency_defense_tags = {tank.tag}
+    assert not tick(r, 2)
+    assert tick(r, 2.7) == {guard.tag}
+    assert r.guard_action(guard, NoAction()).ability == A.STOP_STOP
+    enemy = UnitStub(99, position=(12, 10))
+    r.ai.all_enemy_units = [enemy]
+    assert not tick(r, 3)
+    shot = Action(enemy, True)
+    assert r.guard_action(guard, shot) is shot
+
+
+@pytest.mark.parametrize("kind", [U.SIEGETANKSIEGED, U.MARINE, U.STALKER, U.ROACH])
+def test_other_rescue_units_do_not_release_home_screen(kind):
+    r, mover, _ = scene(kind)
+    r.ai.bench_emergency_defense_tags = {mover.tag}
+    assert not tick(r, 3)
+
+
+def test_borrowed_tank_formation_move_is_not_a_reinforcement_march():
+    r, tank, _ = scene(U.SIEGETANK)
+    r.ai._macro_tasks[0]["_act"]._joining_tags = {tank.tag}
+    r.ai.bench_emergency_defense_tags = {tank.tag}
+    tank.orders[0].ability.id = A.MOVE_MOVE
+    assert not tick(r, 3)
 
 
 def test_cancelling_march_closes_passage_immediately():

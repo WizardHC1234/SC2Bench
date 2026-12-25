@@ -1,12 +1,13 @@
 """Ground worker routes use actual vision and only observed hazards."""
 import asyncio
 from types import SimpleNamespace as NS
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 from sc2.ids.unit_typeid import UnitTypeId as U
 from sc2.position import Point2
 from sharpy.managers.core.roles import UnitTask
+from sc2bench_env.backends.sharpy.worker_scout import ScoutApproach
 from sc2bench_env.backends.sharpy.zones import ZoneRegistry
 from tests.unit.test_scout_all import scout_act
 
@@ -33,6 +34,60 @@ def enemy(x, **attrs):
     data = dict(type_id=U.MARINE, is_visible=True, is_ready=True, can_attack_ground=True,
                 ground_range=5, radius=0.4, position=Point2((x, 0)), is_attacking=False)
     return NS(**{**data, **attrs})
+
+
+@pytest.mark.parametrize("kind", [U.SCV, U.PROBE, U.DRONE])
+def test_scout_rechecks_the_building_at_the_waypoint_only(kind):
+    act, worker = setup_scout(kind)
+    center = Point2((5.5, 0.5))
+    site = NS(position=Point2((6, 1)))
+    elsewhere = NS(position=Point2((10, 4)))
+    visible = {center}
+    act.ai.is_visible = visible.__contains__
+    act.ai.zone_registry.enemies = NS(structure_sightings=lambda: [site, elsewhere])
+    assert not ScoutApproach.observed(act.ai, worker, center)
+    visible.add(site.position)
+    assert ScoutApproach.observed(act.ai, worker, center)
+
+
+@pytest.mark.parametrize("kind", [U.SCV, U.PROBE, U.DRONE])
+@pytest.mark.parametrize("condition", ["blocked", "moving", "enemy", "no_patch", "air", "worker", "hit"])
+def test_scout_crosses_friendly_line_only_when_stalled_and_safe(kind, condition):
+    act, scout = setup_scout(kind)
+    scout.gather = Mock()
+    scout.is_gathering = False
+    ally = NS(type_id=kind if condition == "worker" else U.MARINE, radius=.4,
+              is_flying=condition == "air", position=Point2((.8, 0)))
+    field = NS(position=Point2((23, 0)), distance_to=lambda p: p.distance_to(Point2((23, 0))))
+    act.ai.units = [ally]
+    act.ai.mineral_field = [] if condition == "no_patch" else [field]
+    assert not asyncio.run(act.execute())
+    scout.gather.assert_not_called()
+    act.ai.time = 2
+    if condition == "moving":
+        scout.position = Point2((2, 0))
+    if condition == "enemy":
+        act.ai.all_enemy_units = [enemy(3)]
+    asyncio.run(act.execute())
+    if condition not in {"blocked", "hit"}:
+        scout.gather.assert_not_called()
+        return
+    scout.gather.assert_called_once_with(field)
+    assert act.roles.unit_role(scout) == UnitTask.Scouting
+    scout.is_gathering = True
+    scout.move.reset_mock()
+    act.ai.time += .5
+    if condition == "hit":
+        scout.health -= 1
+        assert asyncio.run(act.execute()) and act.failure_reason.startswith("scout_withdrew")
+        return
+    assert not asyncio.run(act.execute())
+    scout.move.assert_not_called()
+    act.ai.time += 2
+    scout.position = Point2((6, 0))
+    assert not asyncio.run(act.execute())
+    scout.move.assert_called_once()
+    scout.gather.assert_called_once()
 
 
 @pytest.mark.parametrize("kind", [U.SCV, U.PROBE, U.DRONE])
@@ -94,7 +149,7 @@ def test_terrain_distance_only_changes_automatic_order():
 
 @pytest.mark.parametrize("reason, outcome", [
     (None, "Scout route completed"),
-    ("scout_withdrew near zone_1 en route to zone_2", "Scout withdrew near zone_1 en route to zone_2"),
+    ("scout_withdrew near zone_1 en route to zone_2", "Scout ordered to withdraw near zone_1 en route to zone_2"),
     ("scout_path_blocked near zone_1 en route to zone_2", "Scout path blocked near zone_1 en route to zone_2"),
     ("scout_died", "Scout died en route to zone_2"),
 ])

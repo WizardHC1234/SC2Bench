@@ -203,7 +203,10 @@ def render_brief_observation_text(
     forces = brief_forces_lines(forces_data, race=race)
     if useful(forces):
         army.extend(forces)
-    if forces_data.get("losses"):
+    if forces_data.get("losses_by_zone"):
+        places = "; ".join(f"{z}: {counts(row)}" for z, row in sorted(forces_data["losses_by_zone"].items()))
+        army.append(f"Own losses since {since} (last known zones): {places}")
+    elif forces_data.get("losses"):
         army.append(f"Own losses since {since}: {counts(forces_data['losses'])}")
     combat = dict(data.get("combat") or {})
     home = combat.get("group_0")
@@ -349,6 +352,7 @@ class OwnForcesView:
     mule_arrivals: Dict[str, int] = field(default_factory=dict)
     home_defense: Dict[str, int] = field(default_factory=dict)
     outside_pool: Dict[str, int] = field(default_factory=dict)
+    losses_by_zone: Dict[str, Dict[str, int]] = field(default_factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
         payload = {
@@ -366,6 +370,8 @@ class OwnForcesView:
             payload["outside_pool"] = dict(self.outside_pool)
         if self.losses:
             payload["losses"] = dict(self.losses)
+        if self.losses_by_zone:
+            payload["losses_by_zone"] = {z: dict(row) for z, row in self.losses_by_zone.items()}
         if self.mule_arrivals:
             payload["mule_arrivals"] = dict(self.mule_arrivals)
         return payload

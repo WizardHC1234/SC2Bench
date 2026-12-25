@@ -16,7 +16,7 @@ def scene(errors=()):
     tank = UnitStub(1, U.SIEGETANK, position=(10,10), radius=.875, orders=[])
     other = UnitStub(2, U.SIEGETANKSIEGED, position=(9,10), radius=.875)
     combat = GroupCombatManager()
-    combat.ai = NS(state=NS(action_errors=list(errors)), all_own_units=[tank,other],
+    combat.ai = NS(time=0, state=NS(action_errors=list(errors)), all_own_units=[tank,other],
                    all_enemy_units=[], in_pathing_grid=lambda _: True)
     combat.rules = NS(boundary=lambda p: p.y >= 10)
     # These collision/retry cases use an explicitly connected current map.
@@ -81,9 +81,36 @@ def test_successfully_deployed_tank_is_never_released_for_recovery():
 
 
 def test_recovery_does_not_choose_unwalkable_or_outside_ground():
-    combat,tank,_=scene([failure()]);combat.ai.in_pathing_grid=lambda _:False
+    combat,tank,neighbor=scene([failure()]);combat.ai.in_pathing_grid=lambda _:False
+    neighbor.position = Point2((4, 10))
     command=Action(None,False,A.SIEGEMODE_SIEGEMODE)
     assert isinstance(combat.legal_deployment_action(tank,command,Point2((8,10))),NoAction)
+    assert not combat.ai._bench_siege_relocations
+
+
+@pytest.mark.parametrize("release", ["exit", "unsiege", "fire", "retreat"])
+def test_initial_siege_rejection_with_no_exit_waits_without_blocking_orders(release):
+    combat, tank, neighbor = scene([failure()])
+    combat.ai.in_pathing_grid = lambda _: False
+    goal = Point2((16, 10))
+    siege = Action(None, False, A.SIEGEMODE_SIEGEMODE)
+    solve = lambda command: combat.legal_deployment_action(tank, command, goal)
+    assert isinstance(solve(siege), NoAction)
+    combat.ai.state.action_errors = []
+    for t in (0.45, 1, 2.1):
+        combat.ai.time = t
+        assert isinstance(solve(siege), NoAction)
+    if release == "exit":
+        combat.ai.in_pathing_grid = lambda _: True
+        combat.ai.time += 2.1
+        assert solve(siege).position is not None
+        return
+    if release == "unsiege":
+        neighbor.type_id = U.SIEGETANK
+        command = siege
+    else:
+        command = Action(goal, release == "fire")
+    assert solve(command) is command
     assert not combat.ai._bench_siege_relocations
 
 

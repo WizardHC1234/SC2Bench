@@ -51,12 +51,12 @@ def scene(*, own_kind=U.MARINE, enemy_kind=U.LIBERATORAG, count=8, parked=0):
         return Unit(raw_pb2.Unit(
             tag=tag, unit_type=kind.value, pos=common_pb2.Point(x=position[0], y=position[1]),
             health=100, health_max=100, shield=0, shield_max=0, radius=.5,
-            is_flying=flying, build_progress=1, alliance=4 if enemy else 1, display_type=1,
+            is_flying=flying, build_progress=1, alliance=4 if enemy else 1, display_type=1, cloak=3,
         ), ai)
 
-    own = [native(tag, own_kind, (136 + tag / 10, 100)) for tag in range(1, count + 1)]
-    own.extend(native(50 + i, U.SIEGETANKSIEGED, (148 + i, 100)) for i in range(parked))
-    enemy = native(100, enemy_kind, (103, 100), enemy=True)
+    own = [native(tag, own_kind, ((106 if parked else 116) + tag / 10, 100)) for tag in range(1, count + 1)]
+    own.extend(native(50 + i, U.SIEGETANKSIEGED, (118 + i, 100)) for i in range(parked))
+    enemy = native(100, enemy_kind, (91 if parked else 103, 100), enemy=True)
     ai.units, ai.workers = Units(own, ai), Units([], ai)
     ai.all_enemy_units = Units([enemy], ai)
     values = UnitValue()
@@ -103,23 +103,101 @@ def run(act):
     assert asyncio.run(act.execute()) is True
 
 
+@pytest.mark.parametrize("enemy_kind", [None, U.SCV])
+@pytest.mark.parametrize("offset,mission,pack", [(0, False, False), (9, False, True), (0, True, True)])
+def test_release_keeps_only_stationed_home_tanks_deployed(monkeypatch, enemy_kind, offset, mission, pack):
+    # The two closer Marines pursue any remaining worker scout.
+    act, gather, troops, _, main, _ = scene(
+        own_kind=U.MARINE, enemy_kind=enemy_kind or U.MARINE, count=2, parked=1)
+    tank = troops[-1]
+    ai = act.ai
+    ai.race = Race.Terran
+    ai.bench_home_gather = gather
+    gather.home_point = lambda: tank.position + Point2((offset, 0))
+    ai.bench_group0_tags.clear()
+    ai.bench_emergency_defense_tags = ai.units.tags
+    if mission:
+        ai.bench_combat_tags.add(tank.tag)
+    if enemy_kind is None:
+        main.known_enemy_units = main.assaulting_enemies = ai.all_enemy_units = Units([], ai)
+    act.defender_tags[0] = [unit.tag for unit in troops]
+    act.roles.set_tasks(R.Defending, ai.units)
+    orders = []
+    monkeypatch.setattr(Unit, "__call__", lambda u, ability: orders.append((u.tag, ability)))
+    run(act)
+    assert orders == ([(tank.tag, A.UNSIEGE_UNSIEGE)] if pack else [])
+    assert tank.tag not in act.defender_tags[0] and tank.tag not in ai.bench_emergency_defense_tags
+    assert (tank.tag in ai.bench_group0_tags) == (not mission)
+
+
+@pytest.mark.parametrize("kind,order,offset,prior,keep", [
+    (U.SIEGETANKSIEGED, "defend", 1, None, True),
+    (U.SIEGETANKSIEGED, "defend", 1, 2, True),
+    (U.SIEGETANKSIEGED, "defend", 1, 1, False),
+    (U.SIEGETANKSIEGED, "defend", 1, .5, False),
+    (U.SIEGETANKSIEGED, "defend", 6, 7, False),
+    (U.SIEGETANKSIEGED, "attack", 1, 2, False),
+    (U.SIEGETANK, "defend", 1, 2, False),
+    (U.STALKER, "defend", 1, 2, False),
+    (U.HYDRALISK, "defend", 1, 2, False),
+])
+def test_approach_to_station_does_not_preempt_deployed_guns(kind, order, offset, prior, keep):
+    act, _, (unit,), enemy, _, _ = scene(own_kind=kind, enemy_kind=U.MARAUDER, count=1)
+    ai = act.ai
+    ai.client = NS(game_step=10)
+    ai.bench_group0_tags.clear()
+    ai.bench_combat_tags.add(unit.tag)
+    ai._macro_tasks = [{"_act": NS(style=order, _tags=[unit.tag])}]
+    ai._enemy_units_previous_map = {}
+    if kind == U.SIEGETANKSIEGED:
+        ai._game_data.units[kind.value]._proto.weapons[0].range = 13
+    enemy._proto.cloak = 3  # NotCloaked
+    reach = act.unit_values.real_range(unit, enemy)
+    enemy._proto.pos.x = unit.position.x - reach - offset
+    enemy.cache.clear()
+    if prior is not None:
+        ai._enemy_units_previous_map[enemy.tag] = NS(position=unit.position.offset((-reach - prior, 0)))
+    offered, _ = act._offer_emergency_defenders()
+    assert (unit.tag not in offered) == keep
+
+
 @pytest.mark.parametrize("kind", [U.SIEGETANK, U.STALKER, U.HYDRALISK])
-def test_only_remote_mission_defenders_disengage_until_back_in_range(kind):
+def test_only_nearby_troops_join_defense_away_from_rally(kind):
     act, _, own, enemy, main, calls = scene(own_kind=kind, enemy_kind=U.MARAUDER, count=3)
     remote, near, home = own
     act.ai.bench_combat_tags.update((remote.tag, near.tag))
-    near._proto.pos.x = 108
-    near.cache.clear()
-    act.combat.tags.extend(u.tag for u in own)
-    act._dispatch_defenders(main, [], enemy.position)
-    assert calls == [((remote.tag,), enemy.position, (MoveType.PanicRetreat,)),
-                     ((near.tag, home.tag), enemy.position, (MoveType.Assault,))]
-    assert not act.combat.tags
-    remote._proto.pos.x = 105
-    remote.cache.clear()
-    act.combat.add_unit(remote)
-    act._dispatch_defenders(main, [], enemy.position)
-    assert calls[-1] == ((remote.tag,), enemy.position, (MoveType.Assault,))
+    act.ai.bench_group0_tags.difference_update(act.ai.bench_combat_tags)
+    for u in (remote, home):
+        u._proto.pos.x = 136
+        u.cache.clear()
+    run(act)
+    assert act.ai.bench_emergency_defense_tags == {near.tag}
+    assert all(remote.tag not in tags and home.tag not in tags for tags, _, _ in calls)
+    assert home.tag in act.ai.bench_group0_tags
+
+
+@pytest.mark.parametrize("kind", [U.SIEGETANK, U.STALKER, U.HYDRALISK])
+def test_lost_expansion_releases_units_except_actual_weapon_contact(kind):
+    act, _, (unit,), enemy, zone, calls = scene(own_kind=kind, enemy_kind=U.MARAUDER, count=1)
+    act.zone_manager.own_main_zone = act.zone_manager.own_natural
+    act.ai.bench_combat_tags.add(unit.tag)
+    act.ai.bench_group0_tags.clear()
+    run(act)
+    assert act.ai.bench_emergency_defense_tags == {unit.tag}
+    zone.is_ours = False
+    enemy._proto.pos.x, enemy._proto.cloak = 112, 3
+    enemy.cache.clear()
+    calls.clear()
+    run(act)
+    assert calls and calls[-1] == ((unit.tag,), unit.position, (MoveType.Assault,))
+    assert act.ai.bench_emergency_defense_tags == {unit.tag}
+    enemy._proto.pos.x = 102
+    enemy.cache.clear()
+    calls.clear()
+    run(act)
+    assert not act.ai.bench_emergency_defense_tags and not act.defender_tags[0]
+    assert not any(tags for tags, _, _ in calls)
+    assert unit.tag in act.ai.bench_combat_tags
 
 
 def test_ground_raid_borrows_nearby_support_and_paces_only_until_it_catches_up():
@@ -132,12 +210,37 @@ def test_ground_raid_borrows_nearby_support_and_paces_only_until_it_catches_up()
     assert set(calls[-1][0]) == {tanks[0].tag}
     assert infantry <= act.ai.bench_emergency_defense_tags
     asyncio.run(act.roles.update())
-    tanks[0]._proto.pos.x = 140
+    tanks[0]._proto.pos.x = 110
     tanks[0].cache.clear()
     run(act)
     assert set(calls[-1][0]) == selected
     assert set(act.defender_tags[0]) == selected
     assert not act._wait_since
+
+
+@pytest.mark.parametrize("front, support", [
+    (U.MARINE, U.SIEGETANK), (U.STALKER, U.IMMORTAL), (U.ROACH, U.HYDRALISK),
+    (U.ZEALOT, U.IMMORTAL), (U.ZERGLING, U.HYDRALISK),
+])
+def test_mixed_defense_waits_only_for_missing_support(front, support):
+    act, _, troops, enemy, main, calls = scene(own_kind=front, enemy_kind=U.MARAUDER, count=1, parked=2)
+    for unit in troops[1:]:
+        unit._proto.unit_type = support.value
+        unit.cache.clear()
+    act.ai._game_data.units[support.value] = act.ai._game_data.units[U.SIEGETANKSIEGED.value]
+    def dispatch():
+        act.combat.tags.extend(u.tag for u in troops)
+        act._dispatch_defenders(main, [u.tag for u in troops], enemy.position)
+        return calls[-1][0]
+    assert (troops[0].tag in dispatch()) == (front in {U.STALKER, U.ZEALOT, U.ZERGLING})
+    troops[1]._proto.pos.x = 108
+    troops[1].cache.clear()
+    assert troops[0].tag in dispatch()
+    troops[1]._proto.pos.x = 118
+    troops[1].cache.clear()
+    enemy._proto.pos.x = 102
+    enemy.cache.clear()
+    assert troops[0].tag in dispatch()
 
 
 def test_blocked_support_cannot_freeze_defense():
@@ -151,6 +254,111 @@ def test_blocked_support_cannot_freeze_defense():
         assert own[0].tag in calls[-1][0]
 
 
+@pytest.mark.parametrize("front,rear", [
+    (U.MARINE, U.SIEGETANK), (U.ADEPT, U.IMMORTAL), (U.ROACH, U.HYDRALISK),
+])
+def test_air_only_contact_releases_ground_formation(front, rear):
+    act, _, troops, enemy, main, calls = scene(own_kind=front, enemy_kind=U.MARAUDER, count=1, parked=2)
+    act.ai._game_data.units[rear.value] = act.ai._game_data.units[U.SIEGETANKSIEGED.value]
+    for u in troops[1:]:
+        u._proto.unit_type = rear.value
+        u.cache.clear()
+    tags = [u.tag for u in troops]
+    for flying in (False, True):
+        enemy._proto.is_flying = flying
+        enemy.cache.clear()
+        act.combat.tags.extend(tags)
+        act._dispatch_defenders(main, tags, enemy.position)
+        assert (troops[0].tag in calls[-1][0]) == flying
+
+
+@pytest.mark.parametrize("kind", [U.SIEGETANK, U.IMMORTAL, U.ROACH])
+@pytest.mark.parametrize("busy", [True, False])
+def test_ground_screen_returns_after_air_transition_unless_fighting(kind, busy):
+    act, _, troops, enemy, main, calls = scene(own_kind=kind, enemy_kind=U.MUTALISK, count=2)
+    ai = act.ai
+    ai._game_data.units[kind.value]._proto.weapons = [NS(type=1, range=5)]
+    ai.bench_group0_tags.clear()
+    ai.bench_emergency_defense_tags = ai.units.tags
+    act.roles.set_tasks(R.Defending, ai.units)
+    act.defender_tags[0] = list(ai.units.tags)
+    for u in troops:
+        u._proto.weapon_cooldown = 5 if busy else 0
+        u.cache.clear()
+    run(act)
+    assert set(act.defender_tags[0]) == (ai.units.tags if busy else set())
+    assert ai.bench_group0_tags == (set() if busy else ai.units.tags)
+
+
+@pytest.mark.parametrize("stationed,withdrawing", [(True, False), (False, False), (True, True)])
+def test_released_tank_already_at_its_defend_post_does_not_pack(monkeypatch, stationed, withdrawing):
+    act, _, troops, _, _, _ = scene(parked=1)
+    tank = troops[-1]
+    rules = MissionMicroRules()
+    rules.hold_position = True
+    rules.return_point = tank.position if stationed else tank.position.offset((20, 0))
+    rules.boundary = lambda p: True
+    act.ai.bench_combat_tags = {tank.tag}
+    mission = NS(style="defend", _tags=[tank.tag], _micro_rules=rules)
+    act.ai._macro_tasks = [dict(_act=mission, withdrawing=withdrawing)]
+    orders = []
+    monkeypatch.setattr(Unit, "__call__", lambda u, ability: orders.append(ability))
+    act._release_sieged_tank(tank)
+    assert orders == ([] if stationed and not withdrawing else [A.UNSIEGE_UNSIEGE])
+
+
+def test_firing_support_can_cover_the_raid_from_another_side_of_the_base():
+    act, _, troops, enemy, main, calls = scene(enemy_kind=U.MARAUDER, count=1, parked=2)
+    enemy._proto.pos.x = 121
+    enemy.cache.clear()
+    for u in troops[1:]:
+        u._proto.weapon_cooldown = 25
+        u.cache.clear()
+    tags = [u.tag for u in troops]
+    act.combat.tags.extend(tags)
+    act._dispatch_defenders(main, tags, enemy.position)
+    assert set(calls[-1][0]) == set(tags)
+
+
+def test_spacing_changes_at_the_same_position_share_the_wait_limit():
+    act, _, troops, _, main, calls = scene(enemy_kind=U.MARAUDER, parked=1)
+    def waiting(time, x):
+        act.ai.time = 1000 + time
+        troops[-1]._proto.pos.x = x
+        troops[-1].cache.clear()
+        run(act)
+        return troops[0].tag not in calls[-1][0]
+    assert waiting(0, 118)
+    assert not waiting(2, 110)
+    assert waiting(5, 118)  # Three seconds marching did not use the last second.
+    assert not waiting(6, 118)
+    assert not waiting(7, 110)
+    assert not waiting(8, 118)
+    troops[-1]._proto.unit_type = U.SIEGETANK.value
+    troops[-1].cache.clear()
+    main.known_enemy_units = main.assaulting_enemies = act.ai.all_enemy_units = Units([], act.ai)
+    run(act)
+    assert not act._waited
+
+
+@pytest.mark.parametrize("front_move,rear_move,wait_again", [
+    (2, 0, False), (0, 2, False), (.25, .25, False), (2, 2, True),
+])
+def test_only_a_moving_column_can_regroup_again(front_move, rear_move, wait_again):
+    act, _, troops, _, _, calls = scene(enemy_kind=U.MARAUDER, count=2, parked=1)
+    run(act)
+    assert troops[0].tag not in calls[-1][0]
+    act.ai.time += 4
+    run(act)
+    assert troops[0].tag in calls[-1][0]
+    for unit in troops:
+        unit._proto.pos.x -= rear_move if unit is troops[-1] else front_move
+        unit.cache.clear()
+    act.ai.time += 1
+    run(act)
+    assert (troops[0].tag not in calls[-1][0]) == wait_again
+
+
 def test_moving_front_rank_holds_only_until_support_catches_up(monkeypatch):
     act, _, own, _, _, calls = scene(enemy_kind=U.MARAUDER, parked=1)
     held = []
@@ -160,7 +368,7 @@ def test_moving_front_rank_holds_only_until_support_catches_up(monkeypatch):
     run(act)
     assert held == [own[0].tag]
     assert own[0].tag not in calls[-1][0]
-    own[-1]._proto.pos.x = 140
+    own[-1]._proto.pos.x = 110
     own[-1].cache.clear()
     run(act)
     assert own[0].tag in calls[-1][0]
@@ -182,7 +390,7 @@ def test_infantry_stops_waiting_on_contact_even_if_tank_is_still_behind():
     act, _, own, enemy, _, calls = scene(enemy_kind=U.MARAUDER, parked=1)
     run(act)
     assert set(calls[-1][0]) == {own[-1].tag}
-    enemy._proto.pos.x = 132
+    enemy._proto.pos.x = 102
     enemy.cache.clear()
     run(act)
     assert set(calls[-1][0]) == set(act.defender_tags[0])
@@ -220,7 +428,7 @@ def test_home_support_is_not_pulled_from_unrelated_tasks(condition):
         enemy = act.ai.all_enemy_units.first
         proto = raw_pb2.Unit()
         proto.CopyFrom(enemy._proto)
-        proto.tag, proto.pos.x = 101, 150
+        proto.tag, proto.pos.x = 101, 120
         act.ai.all_enemy_units.append(Unit(proto, act.ai))
     run(act)
     assert calls[-1][0] and tank.tag not in act.defender_tags[0]
@@ -366,6 +574,8 @@ def test_home_pool_answers_an_owned_third_base_raid():
     third = NS(**vars(main))
     third.center_location = Point2((180, 100))
     third.gather_point = Point2((172, 100))
+    own[0]._proto.pos.x = 167
+    own[0].cache.clear()
     enemy._proto.pos.x = 183
     enemy.cache.clear()
     third.known_enemy_units = third.assaulting_enemies = Units([enemy], act.ai)
@@ -442,3 +652,29 @@ def test_temporary_offers_are_restored_when_zone_defense_raises(monkeypatch):
         asyncio.run(act.execute())
     assert all(act.roles.unit_role(u) == R.Reserved for u in own)
     assert act.ai.bench_group0_tags == {u.tag for u in own}
+
+
+@pytest.mark.parametrize("kind", [U.MARINE, U.STALKER, U.HYDRALISK])
+@pytest.mark.parametrize("home_under_attack", [False, True])
+def test_home_reserves_answer_other_bases_only_when_free(kind, home_under_attack):
+    act, gather, (reserve, outbound), _, _, calls = scene(own_kind=kind, enemy_kind=U.MARAUDER, count=2)
+    ai = act.ai
+    ai.bench_home_gather = gather
+    ai.bench_group0_tags.remove(outbound.tag)
+    ai.bench_combat_tags.add(outbound.tag)
+    for u in (outbound, reserve):
+        u._proto.pos.x = 136
+        u.cache.clear()
+    if home_under_attack:
+        local = scene(enemy_kind=U.MARAUDER)[3]
+        local._proto.tag, local._proto.pos.x = 101, 141
+        local.cache.clear()
+        natural = act.zone_manager.own_natural
+        natural.known_enemy_units = natural.assaulting_enemies = Units([local], ai)
+        ai.all_enemy_units.append(local)
+    run(act)
+    assert (reserve.tag in act.defender_tags[0]) is (not home_under_attack)
+    assert (reserve.tag in act.defender_tags[1]) is home_under_attack
+    assert outbound.tag not in act.defender_tags[0]
+    assert set(act.defender_tags[0]).isdisjoint(act.defender_tags[1])
+    assert sum(reserve.tag in tags for tags, _, _ in calls) == 1

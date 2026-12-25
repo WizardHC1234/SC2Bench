@@ -26,6 +26,27 @@ changelings = {
 }
 
 
+def _shot_priority(step, enemy, in_range, score):
+    """Prefer a shot now. A previous target can be a wall rather than a defender."""
+    passive = (getattr(enemy, "is_structure", False) and enemy.type_id != UnitTypeId.BUNKER
+               and not getattr(enemy, "can_attack", False))
+    remaining = enemy.health + getattr(enemy, "shield", 0)
+    covered = step.focus_fired.get(enemy.tag, 0) >= remaining > 0
+    # A last-target bonus must not consume another shot on an already
+    # covered enemy when another combatant can be hit immediately.
+    return in_range, in_range and not passive, not covered, score
+
+
+def _claim_shot(step, unit, target, in_range):
+    # Credit at most one in-range shot before the next micro update. Short
+    # cooldowns can finish between observations, especially for melee units.
+    window = getattr(getattr(step, "client", None), "game_step", 0)
+    if in_range and 0 <= getattr(unit, "weapon_cooldown", 0) <= window:
+        damage = getattr(unit, "calculate_damage_vs_target", None)
+        if damage:
+            step.focus_fired[target.tag] = step.focus_fired.get(target.tag, 0) + damage(target)[0]
+
+
 class DefaultMicroMethods:
     @staticmethod
     def local_contact(group, enemy, unit_values):
@@ -200,7 +221,7 @@ class DefaultMicroMethods:
         shoot_air = step.unit_values.can_shoot_air(unit)
         shoot_ground = step.unit_values.can_shoot_ground(unit)
 
-        lookup = step.min_range(unit) + 3
+        lookup = step.max_range(unit) + 3 if hasattr(step, "max_range") else step.min_range(unit) + 3
         enemies = step.cache.enemy_in_range(unit.position, lookup)
 
         last_target = step.last_targeted(unit)
@@ -235,8 +256,7 @@ class DefaultMicroMethods:
             )
 
         best_target: Optional[Unit] = None
-        best_score: float = 0
-        best_in_range = False
+        best = (False, False, False, 0.0)
         for enemy in enemies:  # type: Unit
             if enemy.type_id in ignored_types:
                 continue
@@ -266,21 +286,13 @@ class DefaultMicroMethods:
             if enemy.tag == last_target:
                 score += 3
 
-            if step.focus_fired.get(enemy.tag, 0) > enemy.health:
-                score *= 0.1
-
-            # Use an available shot before walking toward a more valuable
-            # target. Preserve the normal scoring within each range band.
-            if score > 0 and (in_range, score) > (best_in_range, best_score):
+            priority = _shot_priority(step, enemy, in_range, score)
+            if score > 0 and priority > best:
                 best_target = enemy
-                best_score = score
-                best_in_range = in_range
+                best = priority
 
         if best_target:
-            step.focus_fired[best_target.tag] = (
-                step.focus_fired.get(best_target.tag, 0) + unit.calculate_damage_vs_target(best_target)[0]
-            )
-
+            _claim_shot(step, unit, best_target, best[0])
             return Action(best_target, True)
 
         return current_command
@@ -299,18 +311,16 @@ class DefaultMicroMethods:
             # No enemies to shoot at
             return current_command
 
-        def melee_value(u: Unit):
+        def melee_value(u: Unit, in_range: bool):
             val = 1 - u.shield_health_percentage
-            range = step.unit_values.real_range(unit, u)
-            if unit.distance_to(u) < range:
+            if in_range:
                 val += 2
-            if step.knowledge.enemy_race == Race.Terran and unit.is_structure and unit.build_progress < 1:
+            if step.knowledge.enemy_race == Race.Terran and u.is_structure and u.build_progress < 1:
                 # if building isn't finished, focus on the possible scv instead
                 val -= 2
             return val
 
-        value_func = melee_value
-        close_enemies = step.cache.enemy_in_range(unit.position, lookup)
+        close_enemies = enemies
 
         if step.move_type == MoveType.Push:
             # If Push, ignore targets behind us, unless we can hit them right now.
@@ -327,7 +337,7 @@ class DefaultMicroMethods:
                 close_enemies = close_enemies.filter(valid_push_target)
 
         best_target: Optional[Unit] = None
-        best_score: float = 0
+        best = (False, False, False, 0.0)
 
         for enemy in close_enemies:  # type: Unit
             if enemy.type_id in ignored_types:
@@ -338,20 +348,22 @@ class DefaultMicroMethods:
                     or tag_on_cooldown(ai, unit, enemy) or ground_target_blocked(ai, enemy)):
                 continue
 
-            pos: Point2 = enemy.position
-            score = value_func(enemy) + (1 - pos.distance_to(unit) / lookup)
+            reach = step.unit_values.real_range(unit, enemy)
+            distance = unit.distance_to(enemy)
+            in_range = reach > 0 and distance <= reach
+            if step.move_type == MoveType.ReGroup and not current_command.is_attack and not in_range:
+                continue
+            score = melee_value(enemy, in_range) + (1 - distance / lookup)
             if enemy.tag == last_target:
                 score += 1
 
-            if step.focus_fired.get(enemy.tag, 0) > enemy.health:
-                score *= 0.1
-
-            if score > best_score:
+            priority = _shot_priority(step, enemy, in_range, score)
+            if score > 0 and priority > best:
                 best_target = enemy
-                best_score = score
+                best = priority
 
         if best_target:
-            step.focus_fired[best_target.tag] = step.focus_fired.get(best_target.tag, 0)
+            _claim_shot(step, unit, best_target, best[0])
             return Action(best_target, True)
 
         return current_command

@@ -44,10 +44,12 @@ class PlayerChannel:
         self.closed_turn = False
         self.match_closed = False
         self.committed = False
+        self.seen_queries: dict[tuple[str, str], str] = {}
 
     def publish(self, turn_id: str, agent_input: Any) -> None:
         with self._lock:
             self.active_turn_id = turn_id
+            self.seen_queries.clear()
             self.active_input = agent_input
             self.closed_turn = False
             self.committed = False

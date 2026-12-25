@@ -137,6 +137,70 @@ def test_distant_reinforcement_keeps_advance(monkeypatch, tmp_path, race, key):
         env.close()
 
 
+@pytest.mark.parametrize("race,key", [("terran", "marine"), ("protoss", "stalker"), ("zerg", "roach")])
+def test_return_from_raid_rejoins_without_reversing_the_attack(monkeypatch, tmp_path, race, key):
+    from sc2.ids.unit_typeid import UnitTypeId as U
+    from sc2bench_env import Environment, EpisodeConfig
+
+    kind = getattr(U, key.upper())
+    state, escorts, after = {}, set(), []
+
+    async def collect(act):
+        ai = act.ai
+        if not state:
+            state["start"] = ai.time
+            await ai.client.debug_control_enemy()
+            await ai.client.debug_create_unit([[kind, 9, ai.start_location.towards(ai.game_info.map_center, 6), 1]])
+            return
+        units = ai.units.tags_in(getattr(ai, "bench_combat_tags", set()))
+        if not units:
+            return
+        if "raid" not in state:
+            state["raid"] = ai.time
+            rear = ai.start_location.towards(ai.game_info.map_center, -7)
+            await ai.client.debug_create_unit([[U.MARAUDER, 1 if race == "terran" else 2, rear, 2]])
+        attackers = ai.enemy_units(U.MARAUDER).visible
+        for enemy in attackers:
+            enemy.hold_position()
+        if attackers and ai.time - state["raid"] >= 7:
+            await ai.client.debug_kill_unit(list(attackers.tags))
+        loan = units.tags.intersection(getattr(ai, "bench_emergency_defense_tags", ()))
+        if loan:
+            escorts.update(loan)
+        elif escorts:
+            front = units.tags_not_in(escorts)
+            after.append((ai.time, median(u.distance_to(ai.enemy_start_locations[0]) for u in front)))
+
+    _install(monkeypatch, collect)
+    env = Environment("sharpy", record_dir=tmp_path)
+    try:
+        obs = env.reset(EpisodeConfig(race=race, enemy_race="terran", opponent="veryeasy",
+                                      map_name="KairosJunctionLE", seed=1, game_time_limit_seconds=70))
+        for _ in range(8):
+            if obs.own_forces.free.get(key) == 9:
+                break
+            obs, *_ = drive(env, [_wait(1)])
+        target = next(z["zone_id"] for z in obs.zone_state if z["zone_role"] == "enemy_main")
+        home = next(z["zone_id"] for z in obs.zone_state if z["zone_role"] == "own_main")
+        order = {"source": "group_0", "units": {key: 9}, "order": "attack", "target": target}
+        obs, feedback, *_ = drive(env, [{"name": "dispatch_group", "arguments": order}, _wait(2)])
+        assert feedback.receipts[0].result == "accepted"
+        seen = []
+        for _ in range(7):
+            row = obs.combat["group_1"]
+            assert row["target"] == target and row["alive"][key] == 9
+            seen.append(row)
+            obs, *_ = drive(env, [_wait(2)])
+        assert 0 < len(escorts) < 9
+        assert any(r.get("auto_defense_targets") == {home: len(escorts)}
+                   and r.get("contact_only_near_defenders") for r in seen)
+        assert any(r.get("regrouping") == {key: len(escorts)} and not r.get("auto_defense_units") for r in seen)
+        # The column must advance while the released defenders are catching up.
+        assert next(d for t, d in after if t - after[0][0] >= 4) < after[0][1]
+    finally:
+        env.close()
+
+
 def test_raid_during_warp_in(monkeypatch, tmp_path):
     from sc2.ids.unit_typeid import UnitTypeId as U
     from sc2bench_env import Environment, EpisodeConfig

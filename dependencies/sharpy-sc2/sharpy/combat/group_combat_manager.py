@@ -20,7 +20,7 @@ ignored = {UnitTypeId.MULE, UnitTypeId.LARVA, UnitTypeId.EGG, UnitTypeId.INTERCE
 
 class _PinnedDeployment(NamedTuple):
     origin: Point2
-    dropped_goal: Point2
+    dropped_goal: Optional[Point2]
     recheck_at: float
 
 
@@ -167,9 +167,13 @@ class GroupCombatManager(ManagerBase, ICombatManager):
 
             units.append(unit)
 
+        # All types firing together see the same projected volley. A different
+        # local group or the next update starts with fresh enemy health.
+        focus_fired = {}
         for type_id, type_units in own_unit_cache.items():
             micro: MicroStep = self.unit_micros.get(type_id, self.generic_micro)
             micro.init_group(self.rules, group, type_units, self.enemy_groups, move_type, original_target)
+            micro.focus_fired = focus_fired
             group_action = micro.group_solve_combat(type_units, Action(target, is_attack))
 
             for unit in type_units:
@@ -334,9 +338,9 @@ class GroupCombatManager(ManagerBase, ICombatManager):
                 goal = objective.position if isinstance(objective, Unit) else objective
                 point = min(candidates, key=lambda p: p.distance_to(goal)) if goal is not None else candidates[0]
                 relocations[unit.tag] = point
-            elif stalled is not None and pinned():
-                # A dropped move with no other exit leaves the rejected footprint
-                # unchanged. Allow normal fire while waiting for space to open.
+            elif pinned():
+                # The first failed deployment can already have no exit. Keep
+                # its footprint blocked even if no move could be issued.
                 relocations[unit.tag] = _PinnedDeployment(unit.position, stalled, self.ai.time + 2)
         if point is not None:
             if unit.distance_to(point) > .5:

@@ -13,12 +13,21 @@ from sc2bench_env.backends.sharpy.zone_contents import (
     summarize_entities,
 )
 from sc2bench_env.backends.sharpy.zones import ZoneRegistry
-from sc2bench_env.backends.sharpy.weapon_facts import has_active_weapon
+from sc2bench_env.backends.sharpy.weapon_facts import has_active_weapon, observed_weapon_reaches
 
 def _bump(counter: Dict[str, int], key: str, amount: int = 1) -> None:
     if not key:
         return
     counter[key] = counter.get(key, 0) + amount
+
+
+def _build_site(target):
+    """SC2 build orders use a point for placement or a tag for resuming work."""
+    if isinstance(target, int):
+        return target
+    if hasattr(target, "x") and hasattr(target, "y"):
+        return target.x, target.y
+    return None
 
 
 def _townhall_count(buildings: Dict[str, int], targets) -> Optional[int]:
@@ -194,11 +203,7 @@ def _zone_has_visible_weapon_threat(zone, enemies, unit_values) -> bool:
     """
     for own in getattr(zone, "our_units", []) or []:
         for enemy in enemies:
-            if unit_values is not None:
-                attack_range = unit_values.real_range(enemy, own)
-                if attack_range > 0 and enemy.distance_to(own) <= attack_range:
-                    return True
-            elif enemy.target_in_range(own):
+            if observed_weapon_reaches(enemy, own, unit_values):
                 return True
     return False
 
@@ -303,6 +308,7 @@ def read_snapshot(
     in_progress_buildings: Dict[str, int] = {}
     in_progress_research: Dict[str, int] = {}
     workers_en_route: Dict[str, int] = {}
+    active_sites = set()
     unknown_structures: List[str] = []
     unknown_units: List[str] = []
     townhall_rows: List[Tuple[int, str]] = []
@@ -339,6 +345,17 @@ def read_snapshot(
                 warpgate_completed += 1
         if unit.build_progress < 1:
             _bump(in_progress_buildings, name)
+            active_sites.add((name, int(unit.tag)))
+            point = _build_site(getattr(unit, "position", None))
+            if point is not None:
+                active_sites.add((name, point))
+                # Gas orders keep the original geyser tag after the building
+                # has appeared with its own, different tag.
+                if name in {"refinery", "assimilator", "extractor"}:
+                    for geyser in getattr(ai, "vespene_geyser", ()):
+                        if _build_site(geyser.position) == point:
+                            active_sites.add((name, geyser.tag))
+                            break
             if townhall_targets is not None and name in townhall_targets:
                 _bump(in_progress_buildings, "base")
         else:
@@ -387,13 +404,13 @@ def read_snapshot(
                 if not any("MORPH" in str(getattr(getattr(o.ability, "id", None), "name", "")) for o in orders):
                     _bump(releasable_morph_sources, name)
 
-        # Detect workers that already accepted a build command but the structure
-        # entity may not exist yet.
+        # An SCV keeps its build order during construction. Only an order for
+        # a different site can be en route for the next request of that type.
         resolve_build = getattr(adapter, "worker_build_target", None)
         if callable(resolve_build):
             for order in getattr(unit, "orders", []) or []:
                 target = resolve_build(name, order)
-                if target:
+                if target and (target, _build_site(getattr(order, "target", None))) not in active_sites:
                     _bump(workers_en_route, target)
 
     # Loaded passengers and bunker Marines disappear from ai.units but remain living.
@@ -493,6 +510,8 @@ def read_snapshot(
         observed_zones, zones, own_entities, membership_attribute="our_units"
     )
     _place_loaded_passengers_with_transport(own_by_zone)
+    own_zones = {unit.tag: zone for zone, entities in own_by_zone.items() for unit in entities
+                 if getattr(unit, "tag", None) is not None}
     mule_tags = set(ready_unit_tags.get("mule", ()))
     total_workers = sum(int(units.get(name, 0)) for name in ("scv", "probe", "drone"))
     gas_workers = set()
@@ -503,8 +522,10 @@ def read_snapshot(
         {tag: name for name, tags in ready_unit_tags.items()
          if name != "mule" for tag in tags},
         getattr(getattr(ai, "state", None), "dead_units", ()) or (),
-        {unit.tag: zone for zone, entities in own_by_zone.items() for unit in entities
-         if getattr(unit, "tag", None) in mule_tags} if mule_tags else {},
+        {tag: own_zones[tag] for tag in mule_tags if tag in own_zones},
+        own_zones=own_zones,
+        completed_buildings={tag: name for name, tags in building_entity_tags.items()
+                             for tag in tags if (name, tag) not in active_sites},
         gas_workers=gas_workers, hidden_workers=hidden_workers,
     )
     all_enemy_entities = getattr(ai, "all_enemy_units", None)
@@ -644,6 +665,8 @@ def read_snapshot(
     )
     if registry.army_losses:
         snapshot.info["army_losses"] = dict(registry.army_losses)
+    if registry.losses_by_zone:
+        snapshot.info["losses_by_zone"] = {z: dict(row) for z, row in registry.losses_by_zone.items()}
     if registry.mule_arrivals:
         snapshot.info["mule_arrivals"] = dict(registry.mule_arrivals)
     return snapshot, in_production_units, in_progress_buildings, in_progress_research

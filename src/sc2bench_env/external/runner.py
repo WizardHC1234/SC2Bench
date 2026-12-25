@@ -5,13 +5,14 @@ from __future__ import annotations
 import json
 import threading
 import uuid
+from contextvars import copy_context
 from pathlib import Path
 from typing import Any, Optional, Sequence
 
 from sc2bench_env.external.adapters.codex_session import export_codex_session
 from sc2bench_env.external.channel import Command, PlayerChannel, _error
 from sc2bench_env.external.config import MatchFile, load_match_file
-from sc2bench_env.external.mcp_server import MatchMcpServer
+from sc2bench_env.external.mcp_server import MatchMcpServer, tool_payload
 from sc2bench_env.external.turn import AgentContext, TurnInput
 from sc2bench_env.env import Environment
 from sc2bench_env.paths import match_agent_directory, remove_agent_workspace
@@ -36,9 +37,10 @@ def execute_command(channel: PlayerChannel, match: VersusMatch, player: int, com
             command.respond(_error("turn_closed", "This decision was already submitted"))
             return
         agent_input = channel.active_input
-    result = agent_input.call_tool(ToolCall(command.name, dict(command.arguments)))
+    call = ToolCall(command.name, dict(command.arguments))
+    result = agent_input.call_tool(call)
     if not result.decision_boundary:
-        command.respond(result.to_dict())
+        command.respond(tool_payload(channel, call, result))
         return
     try:
         batch = match.finish_turn(player)
@@ -51,6 +53,7 @@ def execute_command(channel: PlayerChannel, match: VersusMatch, player: int, com
     channel.close_turn()
     command.respond({
         "status": "committed",
+        "data": result.data,
         "turn_id": command.turn_id,
         "decision_boundary": True,
     })
@@ -109,11 +112,7 @@ class EpisodeDrive:
         """The recorded dialogue matches the in-process agent: system once, then each observation."""
         self.model = model
         if not self.messages:
-            from sc2bench_env.adapters.llm.prompt import system_prompt
-
-            game = turn_input.observation.get("game") if isinstance(turn_input.observation, dict) else None
-            race = str(game.get("race")) if isinstance(game, dict) and game.get("race") else "terran"
-            self.messages.append({"role": "system", "content": system_prompt(race=race)})
+            self.messages.append({"role": "system", "content": turn_input.system_prompt()})
         content = turn_input.render(first=False)
         self.messages.append({"role": "user", "content": content})
         _print_block("Agent input", content)
@@ -157,9 +156,10 @@ def execute_environment_command(channel: PlayerChannel, drive: EpisodeDrive, com
             reply(_error("turn_closed", "This decision was already submitted"))
             return
         agent_input = channel.active_input
-    result = agent_input.call_tool(ToolCall(command.name, dict(command.arguments)))
+    call = ToolCall(command.name, dict(command.arguments))
+    result = agent_input.call_tool(call)
     if not result.decision_boundary:
-        reply(result.to_dict())
+        reply(tool_payload(channel, call, result))
         return
     turn = drive.turn
     if turn is None:
@@ -176,6 +176,7 @@ def execute_environment_command(channel: PlayerChannel, drive: EpisodeDrive, com
     channel.close_turn()
     reply({
         "status": "committed",
+        "data": result.data,
         "turn_id": command.turn_id,
         "decision_boundary": True,
     })
@@ -184,8 +185,7 @@ def execute_environment_command(channel: PlayerChannel, drive: EpisodeDrive, com
 _ADVANCE_REMINDERS = 3
 _ADVANCE_REMINDER = (
     "This decision is still open. advance was not submitted, so the game has not continued. "
-    "Staged actions are unchanged. Call advance exactly once as the final tool call to submit them. "
-    "With no further action, call advance by itself."
+    "Staged actions are unchanged. Review the results, then call advance alone in a separate reply."
 )
 
 
@@ -210,7 +210,9 @@ def _drive(function, channel: PlayerChannel, execute) -> Any:
         except BaseException as error:
             box["error"] = error
 
-    thread = threading.Thread(target=work, name="sc2bench-external-agent")
+    # Adapters render their own first turn. Carry this match's game-data
+    # snapshot into the worker instead of looking up the machine default.
+    thread = threading.Thread(target=copy_context().run, args=(work,), name="sc2bench-external-agent")
     thread.start()
     while thread.is_alive():
         command = channel.take(0.05)

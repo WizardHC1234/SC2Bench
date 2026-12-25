@@ -87,6 +87,8 @@ def content(items):
         return "; ".join(parts) or "none"
     parts = [f"{key}: {counts(items.get(key))}" for key in ("units", "buildings")
              if items.get(key) is None or items.get(key)]
+    if items.get("deployed"):
+        parts.append("of these, " + counts(items["deployed"]))
     return "; ".join(parts) or "none"
 
 
@@ -204,11 +206,34 @@ def army_order_text(style, target):
 
 
 def paused_order_text(row):
-    """A borrowed group keeps its order but has no members free to carry it out."""
+    """Show why a group has paused while retaining its current order."""
+    if row.get("phase") == "awaiting_escort":
+        return f"attack {value(row.get('target'))}; paused for lack of armed support"
     defenders = row.get("auto_defense_units")
     if defenders and defenders == row.get("alive"):
+        if (row.get("style") == "defend" and row.get("target")
+                and row.get("auto_defense_targets") == {row["target"]: sum(defenders.values())}):
+            return f"defend {row['target']}; automatic defense of the same zone"
         return f"{army_order_text(row.get('style'), row.get('target'))}; paused for automatic defense"
     return None
+
+
+def order_activity(row):
+    phase = row.get("phase") or row.get("status")
+    if row.get("auto_defense_units") and not paused_order_text(row):
+        return "partial automatic defense"
+    recovery = row.get("battlecruiser_recovery") or {}
+    if recovery and phase not in {"withdrawing", "recall_pending"}:
+        if recovery.get("jumping") == sum((row.get("alive") or {}).values()):
+            return "using Tactical Jump"
+        if recovery.get("repair_target") == sum((row.get("alive") or {}).values()):
+            return "targeted for repair"
+        if (recovery.get("critical") == sum((row.get("alive") or {}).values())
+                and row.get("style") in {"attack", "clear"}):
+            return "critical HP, automatic recovery takes priority"
+        if phase == "executing":
+            return "order active"
+    return combat_phase_text(phase)
 
 
 def clear_search_lines(row):
@@ -238,15 +263,38 @@ def clear_search_lines(row):
     return lines
 
 
+def automatic_defense_detail(row, render_counts=counts):
+    detail = render_counts(row["auto_defense_units"])
+    targets = row.get("auto_defense_targets")
+    if targets:
+        detail += " | Defense targets: " + ", ".join(f"{zone} ({n})" for zone, n in sorted(targets.items()))
+    return detail
+
+
 def group_position_lines(row, *, brief=False):
     lines = []
     alive = {unit for unit, n in (row.get("alive") or {}).items() if n}
-    if row.get("style") in {"attack", "clear"} and alive and alive <= {
+    if row.get("phase") != "awaiting_escort" and row.get("style") in {"attack", "clear"} and alive and alive <= {
         "medivac", "raven", "observer", "warp_prism", "overseer", "transport_overlord", "viper"
     }:
         lines.append("  No basic attacks among remaining group members")
     if row.get("auto_defense_units"):
-        lines.append(f"  Of these, assigned to automatic defense: {counts(row['auto_defense_units'])}")
+        borrowed = row["auto_defense_units"]
+        lines.append(f"  Of these, assigned to automatic defense: {automatic_defense_detail(row)}")
+        remaining = {k: n - borrowed.get(k, 0) for k, n in (row.get("alive") or {}).items()
+                     if n > borrowed.get(k, 0)}
+        if remaining:
+            lines.append(f"  Other members: {counts(remaining)}")
+    if row.get("below_half_health"):
+        lines.append(f"  Below 50% health including shields: {row['below_half_health']}")
+    if row.get("target_in_range"):
+        scope = " (automatic defenders only)" if row.get("only_defenders_in_range") else ""
+        lines.append(f"  Visible enemy in weapon range{scope}")
+    cooling = {} if brief else row.get("weapon_cooldowns") or {}
+    if cooling.get("members"):
+        lines.append(f"  Active weapon cooldowns now: {counts(cooling['members'])}")
+    if cooling.get("auto_defense"):
+        lines.append(f"  Active weapon cooldowns (automatic defenders): {counts(cooling['auto_defense'])}")
     recall = row.get("recall") or {}
     if recall.get("status") == "pending" and recall.get("waiting_for"):
         reason = {"automatic_defense": "members assigned to automatic defense",
@@ -263,9 +311,16 @@ def group_position_lines(row, *, brief=False):
     zones = row.get("members_by_zone")
     if zones:
         distribution = ", ".join(f"{z} {n}" for z, n in zones.items())
-        lines.append(f"  On-map members by nearest zone: {distribution}")
+        lines.append(f"  On-map members by zone: {distribution}")
     elif not brief:
-        lines.append(f"  Nearest zone: {value(row.get('nearest_zone'))}")
+        lines.append(f"  Current zone: {value(row.get('nearest_zone'))}")
+    recovery = row.get("battlecruiser_recovery")
+    if recovery:
+        states = (("jumping", "using Tactical Jump"), ("repair_target", "targeted for repair"),
+                  ("critical_no_crew", "below 30% HP, no repair crew"),
+                  ("critical", "others below 30% HP" if len(recovery) > 1 else "below 30% HP"))
+        details = ", ".join(f"{recovery[key]} {text}" for key, text in states if recovery.get(key))
+        lines.append(f"  Battlecruisers in this group: {details}")
     if row.get("regrouping"):
         lines.append(f"  Of these living units, still regrouping: {counts(row['regrouping'])}")
     return lines
@@ -293,13 +348,13 @@ def combat_lines(groups):
         elif row.get("phase") == "recall_pending":
             lines.append("  Return requested, Nexus Recall pending")
         elif row.get("phase") == "withdrawing":
-            lines.append("  Current activity: withdrawing to home")
+            lines.append(f"  Current activity: withdrawing to {row.get('withdraw_target') or 'home'}")
         elif paused := paused_order_text(row):
             lines.append(f"  Current order: {paused}")
         elif holding_after_attack:
-            lines.append(f"  Current activity: holding at {value(row.get('target'))}")
+            lines.append(f"  Follow-up order: defend {value(row.get('target'))}")
             if "holding_seconds" in row:
-                lines.append(f"  Holding duration: {value(row.get('holding_seconds'))} s")
+                lines.append(f"  Defend order age: {value(row.get('holding_seconds'))} s")
             lines.append(
                 f"  Previous order: attack {value(row.get('target'))} — completed"
             )
@@ -307,8 +362,9 @@ def combat_lines(groups):
             lines.append(
                 f"  Current order: {army_order_text(row.get('style'), row.get('target'))} — {value(row.get('status'))}"
             )
-            if row.get("style") == "clear" and row.get("phase"):
-                lines.append(f"  Phase: {combat_phase_text(row['phase'])}")
+            if row.get("phase") and (row.get("style") == "clear" or row.get("auto_defense_units")
+                                     or row.get("battlecruiser_recovery")):
+                lines.append(f"  Phase: {order_activity(row)}")
             if "order_seconds" in row:
                 lines.append(f"  Current order duration: {value(row.get('order_seconds'))} s")
         if "requested" in row:
@@ -327,7 +383,9 @@ def combat_lines(groups):
             lines.append("  Visible enemies within 15 of on-map members: " + (
                 f"units {value(nearby.get('units'))}; buildings {value(nearby.get('buildings'))}"
                 if nearby is not None else "unknown"))
-        if "weapon_cooldown_active_count" in row:
+            if row.get("contact_only_near_defenders"):
+                lines[-1] += " (only near automatic defenders)"
+        if "weapon_cooldown_active_count" in row and not row.get("weapon_cooldowns"):
             lines.append(f"  Members with active weapon cooldown: {value(row['weapon_cooldown_active_count'])}")
         for key in ("cloaked", "forms", "skill_evidence"):
             if key in row:
@@ -338,10 +396,13 @@ def combat_lines(groups):
                          f"currently loaded: {counts(transport.get('loaded_units'))}")
             lines.extend(extras(transport, {"activity", "loaded_units"}, "    "))
         lines.extend(extras(row, {"status", "style", "target", "phase", "alive", "requested",
-                                 "nearest_zone", "members_by_zone", "regrouping", "assigned", "visible_enemy_nearby",
-                                 "weapon_cooldown_active_count", "cloaked", "forms", "skill_evidence",
-                                 "transport", "order_transition", "attack_result", "holding_seconds",
-                                 "order_seconds", "search", "auto_defense_units", "recall"}))
+                                 "nearest_zone", "members_by_zone", "regrouping", "battlecruiser_recovery",
+                                 "below_half_health", "target_in_range", "only_defenders_in_range",
+                                 "assigned", "visible_enemy_nearby",
+                                 "weapon_cooldown_active_count", "weapon_cooldowns", "cloaked", "forms", "skill_evidence",
+                                 "transport", "order_transition", "attack_result", "holding_seconds", "withdraw_target",
+                                 "order_seconds", "search", "auto_defense_units", "auto_defense_targets",
+                                 "contact_only_near_defenders", "recall"}))
     return lines
 
 
@@ -414,11 +475,11 @@ def brief_combat_lines(groups):
         )
         style = value(row.get("style"))
         target = value(row.get("target"))
-        phase = combat_phase_text(row.get("phase") or row.get("status"))
+        phase = order_activity(row)
         header = f"{group}: {army_order_text(row.get('style'), row.get('target'))}; {phase}"
         if group == "group_0":
             header = f"{group}: home pool; rally target {target}"
-            if contact := home_contact_text(row):
+            if row.get("phase") == "engaging" and (contact := home_contact_text(row)):
                 header += f"; {contact}"
         nearest = None if row.get("members_by_zone") else row.get("nearest_zone")
         withdrawing = row.get("phase") == "withdrawing"
@@ -427,18 +488,19 @@ def brief_combat_lines(groups):
         if pending:
             header = f"{group}: return requested, Nexus Recall pending"
         elif withdrawing:
-            header = f"{group}: withdrawing to home"
+            header = f"{group}: withdrawing to {row.get('withdraw_target') or 'home'}"
         elif paused:
             header = f"{group}: {paused}"
         elif holding_after_attack:
-            header = f"{group}: defend {target}; holding_after_attack"
+            header = f"{group}: defend {target} after attack"
         if nearest and (withdrawing or nearest != row.get("target")):
             header += f"; near {value(nearest)}"
         if not withdrawing and not pending and not paused:
             if holding_after_attack and "holding_seconds" in row:
-                header += f"; holding {value(row.get('holding_seconds'))} s"
+                header += f"; defend order age {value(row.get('holding_seconds'))} s"
             elif not holding_after_attack and group != "group_0" and "order_seconds" in row:
-                header += f"; order active {value(row.get('order_seconds'))} s"
+                timer = "order age" if row.get("battlecruiser_recovery") else "order active"
+                header += f"; {timer} {value(row.get('order_seconds'))} s"
         lines.append(header)
         lines.extend(clear_search_lines(row))
         if group == "group_0":
@@ -472,7 +534,13 @@ def brief_combat_lines(groups):
                     f"  Visible enemies nearby now: units {value(nearby.get('units'))}, "
                     f"buildings {value(nearby.get('buildings'))}"
                 )
+                if row.get("contact_only_near_defenders"):
+                    lines[-1] += " (only near automatic defenders)"
     return lines
+
+
+def enemy_loss_text(losses):
+    return "Observed enemy losses since last decision: " + counts(losses) if losses else ""
 
 
 def recent_contact_text(contacts):
@@ -534,6 +602,8 @@ def brief_zone_lines(zones, base_resources=(), *, located=()):
             lines.append(f"  last seen {last_seen}{age_text}")
         if row.get("recent_enemy_contacts"):
             lines.append("  " + recent_contact_text(row["recent_enemy_contacts"]))
+        if row.get("observed_enemy_losses"):
+            lines.append("  " + enemy_loss_text(row["observed_enemy_losses"]))
         site = deposits.get(row.get("zone_id"))
         if site is not None and site.get("resource_visibility") in (None, "visible"):
             lines.append(
@@ -920,7 +990,7 @@ def _scout_outcome(row):
     elif row.get("type") == "demand_failed" and row.get("action") == "scout":
         reason, _, location = str(row.get("reason")).partition(" ")
         outcome = {
-            "scout_withdrew": "Scout withdrew",
+            "scout_withdrew": "Scout ordered to withdraw",
             "scout_path_blocked": "Scout path blocked",
             "scout_died": "Scout died",
         }.get(reason)
@@ -1471,6 +1541,8 @@ def section(key, data, *, production_priority=None, buildings=None, training=Non
             ("History age (s)", "enemy_information_age_seconds"),
             *([("Brief contacts", "recent_enemy_contacts", recent_contact_text)]
               if any(row.get("recent_enemy_contacts") for row in data) else []),
+            *([("Enemy losses", "observed_enemy_losses", enemy_loss_text)]
+              if any(row.get("observed_enemy_losses") for row in data) else []),
             ("Enemy weapon in range", "visible_enemy_weapon_in_range", lambda active: (
                 "yes" if active is True else
                 "no" if active is False else "unknown"

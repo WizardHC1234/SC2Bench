@@ -859,6 +859,7 @@ class ActCombatMission(ActBase):
         self.units = {str(name): int(count) for name, count in dict(units or {}).items()}
         self._tags: List[int] = []
         self._joining_tags = set()
+        self._defense_loans = set()
         self._regrouping_counts = {}
         self._bound = False
         self.end_reason: Optional[str] = None
@@ -889,6 +890,7 @@ class ActCombatMission(ActBase):
         self._holding_since: Optional[float] = None
         self._return_reason = "withdrawn"
         self._command_revision = -1
+        self.withdraw_arrival = None
         self._membership_revision = 0
         self.merge_transferred_counts: Dict[str, int] = {}
         self.membership_error: Optional[str] = None
@@ -910,6 +912,7 @@ class ActCombatMission(ActBase):
         if revision == self._command_revision:
             return
         self._march_history.clear()
+        self.withdraw_arrival = None
         if self.recall_status is not None:
             self._recall_cast_at = None
             self._recalled_tags.clear()
@@ -925,6 +928,7 @@ class ActCombatMission(ActBase):
         rules = getattr(self, "_micro_rules", None)
         if rules is not None:
             rules.support_ground_expected = False
+            rules.escorting_attack = False
         if style != self.style or zone_id != self.zone_id:
             self.clear_search.pause()
         self.style, self.zone_id = style, zone_id
@@ -1074,7 +1078,7 @@ class ActCombatMission(ActBase):
 
     def _defend_target(self, zone_center: Point2, zone) -> Point2:
         # Defense holds a stable safe point. Enemy movement must never rewrite
-        # the objective and lure defenders across the map. MoveType.Hold handles
+        # the objective and lure defenders across the map. The local hold rule handles
         # firing at units in range without pursuing them or attacking structures.
         return self._defend_station(zone, zone_center)
 
@@ -1184,8 +1188,7 @@ class ActCombatMission(ActBase):
         report = self.recall_report
         report.pop("waiting_for", None)
         if not free:
-            defense = getattr(self.ai, "bench_emergency_defense_tags", ())
-            report["waiting_for"] = "automatic_defense" if set(self._tags).intersection(defense) else "members"
+            report["waiting_for"] = "members"
             return
         # Leave actual weapon contact to the existing combat controller.
         enemies = [e for e in (*self.ai.enemy_units, *self.ai.enemy_structures)
@@ -1294,11 +1297,11 @@ class ActCombatMission(ActBase):
         self._creep_locked = locked
         self.creep_generating = generating
 
-    def _run_withdraw(self, free_units) -> bool:
+    def _run_withdraw(self, free_units, destination=None) -> bool:
         from sc2bench_env.backends.sharpy.combat_styles import PROVISIONAL_WITHDRAW_ARRIVAL
         from sharpy.interfaces.combat_manager import MoveType
 
-        home = self._home_point()
+        home = destination if destination is not None else self._home_point()
         self._sync_overlord_creep(free_units, home, False)
         pending_arrival = any(int(unit.tag) in self._recalled_tags for unit in free_units)
         free_units = [unit for unit in free_units if unit.tag not in self._creep_locked and int(unit.tag) not in self._recalled_tags]
@@ -1306,7 +1309,13 @@ class ActCombatMission(ActBase):
             return False
         self.transport_activity = "withdrawal"
         self._configure_micro_boundary(None)
-        if all(unit.distance_to(home) <= PROVISIONAL_WITHDRAW_ARRIVAL for unit in free_units):
+        # Adjacent base radii can overlap on opposite sides of a ramp. For
+        # targeted retreats, use the same membership that the player sees.
+        registry = getattr(self.ai, "zone_registry", None)
+        positions = getattr(registry, "own_zones", {}) if destination is not None else {}
+        arrived = all(unit.distance_to(home) <= PROVISIONAL_WITHDRAW_ARRIVAL
+                      and positions.get(unit.tag, self.zone_id) == self.zone_id for unit in free_units)
+        if arrived:
             # Do not release still-loaded infantry as inaccessible "free" units.
             loaded = [
                 unit for unit in free_units
@@ -1335,9 +1344,13 @@ class ActCombatMission(ActBase):
                 return False
             if pending_arrival:
                 return False
-            emergency = getattr(self.ai, "bench_emergency_defense_tags", set())
-            if any(unit.tag in emergency and unit.tag in self._tags for unit in self.ai.units):
-                return False  # Finish withdrawal after temporarily recalled members return.
+            if destination is not None:
+                # Keep ownership, including unloaded passengers. Resume the zone hold next tick.
+                self.withdraw_arrival = self._command_revision
+                self.phase = "fight"
+                self.transport_activity = "support"
+                self._transport_attempted = True
+                return False
             return self._release(self._return_reason)
         # Pick up troops that are still with the carrier. Do not fly back for
         # units already outside the local group.
@@ -1392,6 +1405,37 @@ class ActCombatMission(ActBase):
                 return point
         return self.ai.start_location
 
+    @staticmethod
+    def _arrived_attack_radius(units, zone, target):
+        if not units:
+            return 0
+        radius = max(_ARRIVAL_RADIUS, float(getattr(zone, "radius", 15.0) or 15.0))
+        center = Point2((sum(u.position.x for u in units) / len(units),
+                         sum(u.position.y for u in units) / len(units)))
+        return radius if center.distance_to(target) <= radius else 0
+
+    def _local_attack_point(self, units, zone, target):
+        """Close the last gap to a visible contact inside the attack objective."""
+        if self.style != "attack" or self.phase != "fight" or zone is None:
+            return target
+        from sharpy.combat.attack_targets import invalid_target
+
+        # Keep the march and its formation intact until the group arrives.
+        radius = self._arrived_attack_radius(units, zone, target)
+        if not radius or any(getattr(u, "weapon_cooldown", 0) > 0 for u in units):
+            return target
+        contacts = [enemy for enemy in self.ai.enemy_units
+                    if self._is_visible_enemy(enemy) and not invalid_target(self.ai, enemy)
+                    and enemy.distance_to(target) <= radius]
+        for enemy in sorted(contacts, key=lambda e: e.distance_to(target)):
+            for unit in units:
+                if unit.distance_to(target) > radius or not self._can_hit(unit, enemy):
+                    continue
+                # Aim the attack-move, never replace the combat manager's
+                # choice of target, local firing position or spell.
+                return enemy.position
+        return target
+
     def _target_confirmed_clear(self, free_units, zone, target: Point2) -> bool:
         """Confirm an attack objective is clear before holding it as defend."""
         from sc2bench_env.backends.sharpy.combat_styles import TARGET_CLEAR_CONFIRM_SECONDS
@@ -1399,13 +1443,8 @@ class ActCombatMission(ActBase):
         if self.style != "attack" or self.phase != "fight" or zone is None or not free_units.exists:
             self._target_clear_since = None
             return False
-        radius = max(_ARRIVAL_RADIUS, float(getattr(zone, "radius", 15.0) or 15.0))
-        positions = [unit.position for unit in free_units]
-        center = Point2((
-            sum(point.x for point in positions) / len(positions),
-            sum(point.y for point in positions) / len(positions),
-        ))
-        if center.distance_to(target) > radius:
+        radius = self._arrived_attack_radius(free_units, zone, target)
+        if not radius:
             self._target_clear_since = None
             return False
         is_visible = getattr(self.ai, "is_visible", None)
@@ -1644,6 +1683,11 @@ class ActCombatMission(ActBase):
                 tags.add(int(passenger.tag))
         return tags
 
+    @property
+    def retreat_active(self) -> bool:
+        # Nexus Recall starts before its remaining walkers enter withdrawal.
+        return self.phase == "withdrawing" or self.recall_status == "pending"
+
     def _mission_control_units(self, units):
         """Keep ownership while emergency defense temporarily controls a member."""
         emergency = getattr(self.ai, "bench_emergency_defense_tags", set())
@@ -1707,9 +1751,15 @@ class ActCombatMission(ActBase):
     def _refresh_alive_counts(self, free_units, cargo_tags: set) -> None:
         from sc2bench_env.backends.sharpy.combat_observation import update_regrouping
 
+        loans = set(self._tags).intersection(getattr(self.ai, "bench_emergency_defense_tags", ()))
+        if self.style == "attack" and self.phase == "fight":
+            # A released defender rejoins like a reinforcement. It cannot set
+            # the march pace of a column that has continued across the map.
+            self._joining_tags.update(self._defense_loans - loans)
+        self._defense_loans = loans
         self._regrouping_counts = update_regrouping(
             self._joining_tags, free_units, cargo_tags, self._platform_name,
-            defending_tags=getattr(self.ai, "bench_emergency_defense_tags", ()),
+            defending_tags=loans,
         )
         counts = {name: 0 for name in self.units}
         cloaked_counts: Dict[str, int] = {}
@@ -1999,10 +2049,17 @@ class ActCombatMission(ActBase):
             if self.end_reason:
                 return True
             owned_free, cargo_tags = self._collect_mission_units()
+        if self.retreat_active:
+            # Reclaim this group's loans before selecting walkers or a Recall area.
+            # The normal mission role assignment below also clears Defending.
+            borrowed = getattr(self.ai, "bench_emergency_defense_tags", None)
+            if borrowed:
+                borrowed.difference_update(self._tags)
         free = self._mission_control_units(owned_free)
         if self.recall_status == "pending":
             self._attempt_recall(free)
         if not free.exists:
+            self._target_clear_since = None
             return False
 
         from sharpy.interfaces.combat_manager import MoveType
@@ -2016,6 +2073,8 @@ class ActCombatMission(ActBase):
         self._sync_overlord_creep(free, target, hold_creep)
 
         if self.phase == "withdrawing":
+            if self.retreat_method == "zone":
+                return self._run_withdraw(free, target)
             return self._run_withdraw(free)
 
         if self.style == "clear":
@@ -2125,6 +2184,7 @@ class ActCombatMission(ActBase):
         move_name = style_move_type_name(self.style)
         move_type = getattr(MoveType, move_name, MoveType.Assault)
         self.transport_activity = "support"
+        target = self._local_attack_point(free, zone, target)
         await self._drive_combat(free, target, move_type)
         return False
 
@@ -2167,13 +2227,13 @@ class ActCombatMission(ActBase):
 
         if self.style not in {"attack", "clear"}:
             return [], None
+        # A reinforcement fights its own contacts, but cannot release or
+        # slow the main column until it has actually joined that column.
+        if self._joining_tags and self.style == "attack" and self.phase == "fight":
+            units = [unit for unit in units if unit.tag not in self._joining_tags]
         if self._army_in_contact(units):
             self._march_history.clear()
             return [], None
-        # Reinforcements still get combat orders and can break the march on
-        # contact. Until they meet the main body they cannot set its pace.
-        if self._joining_tags and self.style == "attack" and self.phase == "fight":
-            units = [unit for unit in units if unit.tag not in self._joining_tags]
         pacers = march_pacers(units, target, self.ai.time, self._march_history)
         ahead, hold, _rear = march_formation(pacers, target)
         return ahead, hold
@@ -2222,9 +2282,8 @@ class ActCombatMission(ActBase):
             if source is not None:
                 rules = copy(source)
                 rules.regroup = False
-        raven_micro = rules.unit_micros.get(UnitTypeId.RAVEN) if rules is not None else None
-        if raven_micro is not None and hasattr(raven_micro, "prepare"):
-            await raven_micro.prepare(units, self.ai)
+        if hasattr(rules, "prepare_combat"):
+            await rules.prepare_combat(units, self.ai)
         if any(unit.tag not in held and unit.tag not in locked for unit in units):
             # A fast support aircraft may already be a separate Sharpy group.
             # Keep its escort anchor within this mission, including held ground
@@ -2244,6 +2303,10 @@ class ActCombatMission(ActBase):
             )
             if formation_rules is not None:
                 formation_rules.formation_context = None
+                if attacking and not getattr(formation_rules, "escorting_attack", False):
+                    from sc2bench_env.backends.sharpy.weapon_facts import has_active_weapon
+
+                    formation_rules.escorting_attack = any(has_active_weapon(u) for u in units)
                 if attacking and getattr(formation_rules, "terran_formation", "legacy") == "roles":
                     # Rank adjustments belong to local approach/contact, not
                     # a long march. Repeated short destinations brake the rear

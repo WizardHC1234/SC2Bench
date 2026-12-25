@@ -69,14 +69,14 @@ def test_destroyed_borrowed_members_are_still_detected_as_casualties():
     assert act.end_reason == "force_destroyed"
 
 
-def test_withdrawal_waits_for_emergency_members_then_completes_normally():
-    act, calls = setup((1,))
-    act.phase = "withdrawing"
-    assert asyncio.run(act.execute()) is False
-    assert act.end_reason is None and set(act._tags) == {1, 2}
-    assert calls == [(UnitTask.Reserved, {2})]
-    act.ai.bench_emergency_defense_tags.clear()
+@pytest.mark.parametrize("loaned", [(1,), (1, 2)])
+def test_retreat_reclaims_own_members_and_completes_at_home(loaned):
+    act, calls = setup(loaned)
+    act.ai.bench_emergency_defense_tags.add(99)
+    act.update_order("attack", "zone_0", True, 1)
     assert asyncio.run(act.execute()) is True
+    assert calls[0] == (UnitTask.Reserved, {1, 2})
+    assert act.ai.bench_emergency_defense_tags == {99}
     assert act.end_reason == "withdrawn"
     assert act.ai.bench_group0_tags == {1, 2}
 

@@ -1,4 +1,4 @@
-from typing import List, Union, Set, Iterable, Optional
+from typing import Callable, List, Union, Set, Iterable, Optional
 
 from sc2.data import Race
 from sharpy.managers.core.manager_base import ManagerBase
@@ -139,14 +139,14 @@ class UnitRoleManager(ManagerBase):
         """Short cut to roles[Idle].units"""
         return self.roles[UnitTask.Idle].units
 
-    def get_defenders(self, power: ExtendedPower, position: Point2) -> Units:
+    def get_defenders(self, power: ExtendedPower, position: Point2, *, eligible: Optional[Callable[[Unit], bool]] = None) -> Units:
         units = Units([], self.ai)
         current_power = ExtendedPower(self.unit_values)
 
-        self._defenders_from(UnitTask.Idle, current_power, position, power, units)
-        self._defenders_from(UnitTask.Moving, current_power, position, power, units)
-        self._defenders_from(UnitTask.Fighting, current_power, position, power, units)
-        self._defenders_from(UnitTask.Attacking, current_power, position, power, units)
+        self._defenders_from(UnitTask.Idle, current_power, position, power, units, eligible)
+        self._defenders_from(UnitTask.Moving, current_power, position, power, units, eligible)
+        self._defenders_from(UnitTask.Fighting, current_power, position, power, units, eligible)
+        self._defenders_from(UnitTask.Attacking, current_power, position, power, units, eligible)
         return units
 
     def _defenders_from(
@@ -156,6 +156,7 @@ class UnitRoleManager(ManagerBase):
         position: Point2,
         power: ExtendedPower,
         units: Units,
+        eligible: Optional[Callable[[Unit], bool]] = None,
     ):
         """Get defenders from a task."""
         if current_power.is_enough_for(power):
@@ -172,6 +173,8 @@ class UnitRoleManager(ManagerBase):
 
         unit: Unit
         for unit in role_units.sorted_by_distance_to(position):
+            if eligible is not None and not eligible(unit):
+                continue
             enough_air_power = current_power.air_power >= power.air_presence * 1.1
             enough_ground_power = current_power.ground_power >= power.ground_presence * 1.1
             utility_defender = self.unit_values.can_assist_defense(unit)

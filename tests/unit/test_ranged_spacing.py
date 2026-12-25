@@ -194,6 +194,79 @@ def test_closed_lane_never_pushes_through_firing_front(monkeypatch):
         assert s.tick(frame) is s.attack
 
 
+def packed_ramp(monkeypatch, kind):
+    s = setup_cloud(monkeypatch, kind, structure=True)
+    s.bot.state.effects = []
+    del s.actor._proto.buff_ids[:]
+    s.actor.cache.clear()
+    target = s.bot.enemy_structures.first
+    target._proto.pos.x = 20 + s.actor.ground_range
+    target.cache.clear()
+    s.bot.all_enemy_units = s.bot.enemy_structures
+    s.actor._proto.orders.add(ability_id=A.ATTACK_ATTACK.value, target_unit_tag=target.tag)
+    s.actor._proto.weapon_cooldown = 18
+    s.actor.cache.clear()
+    rear = clone(s.actor, 10, 17, 20, s.bot)
+    rear._proto.weapon_cooldown = 0
+    s.group.units.extend([rear, clone(s.actor, 11, 20, 21.5, s.bot)])
+    s.micro.group, s.micro.move_type = s.group, MoveType.Assault
+    s.attack = Action(target.position, True)
+    spacing = RangedSpacing()
+    monkeypatch.setattr(spacing, "_position", lambda *args: None)
+
+    def tick(unit, frame, action=None):
+        s.bot.state.game_loop = 224 + frame
+        for visible in s.bot.all_enemy_units:
+            visible.game_loop = s.bot.state.game_loop
+        return spacing.adjust(s.rules, s.micro, unit, action or s.attack)
+
+    s.tick, s.rear, s.target = tick, rear, target
+    return s
+
+
+@pytest.mark.parametrize("kind", [U.MARAUDER, U.STALKER, U.ROACH])
+def test_reload_step_requires_blocked_rear_and_stops_before_next_shot(monkeypatch, kind):
+    s = packed_ramp(monkeypatch, kind)
+    for frame in range(0, 50, 10):
+        assert s.tick(s.rear, frame) is s.attack
+        assert s.tick(s.actor, frame) is s.attack
+    assert s.tick(s.rear, 50) is s.attack
+    move = s.tick(s.actor, 50)
+    assert not move.is_attack
+    assert move.position == s.actor.position.towards(s.target.position, 2 * s.actor.radius)
+    for cooldown in (9, 0):
+        s.actor._proto.weapon_cooldown = cooldown
+        s.actor.cache.clear()
+        assert s.tick(s.actor, 60) is s.attack
+
+
+@pytest.mark.parametrize("case", ["contact", "station", "retreat", "focus", "hazard", "wall",
+                                  "changed_order", "stale", "new_target"])
+def test_front_keeps_order_when_a_reload_step_would_interfere(monkeypatch, case):
+    s = packed_ramp(monkeypatch, U.STALKER)
+    for frame in range(0, 51, 10):
+        s.tick(s.rear, frame)
+    action = s.attack
+    if case == "contact":
+        s.bot.all_enemy_units = s.bot.enemy_structures + s.bot.enemy_units
+    elif case == "station":
+        s.rules.hold_position = True
+    elif case == "retreat":
+        s.micro.move_type = MoveType.DefensiveRetreat
+    elif case == "focus":
+        action = Action(s.target, True)
+    elif case == "hazard":
+        s.bot.state.effects = [NS(id=EffectId.PSISTORMPERSISTENT, radius=2, positions={s.actor.position})]
+    elif case == "wall":
+        s.bot.in_pathing_grid = lambda _: False
+    elif case == "changed_order":
+        action = Action(Point2((10, 20)), True)
+    elif case == "new_target":
+        s.actor._proto.orders[0].target_unit_tag = 30
+        s.actor.cache.clear()
+    assert s.tick(s.actor, 80 if case == "stale" else 60, action) is action
+
+
 @pytest.mark.parametrize("style,phase,active", [("attack", "fight", True), ("clear", "fight", True),
                                                 ("defend", "fight", False), ("attack", "withdrawing", False)])
 def test_spacing_belongs_only_to_active_assault(monkeypatch, style, phase, active):
@@ -211,3 +284,70 @@ def test_spacing_belongs_only_to_active_assault(monkeypatch, style, phase, activ
         assert s.rules.spacing is None
     assert seen[0] is seen[1]
     assert (seen[0] is not None) == active
+
+
+@pytest.mark.parametrize("kind", [U.MARINE, U.STALKER, U.ROACH])
+def test_rear_finds_a_lane_when_front_keeps_changing_targets(monkeypatch, kind):
+    s = blocked(monkeypatch, kind)
+    for frame in range(0, 51, 10):
+        other = clone(s.enemy, 100 + frame, s.enemy.position.x, 20 + (frame % 20) / 10, s.bot)
+        other.game_loop = 224 + frame
+        s.bot.all_enemy_units = Units([other], s.bot)
+        action = s.tick(frame, Action(other, True))
+        if frame < 50:
+            assert action.is_attack
+    assert not action.is_attack
+    assert other.distance_to(action.position) <= s.micro.unit_values.real_range(s.actor, other)
+
+
+def test_ready_front_line_still_blocks_rear_route(monkeypatch):
+    s = blocked(monkeypatch)
+    # Only the topmost ally is reloading. The others are ready to shoot.
+    s.group.units[1]._proto.weapon_cooldown = 0
+    for tag, y in enumerate((18.9, 17.8, 22.2), 9):
+        s.group.units.append(clone(s.actor, tag, 22, y, s.bot))
+    for frame in range(0, 61, 10):
+        assert s.tick(frame) is s.attack
+
+
+def test_rear_uses_gap_as_soon_as_front_opens(monkeypatch):
+    s = blocked(monkeypatch)
+    for tag, y in enumerate([18.9, 17.8, 22.2], 9):
+        s.group.units.append(clone(s.actor, tag, 22, y, s.bot))
+    for frame in range(0, 51, 10):
+        assert s.tick(frame) is s.attack
+    del s.group.units[3:]
+    assert not s.tick(60).is_attack
+
+
+@pytest.mark.parametrize("kind", [U.MARINE, U.STALKER, U.HYDRALISK])
+def test_slow_advance_gets_time_to_finish_before_detour(monkeypatch, kind):
+    s = blocked(monkeypatch, kind)
+    s.actor._proto.pos.x -= 1
+    s.actor.cache.clear()
+    # Small gains add up. A pause just after advancing is not a fresh jam.
+    for frame in range(0, 51, 10):
+        if frame:
+            s.actor._proto.pos.x += .2
+            s.actor.cache.clear()
+        assert s.tick(frame) is s.attack
+    assert s.tick(60) is s.attack
+    # The same unit still gets a firing lane once genuinely stuck.
+    for frame in range(70, 111, 10):
+        action = s.tick(frame)
+    assert not action.is_attack
+    assert s.enemy.distance_to(action.position) < s.micro.unit_values.real_range(s.actor, s.enemy)
+
+
+@pytest.mark.parametrize("kind", [U.MARINE, U.STALKER, U.HYDRALISK])
+def test_following_firing_line_sideways_does_not_reset_stall(monkeypatch, kind):
+    s = blocked(monkeypatch, kind)
+    for frame in range(0, 51, 10):
+        for u in [*s.group.units, s.enemy]:
+            u._proto.pos.y += .5
+            u.cache.clear()
+        action = s.tick(frame)
+        if frame < 50:
+            assert action.is_attack
+    assert not action.is_attack
+    assert s.enemy.distance_to(action.position) < s.micro.unit_values.real_range(s.actor, s.enemy)

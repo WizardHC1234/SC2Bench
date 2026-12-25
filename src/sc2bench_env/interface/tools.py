@@ -7,7 +7,7 @@ from copy import deepcopy
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Literal, Mapping, Optional, Sequence, Tuple
 
-from sc2bench_env.interface.platform_rules import ACTION_RULES
+from sc2bench_env.interface.platform_rules import ACTION_RULES, CLEAR_NOTE
 
 ToolKind = Literal["knowledge", "read", "action"]
 ToolStatus = Literal["ok", "staged", "no_op", "decision_ready", "rejected"]
@@ -295,9 +295,8 @@ def _action_description(name: str, race: str) -> str:
         return ACTION_RULES["scout"].replace("one SCV", f"one {worker}")
     if name == "retreat_group" and race == "protoss":
         return (
-            "Return an outbound group home. Optional recall uses the main Nexus for nearby units. "
-            "Others walk. If recall is unavailable, the current order continues. "
-            "Survivors join group_0 on arrival."
+            ACTION_RULES["retreat_group"] + " Recall without a target uses the main Nexus for nearby units. "
+            "Others walk. If recall is unavailable, the current order continues."
         )
     if name == "morph_townhall":
         forms = {
@@ -316,7 +315,7 @@ def _action_specs(race: str = "terran") -> Tuple[ToolSpec, ...]:
     for name in available_actions:
         if name in {"dispatch_group", "attack_group"}:
             schemas.append(ToolSpec(
-                name=name, kind="action", description=_action_description(name, race),
+                name=name, kind="action", description=f"{_action_description(name, race)} {CLEAR_NOTE}",
                 parameters=army_order_argument_schema(name),
             ))
             continue
@@ -342,6 +341,7 @@ def _action_specs(race: str = "terran") -> Tuple[ToolSpec, ...]:
             continue
         if name == "retreat_group":
             properties = {
+                "target": {"type": "string", "description": "Optional zone_id to withdraw to and hold."},
                 "group": {"type": "string", "description": "existing outbound group ID"},
                 "method": {
                     "type": "string", "enum": ["move", "recall"],

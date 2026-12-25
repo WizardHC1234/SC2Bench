@@ -12,7 +12,7 @@ from sc2bench_env.backends.sharpy.bot import BenchBot
 from sc2bench_env.backends.sharpy.protoss_recall import RECALL_ABILITY, recall_target
 from sc2bench_env.backends.sharpy.races.protoss import ProtossAdapter
 from sc2bench_env.interface.actions import parse_decision
-from sc2bench_env.interface.observation_text import brief_combat_lines, combat_lines
+from sc2bench_env.interface.observation_text import brief_combat_lines
 from sc2bench_env.runtime.observation_builder import combat_summary, compact_observation
 from sc2bench_env.runtime.task import Demand
 from sc2bench_env.runtime.task_manager import TaskManager
@@ -77,27 +77,18 @@ def test_empty_mean_prefers_largest_safe_cluster():
     assert recall_target([a, b, c], [UnitStub(99, position=(66, 0))]) == a.position
 
 
-def test_defense_takes_priority_and_recall_resumes_after_release():
+def test_recall_reclaims_borrowed_members_before_selecting_the_cast_area():
     act = mission(35, 36)
     act.ai.bench_emergency_defense_tags = {1, 2}
     assert not frame(act, 100)
-    row, brief = observe(act)
-    assert row["recall"] == {"status": "pending", "waiting_for": "automatic_defense"}
-    assert row["auto_defense_units"] == {"stalker": 2}
-    for text in (brief, "\n".join(combat_lines({"group_1": row}))):
-        assert "Nexus Recall pending" in text and "automatic defense" in text
-        assert "executing" not in text and "attack zone_15" not in text
-    assert not act.driven and not act.ai.structures.first.commands
-    act.ai.bench_emergency_defense_tags.remove(1)
-    assert not frame(act, 120)
-    assert not act.ai.structures.first.commands  # 2 would be inside the area.
-    assert 2 not in act.driven
-    act.ai.bench_emergency_defense_tags.clear()
-    assert not frame(act, 123)
+    row, _ = observe(act)
+    assert row["recall"] == {"status": "submitted"}
+    assert not act.ai.bench_emergency_defense_tags and not row.get("auto_defense_units")
+    assert not act.driven and len(act.ai.structures.first.commands) == 1
     assert act._recalled_tags == {1, 2}
     for unit in act.ai.units:
         unit.position = Point2((2, 0))
-    assert frame(act, 127)
+    assert frame(act, 104)
     assert observe(act)[0] is None
     events = [e for e in act.manager.recent_events if e["type"] == "group_recall"]
     assert len(events) == 1 and events[0]["arrived"] == 2

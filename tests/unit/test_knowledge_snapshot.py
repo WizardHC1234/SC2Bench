@@ -16,6 +16,23 @@ from sc2bench_env.runtime.query_tools import (
 )
 
 
+def test_advanced_ballistics_uses_the_runtime_research_facility(windows_5016_snapshot):
+    from sc2bench_env.catalog.knowledge import game_data
+
+    linux = require_snapshot_match(
+        game_version="4.10.0.75689", data_version="B89B5D6FA7CBF6452E721311BFBC6CB2",
+        base_build=75689,
+    )
+    with game_data(linux):
+        spec = get_target("advanced_ballistics")
+        row = query_research_data(["advanced_ballistics"], race="terran")["results"][0]
+        path = query_prerequisite_path("advanced_ballistics", race="terran")["path"]
+        assert row["facility"] == spec.produced_at == "starport_techlab"
+        assert set(row["prerequisites"]) == {"starport_techlab", "fusion_core"}
+        assert set(row["prerequisites"]).issubset(path[:-1])
+    assert get_target("advanced_ballistics").produced_at == "fusion_core"
+
+
 @pytest.mark.parametrize("version, data_version, supply", [
     ("4.10.0.75689", "B89B5D6FA7CBF6452E721311BFBC6CB2", 6),
     ("5.0.16.97563", "F364D7C8BB1A0444ABC9BEE547B3FBB3", 4),

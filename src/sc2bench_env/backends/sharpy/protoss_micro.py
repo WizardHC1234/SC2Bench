@@ -13,7 +13,7 @@ from sharpy.combat import Action, GenericMicro, MoveType
 from sharpy.combat.action import NoAction
 from sharpy.combat.protoss import MicroOracles, MicroPhoenixes
 from sc2bench_env.backends.sharpy.terran_micro import RETREAT, cast, visible_enemy
-from sc2bench_env.backends.sharpy.combat_actions import NativeChannelNoAction
+from sc2bench_env.backends.sharpy.combat_actions import NativeChannelNoAction, escort_route
 
 IMMOBILE_RELEASE = {
     UnitTypeId.OBSERVERSIEGEMODE: AbilityId.MORPH_OBSERVERMODE,
@@ -65,12 +65,14 @@ class MicroObserverSafe(GenericMicro):
             return NoAction()
         sieged = unit.type_id == UnitTypeId.OBSERVERSIEGEMODE
         enemies = _enemies(self)
-        if self.move_type in RETREAT or not enemies:
+        cover, lost_screen = escort_route(self, unit)
+        if (self.move_type in RETREAT or lost_screen or not enemies
+                or (cover is not None and unit.distance_to(cover) > unit.detect_range)):
             if sieged:
                 if self.cd_manager.is_ready(unit.tag, AbilityId.MORPH_OBSERVERMODE):
                     return cast(self, unit, AbilityId.MORPH_OBSERVERMODE)
                 return NoAction()
-            return _follow(self, command)
+            return Action(cover, False) if cover is not None else _follow(self, command)
         if not sieged and self.cd_manager.is_ready(unit.tag, AbilityId.MORPH_SURVEILLANCEMODE):
             return cast(self, unit, AbilityId.MORPH_SURVEILLANCEMODE)
         return NoAction() if sieged else _follow(self, command)
@@ -82,12 +84,14 @@ class MicroWarpPrismSafe(GenericMicro):
     def unit_solve_combat(self, unit, command):
         phased = unit.type_id == UnitTypeId.WARPPRISMPHASING
         enemies = _enemies(self)
-        if self.move_type in RETREAT or not enemies:
+        cover, lost_screen = escort_route(self, unit)
+        if (self.move_type in RETREAT or lost_screen or not enemies
+                or (cover is not None and unit.distance_to(cover) > unit.sight_range / 2)):
             if phased:
                 if self.cd_manager.is_ready(unit.tag, AbilityId.MORPH_WARPPRISMTRANSPORTMODE):
                     return cast(self, unit, AbilityId.MORPH_WARPPRISMTRANSPORTMODE)
                 return NoAction()
-            return _follow(self, command)
+            return Action(cover, False) if cover is not None else _follow(self, command)
         if not phased and self.cd_manager.is_ready(unit.tag, AbilityId.MORPH_WARPPRISMPHASINGMODE):
             return cast(self, unit, AbilityId.MORPH_WARPPRISMPHASINGMODE)
         return NoAction() if phased else _follow(self, command)

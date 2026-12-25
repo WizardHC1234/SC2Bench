@@ -33,7 +33,7 @@ def unit(tag, type_id=UnitTypeId.MARINE, position=(130, 100), **attrs):
 
 def gather(units=(), structures=(), roles=None, adapter=None):
     act = PlanHomeGather(adapter or TerranAdapter())
-    act.ai = SimpleNamespace(start_location=Point2((100, 100)),
+    act.ai = SimpleNamespace(time=0, start_location=Point2((100, 100)),
                              game_info=SimpleNamespace(map_center=Point2((120, 100))),
                              units=list(units), structures=list(structures), bench_combat_tags=set(),
                              in_pathing_grid=lambda p: True)
@@ -53,6 +53,38 @@ def test_free_new_soldier_moves_home_without_reservation_or_mission():
     assert marine.commands == [("attack", act.home_point())]
     assert act.ai.bench_combat_tags == set()
     assert act.eligible(marine)  # Binding availability has not been consumed.
+
+
+def test_home_tank_below_cliff_returns_by_main_ramp_only_while_quiet():
+    from sc2bench_env.backends.sharpy.micro import MissionMicroRules
+
+    act = gather()
+    main = act.zone_manager.own_main_zone
+    main.ramp = SimpleNamespace(top_center=Point2((106, 100)))
+    rules = act._micro_rules = MissionMicroRules()
+    rules.boundary = lambda p: p.y >= 100
+    point = Point2((110, 100))
+    low = unit(1, UnitTypeId.SIEGETANK, (112, 96))
+    others = [unit(2, UnitTypeId.SIEGETANK, (109, 101)),
+              unit(3, UnitTypeId.SIEGETANKSIEGED, (112, 96)),
+              unit(4, UnitTypeId.MARINE, (112, 96)),
+              unit(5, UnitTypeId.SIEGETANK, (111, 80))]
+    act._pack_home_reserves([low, *others], point, False)
+    assert rules.ramp_returns == {1: Point2((102, 100))}
+    # The ramp detour can take the tank farther away than the rally edge.
+    low.position = Point2((105, 89))
+    act.ai.in_pathing_grid = lambda p: p != Point2((102, 100))
+    act._pack_home_reserves([low], point, False)
+    assert rules.ramp_returns == {1: Point2((103, 100))}
+    act._pack_home_reserves([low], point, True)
+    assert not rules.ramp_returns
+    act.ai.in_pathing_grid = lambda p: False
+    act._pack_home_reserves([low], point, False)
+    assert not rules.ramp_returns
+    act.ai.in_pathing_grid = lambda p: True
+    act.zone_manager.own_natural = SimpleNamespace(our_townhall=SimpleNamespace(is_ready=True))
+    act._pack_home_reserves([low], point, False)
+    assert not rules.ramp_returns
 
 
 @pytest.mark.parametrize("role", [UnitTask.Reserved, UnitTask.Attacking,
@@ -139,6 +171,65 @@ def test_arrived_units_are_left_alone():
     marine = unit(1, position=(108, 100))
     run(gather([marine]))
     assert not marine.commands
+
+
+def test_rally_edge_is_not_a_permanent_tank_parking_spot():
+    from sc2bench_env.backends.sharpy.gather import HOME_APPROACH_SECONDS
+    from sc2bench_env.backends.sharpy.micro import MissionMicroRules
+
+    tank = unit(1, UnitTypeId.SIEGETANK, position=(116, 100))
+    act = gather([tank])
+    rules = act._micro_rules = MissionMicroRules()
+    rules.compact_station = True
+    rules.return_point = act.home_point()
+    rules._station_origin = rules.return_point
+    rules._settled_at[tank.tag] = tank.position
+    act.ai.time = 10
+    act._pack_home_reserves([tank], rules.return_point, False)
+    assert not rules.at_station(tank)
+    act._pack_home_reserves([tank], rules.return_point, True)
+    assert rules.at_station(tank)
+    # A full station must not cause an endless approach.
+    act.ai.time += HOME_APPROACH_SECONDS
+    act._pack_home_reserves([tank], rules.return_point, False)
+    assert rules.at_station(tank)
+
+
+def test_natural_tank_approach_yields_to_contact_and_times_out():
+    from sc2bench_env.backends.sharpy.gather import HOME_APPROACH_SECONDS
+
+    troops = [unit(1, UnitTypeId.SIEGETANK, (103, 100)),
+              unit(2, UnitTypeId.SIEGETANKSIEGED, (105, 101)),
+              unit(3, UnitTypeId.MARINE, (104, 100)),
+              unit(4, UnitTypeId.SIEGETANK, (102, 100))]
+    act = gather(troops)
+    rules = act._micro_rules = SimpleNamespace()
+    point = Point2((100, 100))
+    act._pack_home_reserves(troops, point, False)
+    assert not rules.approaching_home
+    act.zone_manager.own_natural = SimpleNamespace(our_townhall=SimpleNamespace(is_ready=True))
+    act._pack_home_reserves(troops, point, False)
+    assert rules.approaching_home == {1}
+    act._pack_home_reserves(troops, point, True)
+    assert not rules.approaching_home
+    act.ai.time += HOME_APPROACH_SECONDS
+    act._pack_home_reserves(troops, point, False)
+    assert not rules.approaching_home
+
+
+def test_vacant_center_uses_one_home_infantryman_without_moving_sieged_tanks():
+    troops = [unit(1, position=(111, 100)), unit(2, position=(112, 100)),
+              unit(3, UnitTypeId.SIEGETANKSIEGED, position=(112, 101))]
+    act = gather(troops)
+    act._micro_rules = SimpleNamespace()
+    act.ai.time = 5
+    act._pack_home_reserves(troops, act.home_point(), False)
+    assert act._micro_rules.approaching_home == {1}
+    act._pack_home_reserves(troops, act.home_point(), True)
+    assert not act._micro_rules.approaching_home
+    troops.append(unit(4, position=(108, 100)))
+    act._pack_home_reserves(troops, act.home_point(), False)
+    assert not act._micro_rules.approaching_home
 
 
 def test_remote_defender_contact_does_not_redirect_home_army():

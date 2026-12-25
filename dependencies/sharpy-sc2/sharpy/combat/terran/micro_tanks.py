@@ -13,15 +13,19 @@ class SiegingStatus:
         self.status = 0
         self.requested_status: Optional[AbilityId] = None
         self.delay = (tank.tag % 10) * 0.4
+        self.shot_wait_until = 0.0
+        self.cover_until = 0.0
         self.empty_site = None
         self.empty_time = 0.0
         self.confirm_contact = False
         self.contact_since = None
 
-    def repeated_empty_deployment(self, tank, now, order, enemies):
+    def repeated_empty_deployment(self, tank, now, order, enemies, *, worker_contact=False):
         """Break attack-mode transform loops when contact vanishes during deployment."""
+        fired_deployed = tank.type_id == UnitTypeId.SIEGETANKSIEGED and tank.weapon_cooldown > 0
         if (self.empty_site is not None and
-                (tank.weapon_cooldown > 0 or tank.distance_to(self.empty_site) >= 2 or now - self.empty_time >= 12)):
+                (fired_deployed or now - self.empty_time >= 12
+                 or (not worker_contact and tank.distance_to(self.empty_site) >= 2))):
             self.empty_site = None
             self.confirm_contact = False
         if (tank.type_id == UnitTypeId.SIEGETANKSIEGED and not enemies.exists
@@ -30,6 +34,10 @@ class SiegingStatus:
             self.confirm_contact = self.empty_site is not None
             self.empty_site = tank.position
             self.empty_time = now
+        # Moving into gun range of passing workers should not restart an empty siege.
+        if self.empty_site is not None and worker_contact:
+            self.contact_since = None
+            return True
         if not self.confirm_contact or order != AbilityId.SIEGEMODE_SIEGEMODE:
             self.contact_since = None
             return False
@@ -44,6 +52,7 @@ class SiegingStatus:
     def clear_order(self):
         self.requested_status = None
         self.requested_time = 0
+        self.shot_wait_until = 0.0
 
     def relay_order(
         self,
@@ -182,13 +191,34 @@ class MicroTanks(GenericMicro):
 
         status = self.get_siege_status(unit)
         rules = getattr(self, "rules", None)
-        immediate_siege = (
-            siege_mode == AbilityId.SIEGEMODE_SIEGEMODE
-            and self.move_type == MoveType.Assault
-            and getattr(rules, "immediate_attack_siege", False)
-        )
-        if (self.move_type == MoveType.Assault and getattr(rules, "immediate_attack_siege", False)
-                and status.repeated_empty_deployment(unit, self.ai.time, siege_mode, local_enemies)):
+        attacking = self.move_type == MoveType.Assault and getattr(rules, "immediate_attack_siege", False)
+        defending = self.move_type == MoveType.Assault and getattr(rules, "defense_goal", None) is not None
+        if defending and unit.type_id == UnitTypeId.SIEGETANKSIEGED:
+            if local_enemies.exists and distance <= self.LOCAL_UNSIEGE:
+                # Stagger departures only for guns that had local contact.
+                status.cover_until = self.ai.time + 1.25 + status.delay * .5
+            elif siege_mode == AbilityId.UNSIEGE_UNSIEGE and (
+                    unit.weapon_cooldown > 0 or self.ai.time < status.cover_until):
+                return NoAction()
+        else:
+            status.cover_until = 0.0
+        immediate_siege = attacking and siege_mode == AbilityId.SIEGEMODE_SIEGEMODE
+        # The front line can briefly lose vision just as deployment completes.
+        # Allow one bounded wait for the first shot while nearby allies fire.
+        if ((attacking or defending) and force_immediate_unsiege and status.requested_status == AbilityId.SIEGEMODE_SIEGEMODE
+                and unit.weapon_cooldown <= 0):
+            if not status.shot_wait_until and any(
+                    not ally.is_flying and ally.weapon_cooldown > 0
+                    and unit.distance_to(ally) <= self.LOCAL_SIEGE_MAX
+                    for ally in getattr(rules, "mission_units", ())):
+                status.shot_wait_until = self.ai.time + 1.25
+            if self.ai.time < status.shot_wait_until:
+                return NoAction()
+        status.shot_wait_until = 0.0
+        worker_contact = (immediate_siege and not defending
+                          and all(e.type_id in self.unit_values.worker_types for e in local_enemies))
+        if (attacking or defending) and status.repeated_empty_deployment(
+                unit, self.ai.time, siege_mode, local_enemies, worker_contact=worker_contact):
             status.clear_order()
             return super().unit_solve_combat(unit, current_command)
         order = status.relay_order(

@@ -1,4 +1,7 @@
 """A defense handoff replaces old movement in the same native action queue."""
+import asyncio
+from types import SimpleNamespace
+
 import pytest
 
 from sc2.ids.ability_id import AbilityId as A
@@ -7,7 +10,45 @@ from sc2.ids.upgrade_id import UpgradeId
 from sc2.position import Point2
 from sc2.unit_command import UnitCommand
 from sharpy.managers.core.roles import UnitTask as R
+from sharpy.managers.core.version_manager import GameVersion
+from sc2bench_env.backends.sharpy.acts import ActCombatMission
 from tests.unit.test_home_emergency_defense import scene, run
+
+
+@pytest.mark.parametrize("kind", [U.SIEGETANK, U.MARINE, U.STALKER, U.ZEALOT,
+                                  U.HYDRALISK, U.ROACH, U.LURKERMP])
+@pytest.mark.parametrize("borrowed", [False, True])
+def test_retreat_keeps_control_until_new_order(kind, borrowed):
+    defense, _, (unit,), _, _, calls = scene(own_kind=kind, enemy_kind=U.MARAUDER, count=1)
+    defense.unit_values.knowledge = SimpleNamespace(
+        version_manager=SimpleNamespace(base_version=GameVersion.V_4_10_0))
+    ai = defense.ai
+    ai.bench_combat_tags = {unit.tag}
+    ai.bench_group0_tags.clear()
+    ai.actions = []
+    mission = ActCombatMission("attack", "zone_2", {"test_unit": 1})
+    mission.ai, mission.roles, mission.combat = ai, defense.roles, defense.combat
+    mission._bound, mission._tags = True, [unit.tag]
+    mission._resolve_target = lambda: Point2((180, 100))
+    mission._platform_name = lambda _: "test_unit"
+    ai._macro_tasks = [{"_act": mission}]
+    if borrowed:
+        run(defense)
+        assert ai.bench_emergency_defense_tags == {unit.tag}
+    mission.update_order("attack", "zone_2", True, 1)
+    for _ in range(2):
+        calls.clear()
+        assert not asyncio.run(mission.execute())
+        move = UnitCommand(A.MOVE, unit, ai.start_location)
+        ai.actions = [move]
+        run(defense)
+        assert ai.actions == [move]
+        assert not ai.bench_emergency_defense_tags
+        assert not any(unit.tag in tags for tags in defense.defender_tags.values())
+        assert [args[0].name for tags, _, args in calls if unit.tag in tags] == ["DefensiveRetreat"]
+    mission.update_order("attack", "zone_2", False, 2)
+    run(defense)
+    assert ai.bench_emergency_defense_tags == {unit.tag}
 
 
 @pytest.mark.parametrize("kind", [U.MARINE, U.SIEGETANKSIEGED, U.STALKER, U.HYDRALISK])
@@ -21,10 +62,12 @@ def test_frontline_keeps_engagement_only_while_target_in_range(kind):
     foe = scene(enemy_kind=U.MARAUDER)[3]
     foe._proto.tag = 101
     foe._proto.cloak = 3  # NotCloaked
+    front._proto.pos.x = 136
+    front.cache.clear()
     foe._proto.pos.x = 140
     foe.cache.clear()
     act.ai.all_enemy_units.append(foe)
-    reserve._proto.pos.x = 123
+    reserve._proto.pos.x = 116
     reserve.cache.clear()
     command = UnitCommand(A.ATTACK, front, foe)
     act.ai.actions = [command]
@@ -68,7 +111,7 @@ def test_untargetable_enemies_do_not_prevent_return_to_base(kind, reason):
     act.ai.bench_combat_tags = {front.tag}
     act.ai.bench_group0_tags.clear()
     foe = scene(enemy_kind=U.LOCUSTMP if reason == "spawning" else U.DARKTEMPLAR)[3]
-    foe._proto.tag, foe._proto.pos.x = 101, 140
+    foe._proto.tag, foe._proto.pos.x = 101, 120
     foe._proto.cloak = 1 if reason == "undetected" else 3
     foe.cache.clear()
     act.ai.all_enemy_units.append(foe)

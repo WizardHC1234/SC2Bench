@@ -7,6 +7,7 @@ from tests.unit.test_home_emergency_defense import run, scene
 from sc2.data import Race
 from sc2.ids.unit_typeid import UnitTypeId as U
 from sc2.units import Units
+from sc2.position import Point2
 from sharpy.combat.group_combat_manager import GroupCombatManager
 from sharpy.managers.core.roles import UnitTask as R
 
@@ -82,6 +83,8 @@ def two_zones(kind, second_enemy, count=1):
     ai.bench_group0_tags.clear()
     act.roles.set_tasks(R.Idle, ai.units)
     natural = act.zone_manager.own_natural
+    # Place both defense perimeters over the ready unit for this overlap test.
+    natural.center_location = Point2((130, 100))
     foe = scene(enemy_kind=second_enemy)[3]
     foe._proto.tag, foe._proto.pos.x = 101, natural.center_location.x
     foe.cache.clear()

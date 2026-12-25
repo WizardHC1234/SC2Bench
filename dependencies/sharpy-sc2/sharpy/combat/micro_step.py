@@ -68,7 +68,8 @@ class MicroStep(ABC, Component):
     ):
         self.rules = rules
 
-        self.focus_fired.clear()
+        # The previous mapping may still be in use by another type in the group.
+        self.focus_fired = {}
         self.group = group
         self.move_type = move_type
         self.original_target = original_target

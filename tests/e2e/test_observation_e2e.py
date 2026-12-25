@@ -1,16 +1,16 @@
 """Real SC2 checks for core Observation sections."""
 from __future__ import annotations
 
-from tests.helpers.drive import drive
-from sc2bench_env.interface.observations import observation_lines
-from sc2bench_env.adapters.llm import LLMAdapter
-from agents.llm_agent.prompts import platform_turn_messages
-
-
 import os
 
 import pytest
 
+from agents.react_agent.agent import ReActAgent
+from agents.react_agent.prompts import react_prompt_parts
+from sc2bench_env.adapters.llm import LLMAdapter
+from sc2bench_env.interface.agent import AgentInput
+from sc2bench_env.interface.observations import agent_observation_view
+from tests.helpers.drive import drive
 from tests.helpers.obs_invariants import assert_obs_consistent
 
 pytestmark = pytest.mark.skipif(
@@ -21,6 +21,15 @@ pytestmark = pytest.mark.skipif(
 
 def _wait(seconds: float = 6.0) -> dict:
     return {"name": "advance", "arguments": {'seconds': seconds}}
+
+
+def _react_messages(env):
+    """Read the same brief observation as the benchmark, without a model call."""
+    agent = ReActAgent(lambda messages, *, tools: pytest.fail("Unexpected model call"))
+    agent._append_turn_input(AgentInput(
+        agent_observation_view(env.latest_observation), env.latest_feedback, tuple(env.tool_specs())
+    ))
+    return agent.messages
 
 
 def _wait_until(env, pred, *, max_steps: int = 20):
@@ -96,7 +105,8 @@ def test_e2e_observation_core_sections() -> None:
                    for row in obs.zone_state) == obs.units.get("scv", 0)
         assert sum(row["own_contents"]["buildings"].get("command_center", 0)
                    for row in obs.zone_state) == obs.buildings.get("command_center", 0)
-        assert all(set(row["own_contents"]) == {"units", "buildings"}
+        assert all(set(row["own_contents"]) == {"units", "buildings", "under_construction"}
+                   and not row["own_contents"]["under_construction"]
                    and set(row["visible_enemy_contents"]) == {"units", "buildings"}
                    and set(row["last_seen_enemy_contents"]) == {"units", "buildings"}
                    for row in obs.zone_state)
@@ -109,13 +119,14 @@ def test_e2e_observation_core_sections() -> None:
         assert after["minerals_initial"] == resource["minerals_initial"]
         assert after["minerals_remaining"] < resource["minerals_remaining"]
         assert after["vespene_remaining"] == after["vespene_initial"]
-        context = platform_turn_messages(env.latest_observation, env.latest_feedback, env.config.race if env.config else "terran")
-        assert context[0]["content"] == LLMAdapter(race=env.config.race if env.config else "terran").system_prompt()
+        context = _react_messages(env)
+        adapter = LLMAdapter(react_prompt_parts(obs.game.race), race=obs.game.race)
+        assert context[0]["content"] == adapter.system_prompt().rstrip()
         assert "1. Role and objective" in context[0]["content"]
         assert "3. Reading Observation" in context[0]["content"]
-        assert "\n".join(observation_lines(obs)) in context[1]["content"]
-        for label in ("Zone State", "Scouting", "Abilities", "Recent Events"):
+        for label in ("Game", "Economy", "Production", "Army", "Relevant Zones", "Abilities"):
             assert f"[{label}]" in context[1]["content"]
+        assert resource["zone_id"] in context[1]["content"].split("[Relevant Zones]")[1]
 
         drive(env, [{"name": "build", "arguments": {'target': "supply_depot"}}, _wait(6)])
         obs, terminated = _wait_until(
@@ -146,11 +157,11 @@ def test_e2e_observation_core_sections() -> None:
             ("train", "banshee"), ("build", "fusion_core"),
             ("train", "raven"), ("train", "banshee")]
         assert all(row["state"] == "waiting_to_start" for row in obs.production_priority)
-        assert "[Production Priority]" in platform_turn_messages(env.latest_observation, env.latest_feedback, env.config.race if env.config else "terran")[1]["content"]
-        assert "task_id" not in platform_turn_messages(
-            env.latest_observation, env.latest_feedback,
-            env.config.race if env.config else "terran",
-        )[1]["content"]
+        text = _react_messages(env)[1]["content"]
+        assert "task_id" not in text
+        queue = text.split("[Production]")[1].split("\n[")[0]
+        for index, row in enumerate(obs.production_priority, 1):
+            assert f"{index}. {row['action']} {row['target']}" in queue
 
         drive(env, [{"name": "build", "arguments": {'target': "refinery"}}, _wait(6)])
         obs, terminated = _wait_until(
@@ -169,7 +180,11 @@ def test_e2e_observation_core_sections() -> None:
         assert 0 < after["vespene_remaining"] < resource["vespene_initial"]
         assert after["vespene_initial"] == resource["vespene_initial"]
         assert after["minerals_initial"] == resource["minerals_initial"]
-        assert f' | {after["vespene_remaining"]}/{after["vespene_initial"]} | ' in "\n".join(observation_lines(obs))
+        zones = _react_messages(env)[1]["content"].split("[Relevant Zones]")[1].split("\n[")[0]
+        assert (
+            f"Remaining resource deposits: minerals {after['minerals_remaining']}, "
+            f"gas {after['vespene_remaining']} | Unoccupied geysers: 1"
+        ) in zones
     finally:
         env.close()
 
@@ -203,7 +218,8 @@ def test_e2e_observed_addon_hosts_and_train_slots():
             {"name": "train", "arguments": {'target': "marine", 'count': 1}}, _wait(1)])
         assert not ended
         assert obs.building["barracks_techlab"]["waiting_for"] == "addon_host_unavailable"
-        assert "addon_host_unavailable" in platform_turn_messages(env.latest_observation, env.latest_feedback, env.config.race if env.config else "terran")[1]["content"]
+        queue = _react_messages(env)[1]["content"].split("[Production]")[1].split("\n[")[0]
+        assert "Blocked: no ready grounded parent without an add-on" in queue
         obs, ended = _wait_until(env, lambda o: o.units.get("marine", 0) >= 3, max_steps=8)
         assert not ended and obs.units["marine"] == 3
         assert obs.building["barracks_techlab"]["waiting_to_start"] == 1
@@ -272,11 +288,17 @@ def test_e2e_zone_threat_wait_and_clear(monkeypatch) -> None:
         start = obs.game_time_seconds
         obs, _, terminated, _ = drive(env, [{"name": "advance", "arguments": {"seconds": 3}}])
         assert not terminated and obs.game_time_seconds - start >= 3
-        state["spawn_at"] = obs.game_time_seconds + 1
+        # Leave time for detection, but not for the workers to kill the
+        # fixture before the scheduled observation.
+        state["spawn_at"] = obs.game_time_seconds + 7
         start = obs.game_time_seconds
         obs, _, terminated, _ = drive(env, [{"name": "advance", "arguments": {"seconds": 10}}])
         assert not terminated and state["spawned"] and state["visible"]
-        assert 0 < obs.game_time_seconds - start < 10
+        # Combat is handled during the requested interval. The next decision
+        # arrives on the first simulation step at or after its deadline.
+        from sc2bench_env.backends.sharpy.runtime_config import get_config
+        step_seconds = get_config().getint("general", "game_step_size") / 22.4
+        assert 10 <= obs.game_time_seconds - start < 10 + step_seconds
         assert next(row for row in obs.zone_state if row["zone_id"] == home)["visible_enemy_weapon_in_range"]
         assert sum(row["visible_enemy_contents"]["units"].get("roach", 0)
                    for row in obs.zone_state) >= 1
@@ -295,7 +317,10 @@ def test_e2e_zone_threat_wait_and_clear(monkeypatch) -> None:
         env.close()
 
 
-def test_e2e_zone_enemy_history_and_reobserve_clear(monkeypatch) -> None:
+@pytest.mark.parametrize("race", ["terran", "protoss", "zerg"])
+@pytest.mark.parametrize("map_name", ["KairosJunctionLE", "AcropolisLE"])
+@pytest.mark.parametrize("seed", [1, 2])
+def test_e2e_zone_enemy_history_and_reobserve_clear(monkeypatch, race, map_name, seed) -> None:
     """A real scout creates history; revisiting an empty last position clears it."""
     from sc2bench_env.backends.sharpy.backend import _ensure_runtime_paths
 
@@ -304,7 +329,7 @@ def test_e2e_zone_enemy_history_and_reobserve_clear(monkeypatch) -> None:
     from sharpy.plans import BuildOrder
     from sharpy.plans.acts import ActBase
     from sc2bench_env import Environment
-    from sc2bench_env.backends.sharpy.races import terran
+    from sc2bench_env.backends.sharpy.races import protoss, terran, zerg
     from sc2bench_env.interface.config import EpisodeConfig
 
     state = {"target": None, "spawned": False, "kill": False, "killed": False}
@@ -331,13 +356,15 @@ def test_e2e_zone_enemy_history_and_reobserve_clear(monkeypatch) -> None:
                 state["killed"] = True
             return True
 
-    original = terran.TerranAdapter.create_tactics
-    monkeypatch.setattr(terran.TerranAdapter, "create_tactics",
+    adapter_cls = {"terran": terran.TerranAdapter, "protoss": protoss.ProtossAdapter,
+                   "zerg": zerg.ZergAdapter}[race]
+    original = adapter_cls.create_tactics
+    monkeypatch.setattr(adapter_cls, "create_tactics",
                         lambda adapter: BuildOrder([HistorySetup(), original(adapter)]))
     env = Environment("sharpy")
     try:
-        obs = env.reset(EpisodeConfig(game_time_limit_seconds=150,
-                                     opponent="veryeasy"))
+        obs = env.reset(EpisodeConfig(race=race, enemy_race="protoss", map_name=map_name,
+                                     game_time_limit_seconds=150, seed=seed, opponent="veryeasy"))
         home = next(row["zone_id"] for row in obs.zone_state
                     if row["zone_role"] == "own_main")
         target = next(row["zone_id"] for row in obs.zone_state
@@ -347,22 +374,18 @@ def test_e2e_zone_enemy_history_and_reobserve_clear(monkeypatch) -> None:
         obs, feedback, terminated, _ = drive(env, [
             {"name": "scout", "arguments": {'route': [target, home]}}, _wait(0.25)])
         assert not terminated and feedback.receipts[0].result == "accepted"
-        saw_current = False
         saw_history = False
         for _ in range(120):
             row = next(item for item in obs.zone_state if item["zone_id"] == target)
-            saw_current |= row["visible_enemy_contents"]["buildings"].get("pylon", 0) == 1
             if (row["last_seen_enemy_contents"]["buildings"].get("pylon", 0) == 1
                     and row["enemy_information_age_seconds"] > 0):
                 saw_history = True
                 break
             obs, _, terminated, _ = drive(env, [_wait(0.25)])
             assert not terminated
-        # The worker can cross the visible Pylon between two externally
-        # returned snapshots; the tracker can only create this history from a
-        # genuine current sighting. Persistent current output is covered by the
-        # controlled Roach test above.
+        # A building at the edge of vision may only be seen between decisions.
         assert state["spawned"] and saw_history
+        assert not row["visible_enemy_contents"]["buildings"].get("pylon", 0)
 
         state["kill"] = True
         obs, feedback, terminated, _ = drive(env, [

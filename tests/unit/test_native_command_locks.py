@@ -9,6 +9,75 @@ from sc2.ids.buff_id import BuffId as B
 from sharpy.knowledges import KnowledgeBot
 from sharpy.managers.core.cooldown_manager import CooldownManager
 from sc2bench_env.backends.sharpy.bot import BenchBot
+from sc2bench_env.backends.sharpy.combat_observation import observe_group_activity
+
+
+@pytest.mark.parametrize("kind,morph", [
+    (U.MARINE, None), (U.STALKER, None), (U.HYDRALISK, None),
+    (U.VIKINGASSAULT, A.MORPH_VIKINGASSAULTMODE),
+    (U.SIEGETANK, A.SIEGEMODE_SIEGEMODE),
+])
+def test_locked_member_keeps_vision_but_reserves_no_shots(monkeypatch, kind, morph):
+    from tests.unit.test_overseer_execution import scene
+    from sharpy.combat import Action, NoAction
+
+    s = scene(monkeypatch, kind=kind, orders=[morph] if morph else [])
+    actor = s.actor
+    if not morph:
+        actor._proto.buff_ids.append(B.GRAVITONBEAM.value)
+        actor._proto.is_flying = True
+        actor.cache.clear()
+
+    def observe():
+        return observe_group_activity([actor], s.bot.enemy_units, [], unit_values=s.micro.unit_values)
+
+    assert isinstance(s.drive(), NoAction)
+    assert not s.bot.actions and not s.micro.focus_fired
+    assert observe()["visible_enemy_nearby"]["units"] == 1
+    assert "target_in_range" not in observe()
+
+    del actor._proto.buff_ids[:]
+    del actor._proto.orders[:]
+    actor._proto.is_flying = False
+    actor.cache.clear()
+    assert observe()["target_in_range"]
+    if not morph:
+        enemy = s.bot.enemy_units.first
+        result = s.micro.unit_solve_combat(actor, Action(enemy.position, True))
+        assert result.target == enemy and s.micro.focus_fired[enemy.tag] > 0
+
+
+@pytest.mark.parametrize("kind", [U.MARINE, U.STALKER, U.HYDRALISK])
+def test_next_shooter_can_finish_target_while_ally_is_lifted(monkeypatch, kind):
+    from sc2.unit import Unit
+    from s2clientprotocol.raw_pb2 import Unit as RawUnit
+    from sharpy.combat import Action
+    from tests.unit.test_overseer_execution import scene
+
+    s = scene(monkeypatch, kind=kind)
+
+    def copy_unit(unit, tag):
+        raw = RawUnit()
+        raw.CopyFrom(unit._proto)
+        raw.tag = tag
+        return Unit(raw, s.bot)
+
+    shooter = copy_unit(s.actor, 4)
+    wounded = s.bot.enemy_units.first
+    healthy = copy_unit(wounded, 3)
+    healthy._proto.pos.x += .5
+    s.bot.enemy_units.append(healthy)
+    s.bot.all_enemy_units.append(healthy)
+    wounded._proto.health = 4
+    wounded.cache.clear()
+    s.actor._proto.buff_ids.append(B.GRAVITONBEAM.value)
+    s.actor._proto.is_flying = True
+    s.actor.cache.clear()
+    s.drive()
+    result = s.micro.unit_solve_combat(shooter, Action(healthy.position, True))
+    assert result.target == wounded
+    facts = observe_group_activity([s.actor, shooter], s.bot.enemy_units, [], unit_values=s.micro.unit_values)
+    assert facts["target_in_range"]
 
 
 @pytest.mark.parametrize("kind", [U.SCV, U.PROBE, U.DRONE, U.MARINE, U.IMMORTAL, U.HYDRALISK])

@@ -409,3 +409,25 @@ def test_native_work_preserves_unknowns_and_filters_inactive_research(monkeypatc
         assert "combat_shield" not in text
     finally:
         env.close()
+
+
+@pytest.mark.parametrize("race,unit", [("terran", "marine"), ("protoss", "stalker"), ("zerg", "roach")])
+def test_targeted_withdrawal_preview_reports_loan_and_destination(tmp_path, race, unit):
+    env = Environment("fake", record_dir=tmp_path)
+    try:
+        env.reset(EpisodeConfig(race=race))
+        env.backend.units[unit] = 4
+        turn = env.begin_tool_turn()
+        call(turn, "dispatch_group", source="group_0", order="attack", target="zone_3", units={unit: 4})
+        commit(env, turn)
+        env._last_observation["combat"]["group_1"]["auto_defense_units"] = {unit: 3}
+        turn = env.begin_tool_turn()
+        args = dict(group="group_1", target="zone_2")
+        result = call(turn, "retreat_group", **args)
+        assert result.status == "staged"
+        row = result.data["combat_state"]["after"][0]
+        assert row["target"] == "zone_2" and row["auto_defense_units"] == {unit: 3}
+        text = LLMAdapter().render_tool_result(ToolCall("retreat_group", args), result)
+        assert "automatic defense at decision start" in text and "hold position" in text
+    finally:
+        env.close()

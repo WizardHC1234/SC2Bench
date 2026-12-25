@@ -18,7 +18,7 @@ def test_brief_full_and_query_views_separate_rally_from_actual_location():
     original = deepcopy(data)
     brief = '\n'.join(brief_combat_lines(data))
     assert 'rally target zone_1' in brief
-    assert 'no enemy contact reported' in brief and 'guarding' not in brief
+    assert 'no enemy contact reported' not in brief and 'guarding' not in brief
     assert "Rally target is not the members' current location" not in brief
     assert 'The rally target is a destination, not proof that its units are there' in render_prompt(default_prompt_parts())
     for text in ['\n'.join(combat_lines(data)),

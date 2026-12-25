@@ -268,7 +268,7 @@ def opening_supply_cap(race: str) -> int:
 
 
 def apply_action_numbers(spec: Any, race: str) -> Any:
-    """Override minerals, gas, whole-number supply and rounded time from the snapshot."""
+    """Apply the active game's costs, timings and version-specific requirements."""
     from dataclasses import replace
 
     if spec.name == "archon" and spec.action == "train":
@@ -302,6 +302,12 @@ def apply_action_numbers(spec: Any, race: str) -> Any:
         row = upgrade_row(race, spec.name)
         if row is None:
             return spec
+        # In 4.10 the Fusion Core unlocks the upgrade on the Starport Tech
+        # Lab. Issuing the research on the Fusion Core returns NotSupported.
+        if (race == "terran" and spec.name == "advanced_ballistics"
+                and bound_snapshot()["manifest"]["game_version"] == "4.10.0.75689"):
+            spec = replace(spec, produced_at="starport_techlab",
+                           prerequisites=("starport_techlab", "fusion_core"))
         updated = replace(
             spec,
             minerals=int(row["mineral_cost"]),

@@ -172,6 +172,7 @@ class TaskManager:
         group_army: Dict[str, Dict[str, int]] | None = None,
         bunker_garrison: Dict[str, int] | None = None,
         source_pool: Dict[str, int] | None = None,
+        zone_ids: Set[str] | None = None,
     ) -> List[ActionReceipt]:
         """Apply one validated decision batch in array order.
 
@@ -201,6 +202,10 @@ class TaskManager:
         batch = decision
 
         for action in batch.actions:
+            if action.action == "retreat" and action.target and zone_ids and action.target not in zone_ids:
+                receipts.append(ActionReceipt(action=action.public_action or action.action, group=action.group,
+                                              target=action.target, result="rejected", reason="unknown_zone"))
+                continue
             releases_sources = action.action == "cancel" and action.target_action == "train"
             before_reserved = reserved_sources() if releases_sources else {}
             before_available = dict(available_army) if action.action == "combat" else {}
@@ -583,13 +588,19 @@ class TaskManager:
                                      group=existing.group,
                                      result="idempotent_noop" if unchanged else "accepted")
             withdrawing = action.action == "retreat"
-            unchanged = (existing.withdrawing and existing.retreat_method != "recall" if withdrawing else
-                         not existing.withdrawing and existing.recall_status != "pending"
-                         and existing.style == action.style and existing.target == (action.target or ""))
+            destination = "zone" if action.target else "move"
+            if withdrawing:
+                unchanged = (existing.withdrawing and existing.retreat_method == destination
+                             and (not action.target or action.target == existing.target))
+            else:
+                unchanged = (not existing.withdrawing and existing.recall_status != "pending"
+                             and existing.style == action.style and existing.target == (action.target or ""))
             if not unchanged:
                 existing.withdrawing = withdrawing
                 if withdrawing:
-                    existing.retreat_method = "move"
+                    existing.retreat_method = destination
+                    if action.target:
+                        existing.style, existing.target = "defend", action.target
                     existing.recall_status = None
                     existing.recall_failure = None
                 else:
@@ -602,7 +613,8 @@ class TaskManager:
                 existing.order_started_at = game_time
                 self._push_event({"type": "group_order_updated",
                                   "group": existing.group,
-                                  "action": action.action, "style": existing.style, "target": existing.target})
+                                  "action": action.action, "style": existing.style,
+                                  "target": action.target if withdrawing else existing.target})
             if action.action_id:
                 self.seen_action_ids.add(action.action_id)
             return ActionReceipt(action=action.public_action or action.action, target=action.target, style=action.style,
@@ -1061,6 +1073,14 @@ class TaskManager:
             self._apply_one(demand, update, game_time=game_time)
 
     def _apply_one(self, demand: Demand, update: DemandUpdate, *, game_time: float) -> None:
+        if (demand.withdrawing and demand.retreat_method == "zone"
+                and update.details.get("withdraw_arrival") == demand.command_revision):
+            demand.withdrawing = False
+            demand.retreat_method = "move"
+            demand.order_started_at = game_time
+            self._push_event({"type": "group_order_updated", "group": demand.group,
+                              "action": "combat", "style": "defend", "target": demand.target,
+                              "reason": "withdrawal_arrived"})
         recall = update.details.get("recall")
         if (demand.action == "combat" and demand.recall_status == "pending"
                 and isinstance(recall, dict) and recall.get("command_revision") == demand.command_revision

@@ -11,7 +11,7 @@ from sc2.ids.buff_id import BuffId
 def has_antiarmor_debuff(unit, full_version: str = "") -> bool:
     """Recognize observed debuffs, never missile-target tint as a landed hit.
 
-    Installed 5.0.16.97563: isolated passive targets acquire raw buff 300
+    On the two verified builds, isolated targets acquire raw buff 300
     after missile-target tint 279; old burnysc2 only names legacy debuff 280.
     This empirical alias is exact-build scoped, not a global enum remapping.
     Other clients need their own validation before extending the alias.
@@ -19,7 +19,7 @@ def has_antiarmor_debuff(unit, full_version: str = "") -> bool:
     if unit.has_buff(BuffId.RAVENSHREDDERMISSILEARMORREDUCTION):
         return True
     proto = getattr(unit, "_proto", None)
-    return full_version == "5.0.16.97563" and 300 in getattr(proto, "buff_ids", ())
+    return full_version in {"5.0.16.97563", "5.0.17.98745"} and 300 in getattr(proto, "buff_ids", ())
 
 
 def ensure_unit_type_id(value: int):

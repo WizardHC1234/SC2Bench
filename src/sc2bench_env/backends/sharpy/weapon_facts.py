@@ -1,16 +1,27 @@
 """Shared active-weapon facts for observation and mission power estimates."""
 
 
-def own_range_bonus(unit, upgrades) -> float:
-    """Completed upgrades missing from Sharpy's base weapon ranges."""
-    from sc2.ids.unit_typeid import UnitTypeId
-    from sc2.ids.upgrade_id import UpgradeId
+def observed_weapon_reaches(attacker, target, unit_values, *, distance=None) -> bool:
+    """Check the normal weapon match first, then apply current range limits."""
+    if unit_values is None:
+        if not attacker.target_in_range(target):
+            return False
+    else:
+        reach = unit_values.real_range(attacker, target)
+        if reach <= 0:
+            return False
+        if distance is None:
+            distance = attacker.distance_to(target)
+        if distance > reach:
+            return False
 
-    if unit.type_id == UnitTypeId.HYDRALISK and UpgradeId.EVOLVEGROOVEDSPINES in upgrades:
-        return 1
-    if unit.type_id == UnitTypeId.PHOENIX and UpgradeId.PHOENIXRANGEUPGRADE in upgrades:
-        return 2
-    return 0
+    # Blinding Cloud reduces weapon reach to contact. The effect can linger
+    # briefly on a unit after it leaves the visible cloud.
+    if any(buff.name == "BLINDINGCLOUD" for buff in getattr(attacker, "buffs", ())):
+        if distance is None:
+            distance = attacker.distance_to(target)
+        return distance <= attacker.radius + target.radius
+    return True
 
 
 def has_active_weapon(unit) -> bool:

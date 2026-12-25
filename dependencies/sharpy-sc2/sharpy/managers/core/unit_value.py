@@ -636,13 +636,26 @@ class UnitValue(ManagerBase, IUnitValues):
             return unit_value.combat_value * health_percentage
         return 1.0 * health_percentage
 
+    def _upgraded_range(self, unit: Unit, base: float, upgrade: UpgradeId, bonus: float) -> float:
+        if base > 0 and getattr(unit, "is_mine", False):
+            state = getattr(getattr(self, "ai", None), "state", None)
+            if upgrade in getattr(state, "upgrades", ()):
+                return base + bonus
+        return base
+
     def ground_range(self, unit: Unit) -> float:
+        if unit.type_id == UnitTypeId.HYDRALISK:
+            return self._upgraded_range(unit, unit.ground_range, UpgradeId.EVOLVEGROOVEDSPINES, 1)
         func = self._ground_range_dict.get(unit.type_id, None)
         if func:
             return func(unit)
         return unit.ground_range
 
     def air_range(self, unit: Unit) -> float:
+        if unit.type_id == UnitTypeId.HYDRALISK:
+            return self._upgraded_range(unit, unit.air_range, UpgradeId.EVOLVEGROOVEDSPINES, 1)
+        if unit.type_id == UnitTypeId.PHOENIX:
+            return self._upgraded_range(unit, unit.air_range, UpgradeId.PHOENIXRANGEUPGRADE, 2)
         func = self._air_range_dict.get(unit.type_id, None)
         if func:
             return func(unit)

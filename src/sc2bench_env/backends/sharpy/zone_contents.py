@@ -7,6 +7,12 @@ from dataclasses import dataclass, field
 from typing import Any, Dict, Iterable, Mapping, Optional
 
 
+_DEPLOYED_FORMS = {
+    "SIEGETANKSIEGED": "sieged tanks", "LIBERATORAG": "anti-ground liberators",
+    "LURKERMPBURROWED": "burrowed lurkers", "WARPPRISMPHASING": "phasing prisms",
+}
+
+
 def empty_contents() -> Dict[str, Dict[str, int]]:
     """Return the stable public shape used by every Zone row."""
     return {"units": {}, "buildings": {}}
@@ -60,7 +66,7 @@ def is_brief_enemy_contact(unit: Any) -> bool:
         and not raw.is_blip and not raw.is_hallucination
         and raw.health > 0 and raw.tag > 0
         and not unit.is_memory and unit.is_snapshot
-        and not unit.is_structure
+        and not (unit.is_structure and getattr(unit, "is_flying", False))
     )
 
 
@@ -130,13 +136,17 @@ class ZoneEnemyTracker:
 
     _records: Dict[int, _EnemySighting] = field(default_factory=dict)
     _contacts: Dict[int, _EnemySighting] = field(default_factory=dict)
+    _visible_tags: set[int] = field(default_factory=set)
+    _losses: Dict[int, _EnemySighting] = field(default_factory=dict)
 
     def begin_interval(self) -> None:
         """Keep fleeting evidence through every read of the same decision."""
         self._contacts.clear()
+        self._losses.clear()
 
     def reset(self) -> None:
         self._records.clear()
+        self._visible_tags.clear()
         self.begin_interval()
 
     def structure_sightings(self):
@@ -157,6 +167,13 @@ class ZoneEnemyTracker:
         }
         current_tags = set()
 
+        # Native deaths have no location. Only attribute a loss to an enemy
+        # the player could see on the preceding frame, at its last position.
+        dead = getattr(getattr(ai, "state", None), "dead_units", ()) or ()
+        for tag in self._visible_tags.intersection(dead):
+            self._losses[tag] = self._records.pop(tag)
+            self._contacts.pop(tag, None)
+
         for zone_id, entities in visible_by_zone.items():
             for entity in entities or []:
                 visible = is_currently_visible_enemy(entity)
@@ -164,7 +181,7 @@ class ZoneEnemyTracker:
                     continue
                 raw_tag = getattr(entity, "tag", None)
                 tag = int(raw_tag) if raw_tag is not None else id(entity)
-                if tag in current_tags:
+                if tag in current_tags or tag in self._losses:
                     continue
                 sighting = _EnemySighting(
                     tag=tag,
@@ -179,12 +196,16 @@ class ZoneEnemyTracker:
                 if visible:
                     current_tags.add(tag)
                     current_by_zone[str(zone_id)].append(entity)
+                # A building's edge can be seen while its center tile is in fog.
+                # Retain the protocol sighting as history only in that case.
+                if visible or sighting.is_structure:
                     self._records[tag] = sighting
                 else:
                     # A new contact supersedes an older location for the same
                     # unit, but cannot establish a new persistent position.
                     self._records.pop(tag, None)
 
+        self._visible_tags = current_tags
         is_visible = getattr(ai, "is_visible", None)
         if callable(is_visible):
             for tag, record in list(self._records.items()):
@@ -199,11 +220,22 @@ class ZoneEnemyTracker:
 
         output: Dict[str, Dict[str, Any]] = {}
         for zone_id, entities in current_by_zone.items():
+            visible = summarize_entities(entities, adapter)
+            for entity in entities:
+                form = _DEPLOYED_FORMS.get(getattr(getattr(entity, "type_id", None), "name", None))
+                if form:
+                    forms = visible.setdefault("deployed", {})
+                    forms[form] = forms.get(form, 0) + 1
             output[zone_id] = {
-                "visible_enemy_contents": summarize_entities(entities, adapter),
+                "visible_enemy_contents": visible,
                 "last_seen_enemy_contents": empty_contents(),
                 "enemy_information_age_seconds": None,
             }
+
+        for record in self._losses.values():
+            if record.zone_id in output:
+                losses = output[record.zone_id].setdefault("observed_enemy_losses", {})
+                losses[record.name] = losses.get(record.name, 0) + 1
 
         ages: Dict[str, list[float]] = {zone_id: [] for zone_id in current_by_zone}
         for tag, record in self._records.items():

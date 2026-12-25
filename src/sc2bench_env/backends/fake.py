@@ -65,6 +65,7 @@ class _WorkItem:
     # Internal virtual producer/channel; never exposed in Agent Observation.
     production_slot: Optional[tuple[str, int, int]] = None
     withdrawing: bool = False
+    withdraw_revision: Optional[int] = None
     clear_elapsed: float = 0.0
     birth_count: int = 1
 
@@ -217,6 +218,7 @@ class FakeBackend(Backend):
                         pending_external[str(name)] = (
                             int(pending_external.get(str(name), 0)) + int(count)
                         )
+                withdrawal = demand.command_revision if demand.withdrawing and demand.retreat_method == "zone" else None
                 for item in existing_items:
                     if item.style != demand.style:
                         item.clear_elapsed = 0.0
@@ -234,7 +236,8 @@ class FakeBackend(Backend):
                             current_alive[name] = int(current_alive.get(name, 0)) + added
                             item.alive_units = current_alive
                     item.units = desired
-                    if item.withdrawing != demand.withdrawing:
+                    if item.withdrawing != demand.withdrawing or item.withdraw_revision != withdrawal:
+                        item.withdraw_revision = withdrawal
                         item.withdrawing = demand.withdrawing
                         item.remaining_seconds = 3.0 if item.withdrawing else 1e9
                 # Combat binds immediately at accept; keep one long-lived work item.
@@ -257,7 +260,7 @@ class FakeBackend(Backend):
                             alive_units={name: count for name, count in initial_alive.items() if count > 0},
                             order_index=int(demand.order_index),
                             action_reported=True,
-                            withdrawing=demand.withdrawing,
+                            withdrawing=demand.withdrawing, withdraw_revision=withdrawal,
                         )
                     )
                 continue
@@ -1136,6 +1139,12 @@ class FakeBackend(Backend):
                 if item.withdrawing:
                     item.remaining_seconds -= dt
                 if item.withdrawing and item.remaining_seconds <= 0 and alive_total > 0:
+                    if item.withdraw_revision is not None:
+                        self._updates.append(DemandUpdate(demand_id=item.demand_id,
+                                                          details={"withdraw_arrival": item.withdraw_revision}))
+                        item.withdrawing, item.withdraw_revision, item.remaining_seconds = False, None, 1e9
+                        remaining.append(item)
+                        continue
                     self._updates.append(DemandUpdate(demand_id=item.demand_id,
                                                      state=DemandState.COMPLETED, end_reason="withdrawn"))
                     continue

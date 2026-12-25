@@ -22,7 +22,52 @@ from tests.unit.test_combat_execution import UnitStub, mission
 PATHS = ("normal", "station", "approaching_station")
 
 
-@pytest.mark.parametrize("change", ["flicker", "moved", "stationary_target", "fired", "expired"])
+@pytest.mark.parametrize("worker", [U.SCV, U.PROBE, U.DRONE])
+def test_assault_tank_keeps_mobile_gun_after_workers_leave_during_siege(worker):
+    enemy = soldier(2, worker, (21, 10), ground_range=.1)
+    micro, tank, command = scene(enemies=[enemy])
+    micro.rules.immediate_attack_siege = True
+
+    def decide(time, enemies):
+        micro.ai.time = time
+        micro.enemies_near_by = Units(enemies, micro.ai)
+        return micro.unit_solve_combat(tank, command).ability
+
+    assert decide(10, [enemy]) == A.SIEGEMODE_SIEGEMODE
+    tank.type_id = U.SIEGETANKSIEGED
+    assert decide(13, []) == A.UNSIEGE_UNSIEGE
+    tank.type_id = U.SIEGETANK
+    assert decide(16, [enemy]) is None
+    tank.position = Point2((13, 10))
+    assert decide(17, [enemy]) is None
+    assert decide(18, [enemy, soldier(3, position=(23, 10))]) == A.SIEGEMODE_SIEGEMODE
+
+
+@pytest.mark.parametrize("change", ["defend", "expired", "fired", "retreat"])
+def test_worker_contact_does_not_override_tank_mission(change):
+    enemy = soldier(2, U.SCV, (21, 10), ground_range=.1)
+    micro, tank, command = scene(enemies=[enemy])
+    micro.rules.immediate_attack_siege = True
+    status = micro.get_siege_status(tank)
+    status.empty_site, status.empty_time = tank.position, micro.ai.time
+    if change == "defend":
+        micro.rules.defense_goal = tank.position
+    elif change == "expired":
+        micro.ai.time += 13
+    elif change == "fired":
+        tank.type_id, tank.weapon_cooldown = U.SIEGETANKSIEGED, 12
+        micro.unit_solve_combat(tank, command)
+        tank.type_id, tank.weapon_cooldown = U.SIEGETANK, 0
+    else:
+        tank.type_id = U.SIEGETANKSIEGED
+        micro.move_type = MoveType.PanicRetreat
+        micro.enemies_near_by = Units([], micro.ai)
+        assert micro.unit_solve_combat(tank, command).ability == A.UNSIEGE_UNSIEGE
+        return
+    assert micro.unit_solve_combat(tank, command).ability == A.SIEGEMODE_SIEGEMODE
+
+
+@pytest.mark.parametrize("change", ["flicker", "mobile_shot", "moved", "stationary_target", "fired", "expired"])
 def test_assault_tank_reacquiring_contact_after_empty_deployments(change):
     enemy = soldier(2, position=(21, 10))
     micro, tank, command = scene(enemies=[enemy])
@@ -43,13 +88,49 @@ def test_assault_tank_reacquiring_contact_after_empty_deployments(change):
         tank.position = Point2((13, 10))
     if change == "stationary_target":
         enemy.movement_speed = 0
-    if change == "flicker":
+    if change == "mobile_shot":
+        # A mobile shot on the way forward did not make either siege successful.
+        tank.weapon_cooldown = 5
+    if change in {"flicker", "mobile_shot"}:
         assert decide(22, U.SIEGETANK, True) is None
+        tank.weapon_cooldown = 0
         assert decide(22.5, U.SIEGETANK, False) is None
         assert decide(23, U.SIEGETANK, True) is None
         assert decide(24, U.SIEGETANK, True) == A.SIEGEMODE_SIEGEMODE
     else:
         assert decide(32 if change == "expired" else 22, U.SIEGETANK, True) == A.SIEGEMODE_SIEGEMODE
+
+
+@pytest.mark.parametrize("scenario", ["reappears", "lost", "retreat", "new_order", "distant", "air", "quiet"])
+def test_first_shot_wait_only_during_nearby_ground_exchange(scenario):
+    enemy = soldier(2, position=(21, 10))
+    micro, tank, command = scene(enemies=[enemy])
+    micro.rules.immediate_attack_siege = True
+    ally = soldier(3, position=(28 if scenario == "distant" else 17, 10),
+                   weapon_cooldown=0 if scenario == "quiet" else 5)
+    ally.is_flying = scenario == "air"
+    micro.rules.mission_units = (tank, ally)
+    assert micro.unit_solve_combat(tank, command).ability == A.SIEGEMODE_SIEGEMODE
+    tank.type_id = U.SIEGETANKSIEGED
+    micro.ai.time = 13.5
+    micro.enemies_near_by = Units([], micro.ai)
+    if scenario in ("distant", "air", "quiet"):
+        assert micro.unit_solve_combat(tank, command).ability == A.UNSIEGE_UNSIEGE
+        return
+    assert isinstance(micro.unit_solve_combat(tank, command), NoAction)
+    micro.ai.time += .45
+    if scenario == "reappears":
+        micro.enemies_near_by = Units([enemy], micro.ai)
+        assert isinstance(micro.unit_solve_combat(tank, command), NoAction)
+        micro.enemies_near_by = Units([], micro.ai)
+    elif scenario == "lost":
+        assert isinstance(micro.unit_solve_combat(tank, command), NoAction)
+        micro.ai.time += .9
+    elif scenario == "retreat":
+        micro.move_type = MoveType.PanicRetreat
+    else:
+        micro.rules.immediate_attack_siege = False
+    assert micro.unit_solve_combat(tank, command).ability == A.UNSIEGE_UNSIEGE
 
 
 def soldier(tag, kind=U.MARINE, position=(16, 10), **changes):
@@ -107,6 +188,59 @@ def after_stagger(micro, tank, command):
         return first
     micro.ai.time += micro.get_siege_status(tank).delay * .25 + .01
     return micro.unit_solve_combat(tank, command)
+
+
+@pytest.mark.parametrize("change", ["expires", "retreat", "renewed", "different_task"])
+def test_auto_defense_flicker_does_not_lock_tank_in_place(change):
+    micro, tank, command = scene(enemies=[soldier(2, position=(20, 10))])
+    micro.rules.defense_goal = Point2((32, 10))
+    tank.type_id = U.SIEGETANKSIEGED
+    assert isinstance(micro.unit_solve_combat(tank, command), NoAction)
+    enemies = micro.enemies_near_by
+    micro.enemies_near_by = Units([], micro.ai)
+    micro.ai.time += .6
+    assert isinstance(micro.unit_solve_combat(tank, command), NoAction)
+    if change == "expires":
+        micro.ai.time += 4
+    elif change == "retreat":
+        micro.move_type = MoveType.DefensiveRetreat
+    elif change == "different_task":
+        micro.rules.defense_goal = None
+    else:
+        micro.enemies_near_by = enemies
+        assert isinstance(micro.unit_solve_combat(tank, command), NoAction)
+        return
+    assert micro.unit_solve_combat(tank, command).ability == A.UNSIEGE_UNSIEGE
+
+
+@pytest.mark.parametrize("path", ["normal", "approaching_station"])
+def test_firing_tank_can_reacquire_a_contact_during_reload(path):
+    micro, tank, command = scene(path, cooldown=32, enemies=[])
+    tank.type_id = U.SIEGETANKSIEGED
+    rules = micro.rules
+    rules.immediate_attack_siege = path == "normal"
+
+    def step():
+        return rules.solve_unit_action(micro, tank, command, micro.unit_solve_combat)
+
+    assert isinstance(step(), NoAction)
+    micro.enemies_near_by = Units([soldier(2, position=(21, 10))], micro.ai)
+    tank.weapon_cooldown = 0
+    assert isinstance(step(), NoAction)
+    micro.enemies_near_by = Units([], micro.ai)
+    assert step().ability == A.UNSIEGE_UNSIEGE
+
+
+@pytest.mark.parametrize("move", [MoveType.Assault, MoveType.ReGroup,
+                                  MoveType.DefensiveRetreat, MoveType.PanicRetreat])
+def test_reload_never_holds_a_tank_on_relocation_or_retreat(move):
+    micro, tank, command = scene(cooldown=32, enemies=[])
+    tank.type_id = U.SIEGETANKSIEGED
+    # Clear and emergency movement use Assault without the attack/hold flags.
+    micro.move_type = move
+    micro.rules.hold_position = move != MoveType.Assault
+    result = micro.rules.solve_unit_action(micro, tank, command, micro.unit_solve_combat)
+    assert result.ability == A.UNSIEGE_UNSIEGE
 
 
 @pytest.mark.parametrize("formation", ["legacy", "roles"])

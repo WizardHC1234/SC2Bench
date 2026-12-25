@@ -5,13 +5,8 @@ from __future__ import annotations
 from typing import Any, Sequence
 
 from sc2bench_env.interface.decision_rules import army_order_argument_schema
+from sc2bench_env.interface.platform_rules import CLEAR_NOTE as CLEAR_NOTE
 from sc2bench_env.interface.tools import ToolSpec, tool_specs
-
-
-CLEAR_NOTE = (
-    "Specify a target zone for ordinary attacks. Use mode=clear only for final cleanup "
-    "to find surviving structures after the enemy's main positions have been eliminated."
-)
 
 
 def _model_parameters(spec: ToolSpec) -> dict[str, Any]:
@@ -39,8 +34,7 @@ def tool_schemas(source: str | Sequence[ToolSpec] = "terran", *, race: str | Non
             "type": "function",
             "function": {
                 "name": spec.name,
-                "description": (f"{spec.description} {CLEAR_NOTE}"
-                                if spec.name in {"dispatch_group", "attack_group"} else spec.description),
+                "description": spec.description,
                 "parameters": _model_parameters(spec),
             },
         }

@@ -89,7 +89,7 @@ INTERNAL_VERB_FIELD_RULES: Dict[str, VerbFieldRule] = {
         "combat", optional=("style", "target", "units", "group", "source", "destination")
     ),
     "merge_groups": VerbFieldRule("merge_groups", required=("destination", "sources")),
-    "retreat": VerbFieldRule("retreat", required=("group",), optional=("method",)),
+    "retreat": VerbFieldRule("retreat", required=("group",), optional=("method", "target")),
     "advance": VerbFieldRule("advance", required=("seconds",)),
 }
 # Compatibility alias. This table intentionally describes internal entries,
@@ -262,6 +262,11 @@ def _validate_entry_values(raw: Mapping[str, Any], *, verb: str, index: int, rac
         if not isinstance(raw.get("group"), str) or not re.fullmatch(GROUP_PATTERN, raw["group"]):
             raise DecisionSchemaError(f"{where}.group must reference an outbound group such as group_1, not group_0; use the full quoted ID, not a numeric index; received {raw.get('group')!r}")
         method = raw.get("method", "move")
+        if "target" in raw:
+            if not isinstance(raw["target"], str) or not re.fullmatch(ZONE_PATTERN, raw["target"]):
+                raise DecisionSchemaError(f"{where}.target must be a zone_id")
+            if method == "recall":
+                raise DecisionSchemaError(f"{where}.method recall returns home and takes no target")
         if method not in {"move", "recall"}:
             raise DecisionSchemaError(f"{where}.method must be move or recall")
         if method == "recall" and race != "protoss":
@@ -444,6 +449,7 @@ def action_tool_argument_schema(verb: str) -> Tuple[Dict[str, Any], Tuple[str, .
             },
         },
         "retreat": {
+            "target": _zone_string(),
             "group": {"type": "string", "description": "existing outbound group ID"},
             "method": {"type": "string", "enum": ["move", "recall"], "description": "move, or recall on Protoss"},
         },
@@ -571,6 +577,7 @@ def decision_json_schema(*, race: str = "terran") -> Dict[str, Any]:
         _tool_call_object_schema(
             "retreat_group",
             properties={
+                "target": _zone_string(),
                 "group": {"type": "string", "pattern": GROUP_PATTERN},
                 "method": {"type": "string", "enum": ["move", "recall"]},
             },

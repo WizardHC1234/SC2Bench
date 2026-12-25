@@ -73,10 +73,21 @@ class ScoutApproach:
         self.last_move = None
         self.detour_since = None
         self.last_health = None
+        self.crossing_until = None
 
     @staticmethod
     def observed(ai, worker, center):
-        return worker.distance_to(center) <= worker.sight_range and ai.is_visible(center)
+        if worker.distance_to(center) > worker.sight_range or not ai.is_visible(center):
+            return False
+        # Even-sized buildings can snap half a tile away from a base center.
+        # Recheck that known site before reporting the waypoint as observed.
+        tracker = getattr(getattr(ai, "zone_registry", None), "enemies", None)
+        if tracker is not None:
+            for record in tracker.structure_sightings():
+                pos = record.position
+                if abs(pos.x - center.x) <= 0.5 and abs(pos.y - center.y) <= 0.5 and not ai.is_visible(pos):
+                    return False
+        return True
 
     async def move(self, ai, worker, center):
         now = ai.time
@@ -115,5 +126,19 @@ class ScoutApproach:
                 return "scout_withdrew"
         else:
             self.detour_since = None
+            # A short mineral walk gets a stuck scout through a friendly
+            # formation without moving the defenders. Try once per waypoint.
+            if self.crossing_until is not None:
+                if now < self.crossing_until and worker.is_gathering:
+                    return None
+            elif now - self.last_move >= 1.5 and worker.distance_to(center) > worker.sight_range:
+                if any(not unit.is_flying and unit.type_id not in UnitValue.worker_types
+                       and worker.distance_to(unit.position) <= worker.radius + unit.radius + .3
+                       for unit in ai.units):
+                    patch = min(ai.mineral_field, key=lambda m: m.distance_to(center), default=None)
+                    if patch and patch.distance_to(center) <= 10 and worker.distance_to(patch.position) > 8:
+                        self.crossing_until = now + 2
+                        worker.gather(patch)
+                        return None
         worker.move(target)
         return None

@@ -14,20 +14,26 @@ class TurnInput:
     marker: Optional[str] = None
     previous: Optional[dict[str, Any]] = None
 
+    def system_prompt(self) -> str:
+        from sc2bench_env.adapters.llm.react import react_prompt_parts
+        from sc2bench_env.interface.platform_prompt import render_prompt
+
+        game = self.observation.get("game") or {}
+        race = str(game.get("race") or "terran").strip().lower()
+        return render_prompt(react_prompt_parts(race)).rstrip()
+
     def render(self, *, first: bool) -> str:
         from sc2bench_env.adapters.llm.observation import platform_messages
-        from sc2bench_env.adapters.llm.prompt import system_prompt
+        from sc2bench_env.adapters.llm.react import DECISION_REMINDER
 
         briefing = platform_messages(
             "", self.observation, self.feedback, previous=self.previous,
-        )[1]["content"]
+        )[1]["content"] + "\n\n" + DECISION_REMINDER
         if self.marker:
             briefing += "\n\nmarker:\n" + self.marker
         if not first:
             return briefing
-        game = self.observation.get("game") if isinstance(self.observation, dict) else None
-        race = str(game.get("race")) if isinstance(game, dict) and game.get("race") else "terran"
-        return system_prompt(race=race).rstrip() + "\n\n" + briefing
+        return self.system_prompt() + "\n\n" + briefing
 
 
 @dataclass

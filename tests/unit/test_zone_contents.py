@@ -128,12 +128,88 @@ def test_current_enemy_filter_rejects_fog_snapshot_hallucination_and_dead():
     assert not is_currently_visible_enemy(entity(1, health=0))
 
 
+def test_visible_deaths_are_not_reported_as_missing_contacts_or_fog_history():
+    from sc2bench_env.adapters.llm.tool_results import _render_zone_state
+    from sc2bench_env.interface.observations import render_brief_observation_text, render_observation_text
+    from sc2bench_env.runtime.query_tools import query_zone_state
+
+    for kind in ("Marine", "Zealot", "Zergling"):
+        tracker = ZoneEnemyTracker()
+        ai = NS(state=NS(dead_units=set()), is_visible=lambda p: True)
+        known = [entity(i, kind.upper(), name=kind) for i in (1, 2, 3)]
+
+        def frame(units):
+            return tracker.observe(ai=ai, adapter=Adapter(), visible_by_zone={"z": units})["z"]
+
+        frame(known)
+        ai.state.dead_units = {1, 999}
+        frame([known[2]])
+        row = frame([known[2]])  # repeated read of the decision
+        assert row["observed_enemy_losses"] == {kind.lower(): 1}
+        assert row["recent_enemy_contacts"][kind.lower()]["count"] == 1
+        assert row["visible_enemy_contents"]["units"] == {kind.lower(): 1}
+        assert not row["last_seen_enemy_contents"]["units"]
+        obs = {"zone_state": [dict(zone_id="z", **row)]}
+        for text in (render_brief_observation_text(obs), render_observation_text(obs),
+                     _render_zone_state(query_zone_state(obs, ["z"]))):
+            assert f"Observed enemy losses since last decision: {kind.lower()} 1" in text
+        tracker.begin_interval()
+        assert "observed_enemy_losses" not in frame([known[2]])
+
+
+def test_confirmed_loss_across_decision_boundary_does_not_reveal_hidden_deaths():
+    from sc2bench_env.runtime.observation_builder import relevant_zone_ids
+    tracker = ZoneEnemyTracker()
+    ai = NS(state=NS(dead_units=set()), is_visible=lambda p: False)
+
+    def frame(units):
+        return tracker.observe(ai=ai, adapter=Adapter(), visible_by_zone={"z": units})["z"]
+
+    frame([entity(1), entity(2, "PYLON", name="Pylon", structure=True)])
+    frame([entity(2, "PYLON", name="Pylon", structure=True)])
+    tracker.begin_interval()
+    ai.state.dead_units = {1, 2, 99}  # 1 had already left vision
+    row = frame([])
+    assert row["observed_enemy_losses"] == {"pylon": 1}
+    assert not row["last_seen_enemy_contents"]["buildings"]
+    assert row["last_seen_enemy_contents"]["units"] == {"zergling": 1}
+    assert relevant_zone_ids({"zone_state": [{"zone_id": "z", "observed_enemy_losses": {"pylon": 1}}]}) == ["z"]
+    tracker.reset()
+    assert "observed_enemy_losses" not in frame([])
+
+
 def _contact(tag, **raw_fields):
     unit = entity(tag, "SIEGETANKSIEGED", visible=False, snapshot=True)
     fields = dict(tag=tag, alliance=4, display_type=1, cloak=3, is_blip=False,
                   is_hallucination=False, health=175)
     unit._proto = NS(**{**fields, **raw_fields})
     return unit
+
+
+def test_building_edge_sighting_is_history_only_until_the_site_is_revisited():
+    tracker = ZoneEnemyTracker()
+    building = _contact(11)
+    building.type_id = NS(name="PYLON")
+    building.name = "Pylon"
+    building.is_structure = True
+
+    def frame(t, units, visible=False):
+        return tracker.observe(ai=NS(is_visible=lambda p: visible), adapter=Adapter(),
+                               visible_by_zone={"zone_1": units}, now=t)["zone_1"]
+
+    row = frame(4, [building])
+    assert not is_currently_visible_enemy(building)
+    assert not row["visible_enemy_contents"]["buildings"]
+    assert row["last_seen_enemy_contents"]["buildings"] == {"pylon": 1}
+    assert "recent_enemy_contacts" not in row
+    tracker.begin_interval()
+    building._proto.display_type = 2
+    assert frame(8, [building])["enemy_information_age_seconds"] == 4
+    assert not frame(9, [], visible=True)["last_seen_enemy_contents"]["buildings"]
+    assert not frame(10, [building])["last_seen_enemy_contents"]["buildings"]
+    building._proto.display_type = 1
+    building.is_flying = True
+    assert not frame(11, [building])["last_seen_enemy_contents"]["buildings"]
 
 
 def test_brief_contacts_reach_both_observation_and_query_after_scout_loss():

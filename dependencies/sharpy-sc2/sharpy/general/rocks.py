@@ -43,7 +43,6 @@ breakable_rocks_6x2 = {
     UnitTypeId.DESTRUCTIBLEICE2X6HORIZONTAL,
     UnitTypeId.DESTRUCTIBLEROCK2X6HORIZONTAL,
     UnitTypeId.DESTRUCTIBLEROCKEX12X6HORIZONTAL,
-    UnitTypeId.DESTRUCTIBLEROCKEX1HORIZONTALHUGE,
 }
 
 breakable_rocks_2x6 = {
@@ -51,7 +50,12 @@ breakable_rocks_2x6 = {
     UnitTypeId.DESTRUCTIBLEICE2X6VERTICAL,
     UnitTypeId.DESTRUCTIBLEROCK2X6VERTICAL,
     UnitTypeId.DESTRUCTIBLEROCKEX12X6VERTICAL,
-    UnitTypeId.DESTRUCTIBLEROCKEX1VERTICALHUGE,
+}
+
+# Footprints measured on the SC2 pathing grid, in walkable map cells.
+huge_rock_sizes = {
+    UnitTypeId.DESTRUCTIBLEROCKEX1HORIZONTALHUGE: (12, 4),
+    UnitTypeId.DESTRUCTIBLEROCKEX1VERTICALHUGE: (4, 12),
 }
 
 breakable_rocks_6x6 = {
@@ -61,6 +65,13 @@ breakable_rocks_6x6 = {
     UnitTypeId.DESTRUCTIBLEROCK6X6,
     UnitTypeId.DESTRUCTIBLEROCKEX16X6,
 }
+
+# Each row is (center offset, width), from y=-5 through y=4.
+# The opposite diagonal is the same SC2 footprint with rows reversed.
+diagonal_rock_rows = (
+    (-3, 3), (-3, 5), (-2, 6), (-2, 7), (-1, 7),
+    (0, 7), (1, 7), (2, 6), (2, 5), (2, 3),
+)
 
 breakable_rocks_diag_BLUR = {
     UnitTypeId.DESTRUCTIBLECITYDEBRISHUGEDIAGONALBLUR,

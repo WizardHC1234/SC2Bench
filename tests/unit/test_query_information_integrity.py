@@ -60,10 +60,10 @@ def test_destination_is_not_rendered_as_observed_group_location():
     assert "Location: zone_9" not in text
     assert "Current order: attack zone_9" in text
     assert "Phase: moving" in text
-    assert "Nearest zone: unknown" in text
+    assert "Current zone: unknown" in text
     from sc2bench_env.interface.observations import render_observation_text
     full = render_observation_text({"combat": result["groups"]})
-    assert "Location: zone_9" not in full and "Nearest zone: unknown" in full
+    assert "Location: zone_9" not in full and "Current zone: unknown" in full
 
 
 def test_invalid_production_target_is_not_silently_reported_as_empty():

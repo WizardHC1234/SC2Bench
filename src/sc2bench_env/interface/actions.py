@@ -179,6 +179,8 @@ class GameAction:
             }
         if self.public_action == "retreat_group":
             arguments = {"group": self.group}
+            if self.target is not None:
+                arguments["target"] = self.target
             if self.method is not None:
                 arguments["method"] = self.method
             return {"name": "retreat_group", "arguments": arguments}
@@ -455,7 +457,7 @@ def parse_game_action(raw: Mapping[str, Any], *, race: str = "terran") -> GameAc
     if action == "retreat":
         if "method" not in raw or raw.get("method") in (None, ""):
             return GameAction(
-                action="retreat", group=raw["group"],
+                action="retreat", group=raw["group"], target=raw.get("target"),
                 public_action=public_action if public_action != "retreat" else None,
             )
         method = raw.get("method")
@@ -464,7 +466,7 @@ def parse_game_action(raw: Mapping[str, Any], *, race: str = "terran") -> GameAc
         if method == "recall" and race != "protoss":
             raise ActionValidationError("retreat.method recall is only available for protoss")
         return GameAction(
-            action="retreat", group=raw["group"], method=method,
+            action="retreat", group=raw["group"], target=raw.get("target"), method=method,
             public_action=public_action if public_action != "retreat" else None,
         )
 

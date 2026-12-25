@@ -54,14 +54,20 @@ def test_joining_units_set_the_pace_only_after_first_meeting():
         assert hold == (Point2((x + 4, 0)) if joined else None)
 
 
-def test_existing_rear_still_sets_the_pace_unless_reinforcements_are_in_contact():
-    act, front, joining = reinforced_attack()
+@pytest.mark.parametrize("race, kind", [
+    ("protoss", U.STALKER), ("terran", U.MARINE), ("zerg", U.ROACH),
+])
+def test_detached_reinforcement_fights_without_releasing_the_main_column(race, kind):
+    act, front, joining = reinforced_attack(race, kind)
     for unit in front[-2:]:
         unit.position = Point2((55, 0))
     target = act._resolve_target()
     ahead, hold = act._units_to_keep_with_army(act.ai.units, target)
     assert ahead == front[:-2] and hold == Point2((59, 0))
     act.ai.enemy_units = Units([UnitStub(100, position=joining[0].position)], act.ai)
+    assert act._army_in_contact(joining)
+    assert act._units_to_keep_with_army(act.ai.units, target) == (ahead, hold)
+    act.ai.enemy_units.append(UnitStub(101, position=front[0].position))
     assert act._units_to_keep_with_army(act.ai.units, target) == ([], None)
 
 
@@ -71,6 +77,41 @@ def test_borrowed_members_stay_under_defense_control_during_reinforcement():
     assert not frame(act)
     assert set(act.driven) == {2, 3, 4, 5, 6, 8, 9}
     assert not any(unit.commands for unit in act.ai.units)
+
+
+@pytest.mark.parametrize("race, kind", [
+    ("terran", U.MARINE), ("protoss", U.STALKER), ("zerg", U.ROACH),
+])
+def test_released_defenders_do_not_pull_the_attack_back_to_base(race, kind):
+    act, front, loan = reinforced_attack(race, kind)
+    for unit in loan:
+        unit.position = front[0].position
+    act._refresh_alive_counts(act.ai.units, set())
+    assert not act._joining_tags
+    act.ai.bench_emergency_defense_tags = {u.tag for u in loan}
+    act._refresh_alive_counts(act.ai.units, set())
+    assert not act.regrouping_counts
+    for unit in loan:
+        unit.position = Point2((5, 0))
+    act.ai.bench_emergency_defense_tags.clear()
+    act._refresh_alive_counts(act.ai.units, set())
+    assert act.regrouping_counts == {act._platform_name(kind): 3}
+    assert act._units_to_keep_with_army(act.ai.units, act._resolve_target()) == ([], None)
+    for unit in loan:
+        unit.position = front[0].position
+    act._refresh_alive_counts(act.ai.units, set())
+    assert not act.regrouping_counts and not act._joining_tags
+
+
+def test_entire_returning_group_does_not_wait_for_itself():
+    act, _, _ = reinforced_attack()
+    act.ai.bench_emergency_defense_tags = set(act._tags)
+    act._target_clear_since = 1
+    assert not frame(act)
+    assert act._target_clear_since is None
+    act.ai.bench_emergency_defense_tags.clear()
+    act._refresh_alive_counts(act.ai.units, set())
+    assert not act.regrouping_counts and not act._joining_tags
 
 
 @pytest.mark.parametrize("race, kind", [

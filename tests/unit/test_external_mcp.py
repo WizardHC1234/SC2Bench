@@ -35,10 +35,71 @@ def _rpc(context: AgentContext, method: str, params: dict, request_id: int = 1) 
     return payload["result"]
 
 
+def test_mcp_and_react_share_gameplay_tools_and_prompts():
+    from agents.react_agent.prompts import gameplay_tool_schemas
+    from agents.react_agent.prompts import DECISION_REMINDER, react_prompt_parts
+    from sc2bench_env.adapters.llm import LLMAdapter
+    from sc2bench_env.external.turn import TurnInput
+    from sc2bench_env.interface.platform_rules import CLEAR_NOTE
+    from sc2bench_env.interface.tools import tool_specs
+
+    server = MatchMcpServer((PlayerChannel(),))
+    server.start()
+    try:
+        context = AgentContext(server.urls()[0], server.tokens()[0], "match", "p0", ".", "test", "low")
+        for race in ("terran", "protoss", "zerg"):
+            specs = tool_specs(race)
+            server.publish_specs(0, specs)
+            listed = _rpc(context, "tools/list", {})["tools"]
+            mcp = {t["name"]: t["description"] for t in listed}
+            react = {t["function"]["name"]: t["function"]["description"]
+                     for t in gameplay_tool_schemas(specs)}
+            assert mcp == react
+            params = {t["name"]: t["inputSchema"] for t in listed}
+            assert params == {s.name: s.parameters for s in specs}
+            for name in ("dispatch_group", "attack_group"):
+                for branch in params[name]["oneOf"]:
+                    assert set(branch["required"]) <= branch["properties"].keys()
+            turn = TurnInput("test", {"game": {"race": race, "game_time_seconds": 0}})
+            expected = LLMAdapter(react_prompt_parts(race), race=race).system_prompt().rstrip()
+            briefing = turn.render(first=False)
+            assert turn.render(first=True) == expected + "\n\n" + briefing
+            assert briefing.endswith(DECISION_REMINDER)
+            assert "advance alone in a separate reply" in expected
+            for name, description in mcp.items():
+                if name in {"dispatch_group", "attack_group"}:
+                    assert description == react[name]
+                    assert description.count(CLEAR_NOTE) == 1
+                    assert "only for final cleanup" in description
+                    assert "main forces have been defeated and remaining resistance is limited" in description
+                    if race == "zerg":
+                        assert "Queens can join defense groups only." in description
+                else:
+                    assert CLEAR_NOTE not in description
+    finally:
+        server.stop()
+
+
+def test_query_receipts_are_scoped_to_one_player_and_decision():
+    from sc2bench_env.external.mcp_server import tool_payload
+    from sc2bench_env.interface.tools import ToolCall, ToolResult
+
+    first, second = PlayerChannel(), PlayerChannel()
+    call = ToolCall("query_zone_state", {"zone_id": "zone_1"})
+    result = ToolResult("ok", {"as_of_game_time": 30})
+    first.publish("t1", object())
+    original = tool_payload(first, call, result)["receipt"]
+    assert "already answered" not in original
+    assert "already answered" in tool_payload(first, call, result)["receipt"]
+    assert tool_payload(second, call, result)["receipt"] == original
+    first.publish("t2", object())
+    assert tool_payload(first, call, result)["receipt"] == original
+
+
 class _ScriptedAgent:
     def open(self, context: AgentContext, first_input):
         rendered = first_input.render(first=True)
-        assert "You are an autonomous StarCraft II agent" in rendered
+        assert "You are an expert StarCraft II player" in rendered
         assert "[Current Observation]" in rendered
         assert "continuity-marker" in rendered
         assert '"game_time_seconds"' not in rendered
@@ -46,7 +107,7 @@ class _ScriptedAgent:
         return AgentHandle("kept-session", "script", {"context": context})
 
     def run_turn(self, handle: AgentHandle, turn_input):
-        assert "You are an autonomous StarCraft II agent" not in turn_input.render(first=False)
+        assert "You are an expert StarCraft II player" not in turn_input.render(first=False)
         assert handle.opaque_resume_id == "kept-session"
         self._decide(handle.extras["context"])
         return TurnRun()
@@ -63,6 +124,8 @@ class _ScriptedAgent:
         assert "research" in names
         committed = _rpc(context, "tools/call", {"name": "advance", "arguments": {"seconds": 1}}, request_id=3)
         assert "Status: committed" in committed["content"][0]["text"]
+        assert "Submitted actions: 0" in committed["content"][0]["text"]
+        assert "Requested advance: 1.0 seconds" in committed["content"][0]["text"]
         assert committed["isError"] is False
         closed = _rpc(context, "tools/call", {"name": "advance", "arguments": {"seconds": 1}}, request_id=4)
         assert "turn_closed" in closed["content"][0]["text"]

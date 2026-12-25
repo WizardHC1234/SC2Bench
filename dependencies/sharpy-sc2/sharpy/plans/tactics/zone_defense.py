@@ -1,5 +1,6 @@
 from typing import List, Dict, Optional
 
+from sc2.constants import IS_COLLECTING
 from sc2.data import Race
 from sc2.ids.ability_id import AbilityId
 from sharpy.combat import MoveType
@@ -61,9 +62,12 @@ class PlanZoneDefense(ActBase):
         # Lone / worker-only scouts must not yank the main army off task.
         return self.combat_enemies(enemies).exists
 
+    def _release_sieged_tank(self, tank: Unit) -> None:
+        tank(AbilityId.UNSIEGE_UNSIEGE)
+
     def _clear_zone_defense(self, zone_defenders_all: Units, zone_defenders: Units, zone_tags: List[int]) -> None:
         for tank in zone_defenders(UnitTypeId.SIEGETANKSIEGED):
-            tank(AbilityId.UNSIEGE_UNSIEGE)
+            self._release_sieged_tank(tank)
         self.roles.clear_tasks(zone_defenders_all)
         zone_defenders.clear()
         zone_tags.clear()
@@ -141,7 +145,7 @@ class PlanZoneDefense(ActBase):
             if unit.tag in hunter_tags:
                 continue
             if unit.type_id == UnitTypeId.SIEGETANKSIEGED:
-                unit(AbilityId.UNSIEGE_UNSIEGE)
+                self._release_sieged_tank(unit)
             self.roles.clear_task(unit)
             if unit.tag in zone_tags:
                 zone_tags.remove(unit.tag)
@@ -158,6 +162,17 @@ class PlanZoneDefense(ActBase):
 
         self.roles.refresh_tags(self.combat.tags)
         self.combat.execute(scout.position, MoveType.Assault)
+
+    def _release_lost_zone(self, defenders, zone_tags):
+        self.roles.clear_tasks(defenders)
+        zone_tags.clear()
+
+    def _recruit_defenders(self, zone, needed):
+        return self.roles.get_defenders(needed, zone.center_location)
+
+    def _worker_transfer_targets(self, zone):
+        """Resource tags managed by an evacuation-aware worker allocator."""
+        return set()
 
     async def execute(self) -> bool:
         unit: Unit
@@ -181,7 +196,10 @@ class PlanZoneDefense(ActBase):
 
             # Let's loop zone starting from our main, which is the one we want to defend the most
             # Check that zone is either in our control or is our start location that has no Nexus
-            if zone_defenders.exists or zone.is_ours or zone == self.zone_manager.own_main_zone:
+            if not zone.is_ours and zone != self.zone_manager.own_main_zone:
+                if zone_defenders_all:
+                    self._release_lost_zone(zone_defenders_all, zone_tags)
+            else:
                 if not self.defense_required(enemies):
                     if worker_only_threat:
                         # Local peel only: never pull the main army onto a scout.
@@ -249,7 +267,7 @@ class PlanZoneDefense(ActBase):
                     needed = ExtendedPower(self.unit_values)
                     needed.add_power(defense_required)
                     needed.substract_power(defenders)
-                    for unit in self.roles.get_defenders(needed, zone.center_location):
+                    for unit in self._recruit_defenders(zone, needed):
                         if unit.distance_to(zone.center_location) < zone.radius:
                             # Only count units that are close as defenders
                             defenders.add_unit(unit)
@@ -274,6 +292,9 @@ class PlanZoneDefense(ActBase):
                             defenders.power, defense_required, defense_target, zone, zone_tags, zone_worker_defenders
                         )
 
+                rules = getattr(self.combat, "default_rules", None)
+                if self.combat.tags and hasattr(rules, "prepare_combat"):
+                    await rules.prepare_combat(self.ai.units.tags_in(set(self.combat.tags)), self.ai)
                 self._dispatch_defenders(zone, zone_tags, defense_target)
         return True  # never block
 
@@ -311,50 +332,64 @@ class PlanZoneDefense(ActBase):
             defense_count_panic = hostiles_inside * 1.1
             threshold = 16
 
-        if ground_enemies.exists:
-            closest = ground_enemies.closest_to(zone.center_location)
-            killing_probes = closest.distance_to(zone.center_location) < 6
-        else:
-            # No ground enemies near workers. There could be eg. a banshee though.
-            killing_probes = False
+        # Keep opening self-defense when there is nowhere else to mine.
+        opening = self.ai.time <= 5 * 60
+        destinations = self._worker_transfer_targets(zone)
+        evacuating = getattr(zone, "needs_evacuation", False) and (not opening or bool(destinations))
+        local_threat = not opening and not evacuating and any(
+            getattr(enemy, "can_be_attacked", True) and not getattr(enemy, "is_hallucination", False)
+            and (reach := self.unit_values.real_range(enemy, worker)) > 0
+            and enemy.distance_to(worker) <= reach
+            for enemy in ground_enemies for worker in zone.our_workers
+        )
+        needed = (not evacuating and ground_enemies.exists
+                  and (opening or local_threat) and defense_required.power >= 1)
+
+        def healthy(worker):
+            if self.knowledge.my_race == Race.Protoss:
+                return worker.shield > 3
+            return worker.health > threshold
 
         # Loop currently defending workers
         for unit in zone_worker_defenders:
-            if unit.shield + unit.health < threshold and not killing_probes:
+            if not needed or not healthy(unit):
                 self.roles.clear_task(unit)
-                zone.go_mine(unit)
+                if evacuating:
+                    unit.stop()
+                else:
+                    zone.go_mine(unit)
                 if unit.tag in zone_tags:  # Just in case, should be in zone tags always.
                     zone_tags.remove(unit.tag)
             else:
                 defenders += self.unit_values.defense_value(self.worker_type)
                 self.combat.add_unit(unit)
 
-        if self.ai.time > 5 * 60 and not killing_probes and not self.knowledge.enemy_race == Race.Zerg:
-            # late game and enemies aren't killing probes, go back to mining!
+        if not needed:
             return
-
-        if defense_required.power < 1 and not killing_probes:
-            return  # Probably a single scout, don't pull workers
 
         if zone.our_wall() and self.ai.time < 200:
             possible_defender_workers = self.ai.workers
         else:
             possible_defender_workers = zone.our_workers
 
-        if self.knowledge.my_race == Race.Protoss and not killing_probes:
+        if self.knowledge.my_race == Race.Protoss and not local_threat:
             # This is to protect against sending all units to defend against zealots and others and just die
             defense_count_panic = defense_count_panic * 0.5
 
-        # Get help from other workers
-        # type of worker unit doesn't really matter here, add current worker defenders to defender count
+        # A wall can also call in miners from home. Only workers departing
+        # this particular base are protected by its transfer orders.
+        local_tags = zone.our_workers.tags if destinations else set()
         for worker in possible_defender_workers.tags_not_in(zone_tags):
             if (self.roles.unit_role(worker) not in {UnitTask.Idle, UnitTask.Gathering}
                     or worker.tag in getattr(self.ai, 'unit_tags_received_action', ())
                     or getattr(worker, 'is_constructing_scv', False)):
                 continue
-            healthy = (worker.shield > 3 if self.knowledge.my_race == Race.Protoss
-                       else worker.health > threshold)
-            if defenders < defense_count_panic and (healthy or killing_probes):
+            if worker.tag in local_tags and worker.orders:
+                order = worker.orders[-1]
+                if (order.ability.id in IS_COLLECTING and isinstance(order.target, int)
+                        and order.target in destinations):
+                    continue
+            if defenders < defense_count_panic and healthy(worker):
                 zone_tags.append(worker.tag)
                 self.roles.set_task(UnitTask.Defending, worker)
                 defenders += self.unit_values.defense_value(worker.type_id)

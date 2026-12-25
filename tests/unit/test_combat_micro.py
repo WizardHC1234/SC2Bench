@@ -168,6 +168,40 @@ def test_tank_deploys_and_stays_sieged_at_defend_station() -> None:
     assert isinstance(micro.unit_solve_combat(sieged, Action(point, False)), NoAction)
 
 
+def test_field_tank_can_deploy_behind_a_stationary_screen_only_at_its_hold():
+    from sc2bench_env.backends.sharpy.micro import MissionMicroRules
+
+    point = Point2((10, 10))
+    micro = MicroDefendTanks()
+    _configure_defend_micro(micro, point)
+    rules = micro.rules = MissionMicroRules()
+    rules.return_point = point
+    rules.hold_position = True
+    rules.reserved_base_center = Point2((2, 10))
+    rules.boundary = lambda p: p.distance_to(point) < 12
+    tank = UnitStub(1, UnitTypeId.SIEGETANK, position=(17, 10), radius=.875)
+    ally = UnitStub(2, position=(14, 10), radius=.375)
+    micro.group = SimpleNamespace(units=[tank, ally])
+    action = micro.unit_solve_combat(tank, Action(point, False))
+    assert action.ability == AbilityId.SIEGEMODE_SIEGEMODE
+    tank.type_id = UnitTypeId.SIEGETANKSIEGED
+    assert isinstance(micro.unit_solve_combat(tank, Action(point, False)), NoAction)
+    micro.move_type = MoveType.DefensiveRetreat
+    assert not micro._behind_defenders(tank)
+    micro.move_type = MoveType.Assault
+    rules.reserved_base_center = tank.position
+    assert not micro._behind_defenders(tank)
+    rules.reserved_base_center = Point2((2, 10))
+    rules.compact_station = True
+    assert not micro._behind_defenders(tank)
+    rules.compact_station = False
+    ally.orders = [SimpleNamespace(ability=SimpleNamespace(id=AbilityId.MOVE_MOVE))]
+    assert not micro._behind_defenders(tank)
+    ally.orders = []
+    ally.is_flying = True
+    assert not micro._behind_defenders(tank)
+
+
 def test_sieged_tank_leaves_deployed_form_after_defend_target_moves() -> None:
     micro = MicroDefendTanks()
     _configure_defend_micro(micro, Point2((30, 30)))
@@ -186,6 +220,21 @@ def test_sieged_tank_retreat_overrides_reached_defend_station() -> None:
 
     result = micro.unit_solve_combat(tank, Action(Point2((0, 0)), False))
     assert result.ability == AbilityId.UNSIEGE_UNSIEGE
+
+
+def test_borrowed_lurker_keeps_reload_but_can_relocate() -> None:
+    micro = MicroDefendLurkers()
+    _configure_defend_micro(micro, Point2((30, 30)))
+    micro.rules.hold_position = False
+    micro.rules.defense_goal = Point2((30, 30))
+    unit = UnitStub(1, UnitTypeId.LURKERMPBURROWED, position=(10, 10),
+                    is_burrowed=True, weapon_cooldown=9)
+    command = Action(Point2((30, 30)), True)
+    assert isinstance(micro.unit_solve_combat(unit, command), NoAction)
+    unit.weapon_cooldown = 0
+    micro.unit_solve_combat(unit, command)
+    micro.ai.time += 2
+    assert micro.unit_solve_combat(unit, command).ability == AbilityId.BURROWUP_LURKER
 
 
 def test_lurker_deploys_and_stays_burrowed_at_defend_station() -> None:

@@ -48,6 +48,11 @@ def test_air_vision_does_not_toggle_a_tank_on_the_wrong_side_of_the_station(monk
         if state['phase']==1:
             act.roles.set_task(UnitTask.Reserved,tank)
             if natural.our_townhall is None or not natural.our_townhall.is_ready:return
+            # Keep this fixture close to the cliff even when the default rally
+            # point moves farther inland. The normal station is tested separately.
+            edge = Point2((129.5, 51.5))
+            assert ai.in_pathing_grid(edge) and high_ground_side(ai, natural, edge, edge)
+            ai.bench_station_points[tuple(natural.center_location)] = edge
             station=ai.bench_home_gather.home_point()
             state.update(phase=2,start=float(ai.time),station=list(station),
                 initial_position=list(tank.position),initial_distance=tank.distance_to(station),

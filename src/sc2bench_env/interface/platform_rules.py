@@ -37,8 +37,8 @@ EXECUTION_RULES = """Execution model:
 
 ARMY_RULES = """Army groups:
 - Local combat micro executes existing orders. You decide attacks, retreats and reinforcements. New units do not automatically reinforce outbound groups.
-- group_0 is the permanent home pool. Use its available counts for dispatch or reinforcement. Returning units rejoin upon arrival. New troops rally at the completed natural base or otherwise at the main. The rally target is a destination, not proof that its units are there.
-- group_0 handles local contacts. Visible threats to owned bases can temporarily draw troops from home or outbound groups. Auto-defending units remain in their original groups and resume their current orders after release.
+- group_0 is the permanent home pool. Use its available counts for dispatch or reinforcement. Retreats to a specified zone defend it on arrival. Other retreats rejoin group_0 at home. New troops rally at the completed natural base or otherwise at the main. The rally target is a destination, not proof that its units are there.
+- group_0 handles local contacts. Threatened bases can temporarily draw on nearby troops and idle reserves at home. Auto-defending units remain in their original groups and resume their current orders after release.
 - Orders persist until changed. Defenders hold their assigned position. A fixed-target attack group holds at its destination once the target is visible and no enemies are visible nearby.
 - Zone numbers do not imply adjacency. Use query_route for paths.
 """
@@ -84,8 +84,13 @@ ZERG_GAME_RULES = """- Drones gather gas from Extractors. Buildings constructed 
 
 # Action-local behavior is exposed through each Action tool's schema.
 COMBAT_DISPATCH_RULES = "dispatch_group atomically splits requested units from group_0 or another active group into a new attack or defend group. group_0 keeps its home-pool role; its rally target is not a guarantee of current unit location. attack_group and defend_group only change an existing outbound group's order."
-COMBAT_RETARGET_RULES = "reinforce_group transfers a requested subset without changing the destination order; merge_groups transfers whole groups; retreat_group returns a whole outbound group home. Transfers do not pass through group_0 unless home is the destination."
+COMBAT_RETARGET_RULES = "reinforce_group transfers a requested subset without changing the destination order; merge_groups transfers whole groups; retreat_group withdraws a whole group to a zone or home. Transfers do not pass through group_0 unless home is the destination."
 COMBAT_STYLE_RULES = "attack advances toward the target zone and uses combat micro on contact. After arrival with the target visible and no visible enemies nearby, the group holds there. mode=clear instead searches continuously for enemy structures, using current sightings, last-seen positions and map search points; a completed sweep does not mean all enemies are destroyed. defend deploys near its target, prioritizes local combat on contact and resumes holding when contact ends. Acceptance is not arrival or success."
+
+CLEAR_NOTE = (
+    "Specify a target zone for ordinary attacks. Use mode=clear only for final cleanup "
+    "when the enemy's main forces have been defeated and remaining resistance is limited."
+)
 
 ACTION_RULES = {
     "build": "Request one additional structure or structure form. The platform chooses a legal placement or a valid source building. A town hall is placed as an expansion. Gas buildings require an unoccupied geyser near a completed friendly base. Completes when construction or the structure morph starts.",
@@ -105,7 +110,7 @@ ACTION_RULES = {
     "defend_group": "Redirect an outbound group to hold a zone, resuming after combat. For group_0, use dispatch_group with order=defend.",
     "reinforce_group": "Transfer all requested units together, keeping the destination order. Outbound groups count reinforcements before they physically regroup. Units returning to group_0 become available on arrival.",
     "merge_groups": "Merge whole outbound groups, keeping the destination ID and order. Use reinforce_group for group_0. Missing, duplicate, withdrawing or recalling groups reject the call.",
-    "retreat_group": "Return one active outbound group home. Survivors join group_0 only after arrival.",
+    "retreat_group": "Disengage and withdraw an outbound group. With target, keep the group and defend that zone on arrival. Without target, return home. Survivors join group_0 only after arrival.",
     "advance": "Submit staged actions and advance up to `seconds` of game time. Returns the next observation. Unless the game ends, active work continues.",
 }
 

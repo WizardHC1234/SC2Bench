@@ -7,6 +7,67 @@ from tests.helpers.drive import drive
 
 pytestmark=pytest.mark.skipif(os.environ.get('SC2BENCH_E2E')!='1',reason='real SC2 opt-in')
 
+
+@pytest.mark.parametrize("race,kind", [("terran", "MARINE"), ("protoss", "STALKER"), ("zerg", "HYDRALISK")])
+@pytest.mark.parametrize("map_name", ["AcropolisLE", "KairosJunctionLE"])
+def test_beam_keeps_contact_and_fire_resumes_after_landing(monkeypatch, tmp_path, race, kind, map_name):
+    from sc2.ids.ability_id import AbilityId as A
+    from sc2.ids.buff_id import BuffId as B
+    from sc2.ids.unit_typeid import UnitTypeId as U
+    from sharpy.combat import MoveType
+    from sharpy.managers.core.roles import UnitTask
+    from sc2bench_env import Environment, EpisodeConfig
+    from sc2bench_env.backends.sharpy.acts import ActCombatMission
+    from sc2bench_env.backends.sharpy.combat_observation import observe_group_activity
+
+    mission = ActCombatMission("attack", "zone_2", {kind.lower(): 1})
+    state = {}
+    samples = []
+
+    async def collect(act):
+        ai = act.ai
+        if not state:
+            await ai.client.debug_control_enemy()
+            await mission.start(act.knowledge)
+            state["started"] = True
+        elif "spawned" not in state and ai.time >= 1.5:
+            point = ai.start_location.towards(ai.game_info.map_center, 5)
+            await ai.client.debug_create_unit([[U.PHOENIX, 1, point, 2], [U[kind], 1, point, 1]])
+            state["spawned"] = True
+        elif "spawned" in state:
+            troops, phoenix = ai.units(U[kind]), ai.enemy_units(U.PHOENIX)
+            if not troops or not phoenix:
+                return
+            if not mission._bound:
+                await ai.client.debug_set_unit_value([phoenix.first.tag], 1, 150)
+                phoenix.first(A.GRAVITONBEAM_GRAVITONBEAM, troops.first)
+                mission._tags = list(troops.tags)
+                mission._bound = True
+                mission._reserved_tags().update(troops.tags)
+            act.roles.set_tasks(UnitTask.Reserved, troops)
+            facts = observe_group_activity(troops, ai.enemy_units, [], unit_values=act.unit_values)
+            lifted = B.GRAVITONBEAM in troops.first.buffs
+            samples.append((lifted, facts, troops.first.weapon_cooldown))
+            await mission._drive_combat(troops, phoenix.first.position, MoveType.Assault)
+
+    _install(monkeypatch, collect)
+    env = Environment("sharpy", record_dir=tmp_path)
+    try:
+        env.reset(EpisodeConfig(race=race, enemy_race="protoss", opponent="veryeasy",
+                                map_name=map_name, seed=3, game_time_limit_seconds=35))
+        drive(env, [_wait(15)])
+        during = [i for i, (lifted, _, _) in enumerate(samples) if lifted]
+        assert during
+        for i in during:
+            facts = samples[i][1]
+            assert facts["visible_enemy_nearby"]["units"] > 0
+            assert "target_in_range" not in facts
+        assert any(facts.get("target_in_range") and cooldown > 0
+                   for _, facts, cooldown in samples[during[-1] + 1:])
+    finally:
+        env.close()
+
+
 @pytest.mark.parametrize('flying',[False,True])
 def test_carrier_target_command_is_sent_to_engine(monkeypatch,tmp_path,flying):
     from sc2bench_env import Environment,EpisodeConfig

@@ -65,12 +65,74 @@ def test_avoid_short_exit_into_enemy_when_a_side_exit_is_available(monkeypatch):
     assert result.position.distance_to(enemy.position) >= s.actor.distance_to(enemy)
 
 
+@pytest.mark.parametrize("kind", [U.MARINE, U.STALKER, U.HYDRALISK, U.ROACH])
+@pytest.mark.parametrize("side", [-1, 1])
+def test_near_edge_beats_a_longer_exit_through_the_pack(monkeypatch, kind, side):
+    s = setup_cloud(monkeypatch, kind)
+    # Enemy to the east, allies to the west and a clear exit on the flank.
+    center = s.actor.position.offset((0, -side))
+    s.bot.state.effects[0].positions = {center}
+    s.group.center = s.actor.position.offset((-5, 0))
+    result = s.drive()
+    assert s.bot.actions[0].ability == A.MOVE_MOVE
+    assert s.actor.distance_to(result.position) < 2
+    assert result.position.distance_to(center) > 2 + s.actor.radius
+    assert result.position.distance_to(s.bot.enemy_units.first.position) >= s.actor.distance_to(s.bot.enemy_units.first)
+
+
 def test_only_visible_effect_without_debuff_keeps_focus(monkeypatch):
     s = setup_cloud(monkeypatch)
     del s.actor._proto.buff_ids[:]
     s.actor.cache.clear()
     result = s.drive()
     assert result.is_attack and result.target == s.bot.enemy_units.first
+
+
+@pytest.mark.parametrize("kind", [U.MARINE, U.STALKER, U.HYDRALISK])
+def test_cloud_limits_observed_weapon_reach_until_buff_expires(monkeypatch, kind):
+    from sc2bench_env.backends.sharpy.combat_observation import observe_group_activity
+    from sc2bench_env.backends.sharpy.state_reader import _zone_has_visible_weapon_threat
+
+    s = setup_cloud(monkeypatch, kind)
+    target = s.bot.enemy_units.first
+    values = s.micro.unit_values
+    zone = NS(our_units=[target])
+
+    def check(expected):
+        facts = observe_group_activity([s.actor], [target], [], unit_values=values)
+        assert facts["visible_enemy_nearby"]["units"] == 1
+        assert facts.get("target_in_range", False) is expected
+        for source in (values, None):
+            assert _zone_has_visible_weapon_threat(zone, [s.actor], source) is expected
+
+    check(False)
+    target._proto.pos.x = s.actor.position.x + s.actor.radius + target.radius
+    target.cache.clear()
+    check(True)
+    target._proto.pos.x += .125
+    target.cache.clear()
+    check(False)
+    del s.actor._proto.buff_ids[:]
+    s.actor.cache.clear()
+    check(True)
+
+
+@pytest.mark.parametrize("kind", [U.MARINE, U.STALKER, U.HYDRALISK])
+def test_unaffected_member_still_covers_the_target(monkeypatch, kind):
+    from sc2.unit import Unit
+    from s2clientprotocol.raw_pb2 import Unit as RawUnit
+    from sc2bench_env.backends.sharpy.combat_observation import observe_group_activity
+
+    s = setup_cloud(monkeypatch, kind)
+    raw = RawUnit()
+    raw.CopyFrom(s.actor._proto)
+    raw.tag = 4
+    del raw.buff_ids[:]
+    ally = Unit(raw, s.bot)
+    for members in ([s.actor, ally], [ally, s.actor]):
+        facts = observe_group_activity(members, s.bot.enemy_units, [], unit_values=s.micro.unit_values)
+        assert facts["visible_enemy_nearby"]["units"] == 1
+        assert facts["target_in_range"]
 
 
 @pytest.mark.parametrize("kind", [U.ZERGLING, U.SIEGETANKSIEGED, U.LURKERMPBURROWED, U.BANSHEE])

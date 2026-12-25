@@ -107,7 +107,7 @@ def test_noop_and_retry_identity(env):
     {"name": "retreat", "arguments": {'group': "group_0"}},
     {"name": "retreat", "arguments": {'group': "group_01"}},
     {"name": "retreat", "arguments": {'group': "made_up"}},
-    {"name": "retreat", "arguments": {'group': "group_1", 'target': "zone_0"}},
+    {"name": "retreat", "arguments": {'group': "group_1", 'target': "invalid"}},
     {"name": "combat", "arguments": {'group': "group_1", 'units': {"marine": 1}, 'style': "attack", 'target': "zone_1"}},
     {"name": "combat", "arguments": {'style': "attack", 'target': "zone_1"}},
 ])
@@ -136,3 +136,30 @@ def test_episode_reset_restarts_group_names(env):
     env.backend.units["marine"] = 10
     _, f, _, _ = step(env, dispatch())
     assert f.receipts[0].group == "group_1"
+
+
+def test_zone_retreat_keeps_members_after_arrival(env):
+    from sc2bench_env.interface.observations import render_brief_observation_text
+    step(env, dispatch())
+    move = {"name": "retreat_group", "arguments": {"group": "group_1", "target": "zone_2"}}
+    obs, f, _, _ = step(env, move)
+    assert f.receipts[0].result == "accepted"
+    assert "withdrawing to zone_2" in render_brief_observation_text(obs.to_dict())
+    obs, f, _, _ = step(env, move, seconds=4)
+    assert f.receipts[0].result == "idempotent_noop"
+    group = obs.combat["group_1"]
+    assert group["style"] == "defend" and group["target"] == "zone_2"
+    assert group["alive"] == {"marine": 6} and "withdraw_target" not in group
+    obs, f, _, _ = step(env, {"name": "retreat_group", "arguments": {"group": "group_1"}}, seconds=4)
+    assert "group_1" not in obs.combat and obs.combat["group_0"]["alive"]["marine"] == 10
+
+
+def test_bad_retreat_does_not_replace_attack(env):
+    step(env, dispatch())
+    obs, f, _, _ = step(env, {"name": "retreat_group", "arguments": {"group": "group_1", "target": "zone_9999"}})
+    assert f.receipts[0].result == "rejected"
+    assert obs.combat["group_1"]["target"] == "zone_15"
+    with pytest.raises(ActionValidationError, match="recall"):
+        parse_decision([{"name": "retreat_group", "arguments": {
+            "group": "group_1", "target": "zone_1", "method": "recall"}},
+            {"name": "advance", "arguments": {"seconds": 1}}], race="protoss")

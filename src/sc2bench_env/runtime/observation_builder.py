@@ -194,6 +194,7 @@ def own_forces_view(snapshot, task_manager, *, combat=None):
         race=getattr(task_manager, "race", None),
     )
     forces.losses = dict(snapshot.info.get("army_losses") or {})
+    forces.losses_by_zone = {z: dict(row) for z, row in (snapshot.info.get("losses_by_zone") or {}).items()}
     forces.home_defense = {name: count for name, count in snapshot.info.get("home_defense", {}).items()
                            if name in forces.assigned}
     forces.outside_pool = {name: count for name, count in snapshot.info.get("outside_pool", {}).items()
@@ -312,7 +313,10 @@ def combat_summary(snapshot, task_manager) -> dict[str, dict]:
             if holding_after_attack and summary[label]["phase"] == "executing":
                 summary[label]["phase"] = "holding_after_attack"
         summary[label]["visible_enemy_nearby"] = row.get("visible_enemy_nearby")
-        for key in ("members_by_zone", "regrouping"):
+        for key in ("below_half_health", "target_in_range", "only_defenders_in_range"):
+            if row.get(key):
+                summary[label][key] = row[key]
+        for key in ("members_by_zone", "regrouping", "battlecruiser_recovery", "weapon_cooldowns"):
             if row.get(key):
                 summary[label][key] = dict(row[key])
         summary[label]["weapon_cooldown_active_count"] = row.get("weapon_cooldown_active_count")
@@ -320,8 +324,14 @@ def combat_summary(snapshot, task_manager) -> dict[str, dict]:
             summary[label]["cloaked"] = dict(row["cloaked"])
         if row.get("forms"):
             summary[label]["forms"] = dict(row["forms"])
+        if getattr(demand, "withdrawing", False) and getattr(demand, "retreat_method", None) == "zone":
+            summary[label]["withdraw_target"] = demand.target
         if row.get("auto_defense_units"):
             summary[label]["auto_defense_units"] = dict(row["auto_defense_units"])
+            if row.get("auto_defense_targets"):
+                summary[label]["auto_defense_targets"] = dict(row["auto_defense_targets"])
+            if row.get("contact_only_near_defenders"):
+                summary[label]["contact_only_near_defenders"] = True
         if getattr(demand, "recall_status", None):
             report = row.get("recall") or {}
             if report.get("command_revision") != demand.command_revision:
@@ -647,7 +657,7 @@ def relevant_zone_ids(
             selected.add(zone_id)
         if row.get("visible_enemy_weapon_in_range"):
             selected.add(zone_id)
-        if row.get("recent_enemy_contacts"):
+        if row.get("recent_enemy_contacts") or row.get("observed_enemy_losses"):
             selected.add(zone_id)
         if _positive_counts(row.get("visible_enemy_contents")) or _positive_counts(
             row.get("last_seen_enemy_contents")
@@ -777,8 +787,10 @@ def compact_observation(
         brief_group_fields = {
             "status", "style", "target", "phase", "alive", "nearest_zone",
             "visible_enemy_nearby", "order_transition", "attack_result", "holding_seconds",
-            "order_seconds", "search", "auto_defense_units", "recall",
-            "members_by_zone", "regrouping", "pending_transfers",
+            "order_seconds", "search", "auto_defense_units", "recall", "withdraw_target",
+            "auto_defense_targets", "contact_only_near_defenders",
+            "members_by_zone", "regrouping", "pending_transfers", "battlecruiser_recovery",
+            "below_half_health", "target_in_range", "only_defenders_in_range",
         }
         combat = {
             name: ({key: value for key, value in row.items() if key in brief_group_fields}

@@ -244,12 +244,10 @@ class BenchBot(KnowledgeBot):
     def do(self, action, subtract_cost=False, subtract_supply=False,
            can_afford_check=False, ignore_warning=False):
         """Apply native temporary command locks to every controller's orders."""
-        from sc2.ids.buff_id import BuffId
         from sc2.ids.unit_typeid import UnitTypeId
-        from sc2bench_env.backends.sharpy.micro import _form_change_pending
+        from sc2bench_env.backends.sharpy.micro import native_command_locked
         unit = getattr(action, 'unit', None)
-        if unit is not None and (BuffId.GRAVITONBEAM in getattr(unit, 'buffs', ())
-                                 or _form_change_pending(unit)):
+        if unit is not None and native_command_locked(unit):
             return False
         from sc2.ids.ability_id import AbilityId
         attack_orders = {AbilityId.ATTACK, AbilityId.ATTACK_ATTACK}
@@ -921,7 +919,8 @@ class BenchBot(KnowledgeBot):
         saved = []
         for micro in self._home_micro_objects():
             fields = {}
-            for name in ("locks", "pending_locks", "lock_backoff", "turret_points", "prepared_at", "claimed_until", "siege_status", "deployed_points", "_repair_progress"):
+            for name in ("locks", "pending_locks", "lock_backoff", "turret_points", "prepared_at", "claimed_until", "missile_targets",
+                         "siege_status", "deployed_points", "_unfired", "_retry", "_repair_progress"):
                 if hasattr(micro, name):
                     fields[name] = deepcopy(getattr(micro, name))
             saved.append(fields)
@@ -934,6 +933,12 @@ class BenchBot(KnowledgeBot):
             return
         for micro, fields in zip(micros, saved):
             for name, value in fields.items():
+                if name in ("deployed_points", "_unfired", "_retry"):
+                    # Preserve references held by the other Liberator controllers.
+                    shared = getattr(micro, name)
+                    shared.clear()
+                    shared.update(deepcopy(value))
+                    continue
                 setattr(micro, name, deepcopy(value))
 
     def _remember_sightings(self) -> None:
@@ -1205,7 +1210,36 @@ class BenchBot(KnowledgeBot):
                             auto_defense_units[name] = auto_defense_units.get(name, 0) + 1
                 if auto_defense_units:
                     row["auto_defense_units"] = auto_defense_units
-                row.update(observe_group_activity(members, self.enemy_units, self.enemy_structures))
+                    targets = getattr(self, "bench_defense_targets", {})
+                    destinations = Counter(targets[u.tag] for u in members
+                                           if u.tag in defense_tags and u.tag in targets)
+                    if destinations:
+                        row["auto_defense_targets"] = dict(destinations)
+                values = getattr(getattr(self, "knowledge", None), "unit_values", None)
+                row.update(observe_group_activity(members, self.enemy_units, self.enemy_structures,
+                                                  unit_values=values))
+                if live is not None and row["weapon_cooldown_active_count"]:
+                    cooling = [u.tag for u in members if u.tag in live and u.weapon_cooldown > 0]
+                    if len(cooling) == row["weapon_cooldown_active_count"]:
+                        row["weapon_cooldowns"] = {
+                            "members": dict(Counter(live[tag] for tag in cooling if tag not in defense_tags)),
+                            "auto_defense": dict(Counter(live[tag] for tag in cooling if tag in defense_tags)),
+                        }
+                if auto_defense_units and any(row["visible_enemy_nearby"].values()):
+                    active = [u for u in members if u.tag not in defense_tags]
+                    if active:
+                        nearby = observe_group_activity(active, self.enemy_units, self.enemy_structures,
+                                                        unit_values=values if row.get("target_in_range") else None)
+                        if not any(nearby["visible_enemy_nearby"].values()):
+                            row["contact_only_near_defenders"] = True
+                        if row.get("target_in_range") and not nearby.get("target_in_range"):
+                            row["only_defenders_in_range"] = True
+                if row["alive"].get("battlecruiser"):
+                    from sc2bench_env.backends.sharpy.combat_observation import battlecruiser_recovery
+
+                    recovery = battlecruiser_recovery(members, self)
+                    if recovery:
+                        row["battlecruiser_recovery"] = recovery
                 zones = member_zones(members, getattr(self, "zone_registry", None))
                 if zones:
                     row["nearest_zone"] = next(iter(zones))
@@ -1213,18 +1247,27 @@ class BenchBot(KnowledgeBot):
                         row["members_by_zone"] = zones
                 if getattr(act, "regrouping_counts", None):
                     row["regrouping"] = dict(act.regrouping_counts)
+                if getattr(act, "withdraw_arrival", None) is not None:
+                    row["withdraw_arrival"] = act.withdraw_arrival
                 phase = getattr(act, "phase", None)
                 if phase:
                     # Internal fight is a control branch, not observed contact.
                     row["phase"] = "executing" if phase == "fight" else str(phase)
+                if phase == "fight" and row["style"] == "attack" and not cargo_tags:
+                    rules = getattr(act, "_micro_rules", None)
+                    waiting = getattr(rules, "waiting_escorts", ())
+                    if (waiting and getattr(rules, "escorting_attack", False) and members
+                            and all(u.tag in waiting and u.tag not in defense_tags for u in members)):
+                        row["phase"] = "awaiting_escort"
                 if row["style"] == "clear":
                     search = act.clear_search
                     row["search"] = search.observation()
                     row["target"] = search.current.zone_id if search.current else None
                     if phase == "fight":
                         row["phase"] = search.phase
-                        if search.phase == "engaging" and not any((row.get("visible_enemy_nearby") or {}).values()):
-                            row["phase"] = "approaching target"
+                        if search.phase == "engaging" and (row.get("contact_only_near_defenders")
+                                                          or not any((row.get("visible_enemy_nearby") or {}).values())):
+                            row["phase"] = "target selected"
                 holding_since = getattr(act, "_holding_since", None)
                 if holding_since is not None:
                     row["holding_since_game_time"] = float(holding_since)

@@ -8,6 +8,8 @@ from sc2.unit import Unit
 
 
 class MicroBattleCruisers(GenericMicro):
+    CRITICAL_HP = 0.3
+
     def __init__(self):
         super().__init__()
         self._repair_progress: Dict[int, Tuple[float, int]] = {}
@@ -29,6 +31,9 @@ class MicroBattleCruisers(GenericMicro):
             self._repair_progress.pop(bc.tag, None)
             return False
 
+        return self._repair_in_progress(bc)
+
+    def _repair_in_progress(self, bc: Unit) -> bool:
         repairs = {AbilityId.EFFECT_REPAIR, AbilityId.EFFECT_REPAIR_SCV, AbilityId.EFFECT_REPAIR_MULE}
         repairers = [*self.knowledge.unit_cache.own(UnitTypeId.SCV),
                      *self.knowledge.unit_cache.own(UnitTypeId.MULE)]
@@ -76,6 +81,10 @@ class MicroBattleCruisers(GenericMicro):
         if self._wait_for_repairs(bc):
             return Action(bc.position, False)
 
+        return self._fight(unit, current_command)
+
+    def _fight(self, unit: Unit, current_command: Action) -> Action:
+        bc = unit
         if self.cd_manager.is_ready(bc.tag, AbilityId.YAMATO_YAMATOGUN):
             shuffler = unit.tag % 10
             best_score = 100  # Let's not waste yamato on marines or zerglings

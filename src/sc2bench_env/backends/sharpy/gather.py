@@ -14,9 +14,13 @@ from sc2bench_env.interface.observations import WORKER_UNIT_NAMES
 from sc2bench_env.backends.sharpy.holding import high_ground_side, stable_ramp_station
 
 HOME_GATHER_RADIUS = 6.5
+HOME_CENTER_RADIUS = 2.0
 # Limit contact with a packed formation to its immediate surroundings.
 # Otherwise a line of arrivals can settle all the way up the ramp.
 HOME_GATHER_EDGE = 1.5 * HOME_GATHER_RADIUS
+TERRAN_RALLY_UNITS = {UnitTypeId.MARINE, UnitTypeId.MARAUDER, UnitTypeId.SIEGETANK}
+# Allow a blocked arrival to pass the outer rows, with a bounded wait at full stations.
+HOME_APPROACH_SECONDS = 10
 HOME_DEFEND_RADIUS = 20.0
 RALLY_RETRY_LOOPS = 22  # Allow about one game second for the native order to appear.
 MOBILE_FORM_ABILITIES = {
@@ -136,6 +140,7 @@ class PlanHomeGather(ActBase):
         self._rallied_tags = set()
         self._rally_retry_after = {}
         self._last_point = None
+        self._approach_since = {}
         self._micro_started = False
 
     async def start(self, knowledge):
@@ -212,6 +217,46 @@ class PlanHomeGather(ActBase):
                  or (rally_point is not None and _rally_order(unit, rally_point)))
         )
 
+    def _pack_home_reserves(self, members, point, in_contact):
+        """Joining the reserve at its edge need not mean parking on the approach."""
+        rules = self._micro_rules
+        rules.ramp_returns = {}
+        if in_contact:
+            rules.approaching_home = set()
+            return
+        now = self.ai.time
+        mobile = [u for u in members if u.type_id in TERRAN_RALLY_UNITS]
+        # At the natural, a tank deploying on the incoming edge can be out
+        # of range when the infantry screen first makes contact.
+        natural = getattr(self.zone_manager, "own_natural", None)
+        at_natural = natural is not None and self.home_zone() is natural
+        tank_radius = HOME_CENTER_RADIUS if at_natural else HOME_GATHER_RADIUS
+        self._approach_since = {
+            u.tag: self._approach_since.get(u.tag, now) for u in mobile
+            if u.distance_to(point) > (tank_radius if u.type_id == UnitTypeId.SIEGETANK else HOME_GATHER_RADIUS)
+        }
+        rules.approaching_home = {tag for tag, since in self._approach_since.items()
+                                  if now - since < HOME_APPROACH_SECONDS}
+        # The rally point may be just across a cliff. Approach via the inside
+        # of the main ramp until the tank is back on the station's plateau.
+        main = getattr(self.zone_manager, "own_main_zone", None)
+        ramp = getattr(main, "ramp", None)
+        if ramp is not None and not at_natural:
+            for unit in mobile:
+                if (unit.type_id == UnitTypeId.SIEGETANK and unit.distance_to(point) <= HOME_DEFEND_RADIUS
+                        and not rules.boundary(unit.position)):
+                    for depth in (4, 3, 2):
+                        entry = ramp.top_center.towards(self.ai.start_location, depth)
+                        if rules.boundary(entry) and self.ai.in_pathing_grid(entry):
+                            rules.ramp_returns[unit.tag] = entry
+                            break
+        # After a departure, let one idle infantryman fill a vacant center.
+        # Keep deployed defenders in position and avoid shuffling whole ranks.
+        if mobile and not any(not u.is_flying and u.distance_to(point) < HOME_CENTER_RADIUS for u in members):
+            nearest = min(mobile, key=lambda u: u.distance_to(point))
+            if nearest.type_id != UnitTypeId.SIEGETANK and nearest.distance_to(point) <= HOME_GATHER_RADIUS:
+                rules.approaching_home.add(nearest.tag)
+
     async def execute(self):
         point = self.home_point()
         self.ai.bench_group0_home_point = point
@@ -239,6 +284,7 @@ class PlanHomeGather(ActBase):
                         and rules.at_station(unit, group_units=station))):
                 tags.add(unit.tag)
         if self._last_point is None or self._last_point.distance_to(point) > 1:
+            self._approach_since.clear()
             self._rallied_tags.clear()
             self._rally_retry_after.clear()
             self._last_point = point
@@ -310,6 +356,9 @@ class PlanHomeGather(ActBase):
                 self._micro_rules.boundary = lambda p: p.distance_to(point) <= HOME_DEFEND_RADIUS and high_ground_side(self.ai,zone,point,p)
                 self._micro_rules.return_point = point
                 self.ai.bench_group0_engaged = bool(local_enemies)
+                self._pack_home_reserves(members, point, self.ai.bench_group0_engaged)
+                if local_enemies and hasattr(self._micro_rules, "prepare_combat"):
+                    await self._micro_rules.prepare_combat(members, self.ai)
                 for unit in members:
                     self.combat.add_unit(unit)
                 self.combat.execute(target, MoveType.Assault, self._micro_rules)

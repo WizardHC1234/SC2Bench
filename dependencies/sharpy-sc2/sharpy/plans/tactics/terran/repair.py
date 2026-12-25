@@ -3,6 +3,7 @@ from typing import TYPE_CHECKING
 from sharpy.plans.acts import ActBase
 from sharpy.managers.core.roles import UnitTask
 from sharpy.general.zone import Zone
+from sharpy.combat.terran.micro_battlecruisers import MicroBattleCruisers
 from sc2.constants import UnitTypeId
 from sc2.ids.ability_id import AbilityId
 from sc2.unit import Unit
@@ -28,11 +29,15 @@ class Repair(ActBase):
                     pre_repairer = 3
 
             repairing_zone_count = 0
+            repair_targets = set()
 
             for worker in zone.our_workers:  # type: Unit
                 if not worker.orders:
                     continue
                 if worker.is_repairing:
+                    target = self._target_tag(worker)
+                    if target is not None:
+                        repair_targets.add(target)
                     current_repairers.append(worker.tag)
                     roles.set_task(UnitTask.Building, worker)
                     repairing_zone_count += 1
@@ -41,11 +46,27 @@ class Repair(ActBase):
                 if self.should_repair(unit) and self.can_fund_repair(unit):
                     desired_count = self.solve_scv_count(zone, unit)
 
+                    workers = zone.our_workers
+                    # A single long repair can strand other critical ships.
+                    if (desired_count == 1 and repairing_zone_count >= 1
+                            and unit.type_id == UnitTypeId.BATTLECRUISER
+                            and unit.health_percentage < MicroBattleCruisers.CRITICAL_HP
+                            and unit.tag not in repair_targets and not zone.is_under_attack
+                            and zone.our_townhall and zone.our_townhall.is_ready):
+                        # Keep at least two free miners per existing repairer.
+                        gas = self.ai.gas_buildings.tags
+                        workers = [w for w in workers if self.available_worker(w)
+                                   and w.tag not in current_repairers and not w.is_repairing
+                                   and not w.is_carrying_vespene
+                                   and self._target_tag(w) not in gas]
+                        if len(workers) > 2 * repairing_zone_count:
+                            desired_count = repairing_zone_count + 1
                     if repairing_zone_count < desired_count:
-                        for worker in zone.our_workers:  # type: Unit
+                        for worker in workers:
                             if (self.available_worker(worker) and worker.tag != unit.tag and not worker.is_repairing
                                     and worker.tag not in current_repairers):
                                 worker.repair(unit)
+                                repair_targets.add(unit.tag)
                                 current_repairers.append(worker.tag)
                                 roles.set_task(UnitTask.Building, worker)
                                 repairing_zone_count += 1
@@ -71,6 +92,12 @@ class Repair(ActBase):
                                 break
 
         return True
+
+    @staticmethod
+    def _target_tag(worker):
+        # A move order targets an unhashable protobuf Point, not a unit tag.
+        target = worker.orders[0].target if worker.orders else None
+        return target if isinstance(target, int) else None
 
     def available_worker(self, worker):
         return (self.roles.unit_role(worker) in {UnitTask.Idle, UnitTask.Gathering}

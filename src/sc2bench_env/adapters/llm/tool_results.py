@@ -5,7 +5,7 @@ from __future__ import annotations
 from typing import Any, Mapping, Sequence
 
 from sc2bench_env.interface.observation_text import (
-    army_order_text, clear_search_lines, combat_phase_text, paused_order_text, recent_contact_text,
+    army_order_text, clear_search_lines, enemy_loss_text, order_activity, paused_order_text, recent_contact_text,
     dispatch_status, facility_label, group_position_lines, home_contact_text, production_queue_line, time_clock,
 )
 
@@ -366,12 +366,16 @@ def _render_zone_state(result: Mapping[str, Any]) -> str:
                         line += f"; under construction={_display_counts(contents['under_construction'])}"
                 else:
                     line = f"  {label}: units={_display_counts(units)}; buildings={_display_counts(buildings)}"
+                if contents.get("deployed"):
+                    line += "; of these, " + _display_counts(contents["deployed"])
                 if label == "Last seen enemy":
                     age = zone.get("enemy_information_age_seconds")
                     line += f"; age={age}s" if age is not None else "; age=unknown"
                 lines.append(line)
             if zone.get("recent_enemy_contacts"):
                 lines.append("  " + recent_contact_text(zone["recent_enemy_contacts"]))
+            if zone.get("observed_enemy_losses"):
+                lines.append("  " + enemy_loss_text(zone["observed_enemy_losses"]))
             lines.extend(_terrain_ramp_lines(zone.get("ramps"), vision=True, indent="  "))
             resource = resources_by_zone.get(zone_id)
             if isinstance(resource, Mapping):
@@ -504,16 +508,16 @@ def _render_army_state(result: Mapping[str, Any]) -> str:
         elif row.get("phase") == "recall_pending":
             lines.append("  Return requested, Nexus Recall pending")
         elif row.get("phase") == "withdrawing":
-            lines.append("  Current activity: withdrawing to home")
+            lines.append(f"  Current activity: withdrawing to {row.get('withdraw_target') or 'home'}")
         elif paused := paused_order_text(row):
             lines.append(f"  Current order: {paused}")
         elif holding_after_attack:
             lines.append(
-                f"  Current activity: holding at {_display_value(row.get('target'))}"
+                f"  Follow-up order: defend {_display_value(row.get('target'))}"
             )
             if "holding_seconds" in row:
                 lines.append(
-                    f"  Holding duration: {_display_value(row.get('holding_seconds'))} s"
+                    f"  Defend order age: {_display_value(row.get('holding_seconds'))} s"
                 )
             lines.append(
                 f"  Previous order: attack {_display_value(row.get('target'))} — completed"
@@ -523,7 +527,7 @@ def _render_army_state(result: Mapping[str, Any]) -> str:
                 f"  Current order: {army_order_text(row.get('style'), row.get('target'))} — {_display_value(row.get('status'))}"
             )
             if row.get("phase") is not None:
-                lines.append(f"  Phase: {combat_phase_text(row.get('phase'))}")
+                lines.append(f"  Phase: {order_activity(row)}")
             if "order_seconds" in row:
                 lines.append(
                     f"  Current order duration: {_display_value(row.get('order_seconds'))} s"
@@ -549,6 +553,8 @@ def _render_army_state(result: Mapping[str, Any]) -> str:
                     "pending_merge_sources": "Pending merge sources",
                 }
                 lines.append(f"  {labels[key]}: {_display_value(row.get(key))}")
+                if key == "visible_enemy_nearby" and row.get("contact_only_near_defenders"):
+                    lines[-1] += " (only near automatic defenders)"
         if isinstance(transition, Mapping) and not holding_after_attack:
             lines.append(f"  Order transition: {_display_value(transition)}")
     unknown = result.get("unknown_groups")

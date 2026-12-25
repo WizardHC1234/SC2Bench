@@ -7,7 +7,9 @@ from typing import Any, Mapping, Optional, Sequence
 from sc2bench_env.adapters.llm.tool_results import render_tool_result
 from sc2bench_env.catalog.aliases import formatting_only
 from sc2bench_env.interface.agent import AgentInput
-from sc2bench_env.interface.observation_text import render_feedback_text, army_order_text, production_queue_lines
+from sc2bench_env.interface.observation_text import (
+    render_feedback_text, army_order_text, automatic_defense_detail, production_queue_lines,
+)
 from sc2bench_env.interface.observations import render_observation_text
 from sc2bench_env.interface.platform_prompt import (
     PromptParts,
@@ -250,8 +252,12 @@ def _action_result_text(status: str, data: Mapping[str, Any]) -> str:
                 lines.append(f"- {group}: {order}; allocated {_army_counts(allocated)}")
                 if observed != allocated:
                     lines.append(f"  Observed units at decision: {_army_counts(observed)}")
+            if row.get("auto_defense_units"):
+                lines.append(f"  On automatic defense at decision start: {automatic_defense_detail(row, _army_counts)}")
             if row.get("method"):
                 lines.append(f"  Return method: {row['method']}; arrival pending")
+                if row.get("hold_on_arrival"):
+                    lines.append("  On arrival: hold position with the same group")
             if row.get("merge_pending_into"):
                 lines.append(f"  Merge pending into: {row['merge_pending_into']}")
             if row.get("pending_merge_sources"):

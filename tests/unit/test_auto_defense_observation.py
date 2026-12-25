@@ -9,6 +9,7 @@ from sc2bench_env.backends.sharpy.backend import _ensure_runtime_paths
 _ensure_runtime_paths()
 
 from sc2.ids.unit_typeid import UnitTypeId as U
+from sc2.position import Point2
 
 from sc2bench_env.adapters.llm.observation import platform_messages
 from sc2bench_env.backends.base import BackendSnapshot
@@ -30,6 +31,20 @@ def army_views(row, race="terran"):
     query = query_army_state(data)
     return (platform_messages("contract", data)[1]["content"], render_observation_text(data),
             render_tool_result("query_army_state", query))
+
+
+@pytest.mark.parametrize("style", ["attack", "clear"])
+def test_recovery_priority_only_describes_a_wholly_critical_group(style):
+    row = {"style": style, "target": "zone_11", "status": "active", "phase": "executing",
+           "nearest_zone": "zone_0", "order_seconds": 134, "alive": {"battlecruiser": 1},
+           "battlecruiser_recovery": {"critical": 1}}
+    for text in army_views(row):
+        assert "automatic recovery takes priority" in text
+        assert "order active" not in text
+    for change in ({"alive": {"battlecruiser": 2}}, {"phase": "withdrawing"},
+                   {"auto_defense_units": {"battlecruiser": 1}}):
+        for text in army_views({**row, **change}):
+            assert "automatic recovery takes priority" not in text
 
 
 @pytest.mark.parametrize("race,unit", [("terran", "marine"), ("protoss", "stalker"), ("zerg", "mutalisk")])
@@ -119,8 +134,90 @@ def test_clear_selected_remote_target_is_not_enemy_contact():
     act.style = "clear"
     act.clear_search = NS(phase="engaging", current=NS(zone_id="zone_12"), observation=lambda: {})
     row = BenchBot._collect_combat_progress(bot)["task"]
-    assert row["target"] == "zone_12" and row["phase"] == "approaching target"
+    assert row["target"] == "zone_12" and row["phase"] == "target selected"
     assert row["visible_enemy_nearby"] == {"units": 0, "buildings": 0}
+
+
+def test_attack_sees_where_defenders_were_sent_and_which_members_reported_contact():
+    bot, _ = backend_progress()
+    bot.bench_defense_targets = {1: "zone_0", 2: "zone_1", 4: "zone_8"}
+    bot.units[2].position = Point2((80, 0))
+    bot.enemy_units = [UnitStub(99)]
+    row = BenchBot._collect_combat_progress(bot)["task"]
+    groups, forces = public_summary(row)
+    compact = compact_observation({"combat": groups, "own_forces": forces.to_dict()})
+    group = compact["combat"]["group_1"]
+    assert group["auto_defense_targets"] == {"zone_0": 1, "zone_1": 1}
+    for text in army_views(group):
+        assert text.count("Defense targets: zone_0 (1), zone_1 (1)") == 1
+        assert text.count("only near automatic defenders") == 1
+    bot.enemy_units.append(UnitStub(100, position=(80, 0)))
+    assert "contact_only_near_defenders" not in BenchBot._collect_combat_progress(bot)["task"]
+
+
+@pytest.mark.parametrize("race,kind,name", [
+    ("terran", U.MARINE, "marine"), ("protoss", U.STALKER, "stalker"),
+    ("zerg", U.HYDRALISK, "hydralisk"),
+])
+def test_only_automatic_defenders_have_a_target_in_range(race, kind, name):
+    from sc2bench_env.backends.sharpy.races import get_adapter
+
+    bot, act = backend_progress()
+    bot.adapter = get_adapter(race)
+    act._tags = [1, 2]
+    act.alive_counts = {name: 2}
+    bot.units = [UnitStub(1, kind), UnitStub(2, kind, position=(14, 0))]
+    bot.bench_emergency_defense_tags = {1}
+    bot.knowledge = NS(unit_values=NS(real_range=lambda unit, enemy: 5))
+    enemy = UnitStub(3, position=(3, 0))
+    bot.enemy_units = [enemy]
+
+    def views():
+        row = BenchBot._collect_combat_progress(bot)["task"]
+        demand = NS(action="combat", demand_id="task", group="group_1", style="attack",
+                    target="zone_9", units=act.alive_counts)
+        manager = NS(race=race, active_demands=lambda: [demand])
+        snapshot = BackendSnapshot(units=act.alive_counts, info={"combat_progress": {"task": row}})
+        groups = combat_summary(snapshot, manager)
+        compact = compact_observation({"combat": groups})["combat"]["group_1"]
+        return (*army_views(groups["group_1"], race), *army_views(compact, race))
+
+    # Both subsets see a nearby enemy, but only the borrowed unit can reach it.
+    for text in views():
+        assert text.count("Visible enemy in weapon range (automatic defenders only)") == 1
+        assert "only near automatic defenders" not in text
+
+    bot.units[1].position = Point2((7, 0))
+    for text in views():
+        assert "Visible enemy in weapon range" in text
+        assert "automatic defenders only" not in text
+
+    enemy.can_be_attacked = False
+    for text in views():
+        assert "in weapon range" not in text
+
+
+def test_fighting_at_home_does_not_signal_engagement_at_the_clear_target():
+    bot, act = backend_progress()
+    act.style = "clear"
+    act.clear_search = NS(phase="engaging", current=NS(zone_id="zone_12"), observation=lambda: {})
+    bot.units[2].position = Point2((80, 0))
+    bot.enemy_units = [UnitStub(99)]
+    assert BenchBot._collect_combat_progress(bot)["task"]["phase"] == "target selected"
+    bot.enemy_units.append(UnitStub(100, position=(80, 0)))
+    assert BenchBot._collect_combat_progress(bot)["task"]["phase"] == "engaging"
+
+
+@pytest.mark.parametrize("race,unit", [("terran", "marine"), ("protoss", "stalker"), ("zerg", "roach")])
+def test_automatic_defense_of_the_ordered_zone_does_not_claim_a_diversion(race, unit):
+    row = {"style": "defend", "target": "zone_1", "phase": "executing", "alive": {unit: 3},
+           "auto_defense_units": {unit: 3}, "auto_defense_targets": {"zone_1": 3}}
+    for text in army_views(row, race):
+        assert "defend zone_1; automatic defense of the same zone" in text
+        assert "paused" not in text
+    for goals in ({"zone_0": 3}, {"zone_1": 2}, {"zone_0": 1, "zone_1": 2}):
+        for text in army_views({**row, "auto_defense_targets": goals}, race):
+            assert "paused for automatic defense" in text
 
 
 @pytest.mark.parametrize("name", ["marine", "stalker", "mutalisk"])

@@ -147,7 +147,7 @@ def test_home_pool_count_has_one_text_owner():
     assert text.count("Available for dispatch from home pool: marine 8") == 1
     assert "Available home members:" not in text
     assert "group_0:" in text
-    assert "Nearest zone: unknown" in text
+    assert "Current zone: unknown" in text
     assert "Home rally target: zone_0; not an observed unit location" in text
 
 
@@ -175,8 +175,8 @@ def test_automatic_attack_to_defend_transition_is_explicit():
     }}})
 
     assert "group_3: roach 5, zergling 6" in text
-    assert "Nearest zone: unknown" in text
-    assert "Current activity: holding at zone_14" in text
+    assert "Current zone: unknown" in text
+    assert "Follow-up order: defend zone_14" in text
     assert "Previous order: attack zone_14 — completed" in text
     assert "Current order: defend zone_14" not in text
 
