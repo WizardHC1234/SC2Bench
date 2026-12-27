@@ -13,6 +13,7 @@ from sharpy.plans.acts import ActBase
 
 from sc2bench_env.backends.sharpy.combat_styles import unit_available_for_background
 from sc2bench_env.backends.sharpy.races.base import owned_unit_count, owned_units
+from sc2bench_env.backends.sharpy.state_reader import _visible_weapon_enemies
 from sc2bench_env.catalog.knowledge import snapshot_has_ability
 from sc2bench_env.backends.sharpy.resource_feedback import resource_shortfall
 
@@ -95,6 +96,18 @@ def _alternate_warp_points(ai):
                 yield candidate
 
 
+def _warp_fire_zones(ai):
+    """Visible ground weapons that can reach the center of a warp-in."""
+    values = getattr(getattr(ai, "knowledge", None), "unit_values", None) or getattr(ai, "unit_values", None)
+    for enemy in _visible_weapon_enemies(ai):
+        reach = enemy.ground_range
+        # Sharpy includes Lock On in Cyclone range. Keep its basic weapon here.
+        if values is not None and enemy.type_id != UnitTypeId.CYCLONE:
+            reach = max(reach, values.ground_range(enemy))
+        if reach > 0 and not any(b.name == "BLINDINGCLOUD" for b in getattr(enemy, "buffs", ())):
+            yield enemy.position, reach + enemy.radius
+
+
 async def clear_warp_placement(ai, ability, point):
     """Native terrain/power placement plus live and same-frame unit space."""
     frame = getattr(getattr(ai, 'state', None), 'game_loop', 0)
@@ -114,13 +127,21 @@ async def clear_warp_placement(ai, ability, point):
         return (all(candidate.distance_to(u.position) > float(u.radius) + .75 for u in ground)
                 and all(candidate.distance_to(other) >= 1.5 for other in reserved))
 
+    fire = tuple(_warp_fire_zones(ai))
+
+    def exposed(candidate):
+        return any(candidate.distance_to(origin) <= reach for origin, reach in fire)
+
+    fallback = None
     candidates = []
     if point is not None:
         placement = await ai.find_placement(ability, near=point, max_distance=8,
                                            random_alternative=False, placement_step=1)
         if placement is not None:
             if clear(placement):
-                return placement
+                if not exposed(placement):
+                    return placement
+                fallback = placement
             candidates = [point.offset((x,y)) for x in range(-8,9,2) for y in range(-8,9,2)
                           if x*x+y*y<=64 and clear(point.offset((x,y)))]
             candidates.sort(key=lambda p:p.distance_to(point))
@@ -131,9 +152,15 @@ async def clear_warp_placement(ai, ability, point):
             if len(candidates) >= 96:
                 break
     if not candidates:
-        return None
+        return fallback
     allowed = await ai.can_place(ai._game_data.abilities[ability.value], candidates)
-    return next((p for p,ok in zip(candidates,allowed) if ok), None)
+    for candidate, ok in zip(candidates, allowed):
+        if ok:
+            if not exposed(candidate):
+                return candidate
+            if fallback is None:
+                fallback = candidate
+    return fallback
 
 
 class ActWarpGateConversion(ActBase):

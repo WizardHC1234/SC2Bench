@@ -422,15 +422,12 @@ class Zone:
         return power
 
     def go_mine(self, unit: Unit):
-        if len(self.mineral_fields) > 0:
-            # Go to mine in this zone
-            mf = self.mineral_fields[0]
-            unit.gather(mf)
-        elif self.ai.townhalls.exists and self.ai.mineral_field.exists:
-            closest_base = self.ai.townhalls.closest_to(self.center_location)
-            # Go to mine in some other base
-            mf = self.ai.mineral_field.closest_to(closest_base)
-            unit.gather(mf)
+        if self.mineral_fields and self.our_townhall and self.our_townhall.is_ready:
+            unit.gather(self.mineral_fields[0])
+        else:
+            # Defense has released this worker. Let the allocator choose a
+            # staffed base instead of sending it to an unclaimed mineral patch.
+            unit.stop()
 
     def _find_ramp(self, ai) -> Optional[ExtendedRamp]:
         if not self.ai.game_info.map_ramps:

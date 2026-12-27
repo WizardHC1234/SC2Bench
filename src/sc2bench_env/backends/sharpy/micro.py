@@ -291,6 +291,7 @@ class MissionMicroRules(MicroRules):
         self.formation_context = None
         self.spacing = None
         self.immediate_attack_siege = False
+        self.attack_zone = None
         self.defense_goal = None
         self.mission_units = ()
         self.support_ground_expected = False
@@ -669,6 +670,28 @@ class MissionMicroRules(MicroRules):
         except (AttributeError, IndexError, TypeError, ValueError, RuntimeError, OverflowError):
             return False
 
+    def _attack_at_objective(self, unit, command):
+        """Give an arrived attack-move a destination when the center is empty."""
+        from sharpy.combat.attack_targets import invalid_target
+        from sc2bench_env.backends.sharpy.weapon_facts import has_active_weapon
+
+        zone = self.attack_zone
+        if (not command.is_attack or command.ability is not None or command.is_final
+                or not isinstance(command.target, Point2) or command.target != zone.center_location
+                or unit.distance_to(zone.center_location) > zone.radius
+                or unit.weapon_cooldown > 0 or not has_active_weapon(unit)):
+            return command
+        buildings = (enemy for enemy in zone.known_enemy_units
+                     if enemy.is_structure and enemy.is_ready and not enemy.is_hallucination
+                     and not invalid_target(self.ai, enemy) and self.unit_values.real_range(unit, enemy) > 0)
+        nearest = min(buildings, key=unit.distance_to, default=None)
+        if nearest is None:
+            return command
+        nearby = visible_combat_enemies(self.ai, unit, unit_values=self.unit_values)
+        if self._weapon_contact(unit, nearby):
+            return command
+        return Action(nearest.position, True)
+
     def guard_action(self, unit, command, *, group_units=()):
         if _form_change_pending(unit):
             return NoAction()
@@ -687,6 +710,8 @@ class MissionMicroRules(MicroRules):
                 and not visible_combat_enemies(self.ai, unit, group_units, unit_values=self.unit_values)):
             passage.approach(unit, self.defense_goal)
             return command
+        if self.attack_zone is not None:
+            return self._attack_at_objective(unit, command)
         if self.boundary is None or self.return_point is None:
             return command
         # Local combat can cross the station edge. Sight alone must not keep

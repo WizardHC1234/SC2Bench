@@ -1043,6 +1043,9 @@ class ActCombatMission(ActBase):
             return None
 
         if self.style == "defend":
+            # The ramp station may lie outside the requested retreat zone.
+            if self.phase == "withdrawing" and self.retreat_method == "zone":
+                return center
             self._hold_point = self._defend_station(zone, center)
             return self._hold_point
         return center
@@ -2185,7 +2188,14 @@ class ActCombatMission(ActBase):
         move_type = getattr(MoveType, move_name, MoveType.Assault)
         self.transport_activity = "support"
         target = self._local_attack_point(free, zone, target)
-        await self._drive_combat(free, target, move_type)
+        rules = self._micro_rules if self._micro_started else None
+        if rules is not None and self.style == "attack" and self.phase == "fight":
+            rules.attack_zone = zone
+        try:
+            await self._drive_combat(free, target, move_type)
+        finally:
+            if rules is not None:
+                rules.attack_zone = None
         return False
 
     def _army_in_contact(self, units) -> bool:

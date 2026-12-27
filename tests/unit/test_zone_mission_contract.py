@@ -8,7 +8,9 @@ from tests.unit.test_home_emergency_defense import scene, run
 from tests.unit.test_zone_contents import Adapter, entity
 from sc2.ids.unit_typeid import UnitTypeId as U
 from sc2.position import Point2
+from sharpy.combat.action import Action
 from sc2bench_env.backends.sharpy.combat_observation import member_zones, observe_group_activity
+from sc2bench_env.backends.sharpy.micro import MissionMicroRules
 from sc2bench_env.backends.sharpy.zone_contents import ZoneEnemyTracker
 from sc2bench_env.backends.sharpy.zones import ZoneRegistry
 from sc2bench_env.interface.observation_text import content, group_position_lines
@@ -102,6 +104,53 @@ def test_local_attack_stays_with_mission_and_respects_fog_and_weapon_type(kind):
     for style, phase in [("attack", "withdrawing"), ("defend", "fight"), ("clear", "fight")]:
         act.style, act.phase = style, phase
         assert point() == target
+
+
+@pytest.mark.parametrize("kind", [U.MARINE, U.IMMORTAL, U.ROACH])
+def test_only_unengaged_attackers_close_on_visible_buildings_in_the_ordered_zone(kind):
+    center = Point2((0, 0))
+    rear = UnitStub(1, kind, weapon_cooldown=0)
+    front = UnitStub(2, kind, position=(10, 0), weapon_cooldown=3)
+    building = UnitStub(3, U.ENGINEERINGBAY, position=(13, 0), is_structure=True, can_attack=False)
+    other = UnitStub(4, U.PYLON, position=(-8, 0), is_structure=True, can_attack=False)
+    act = mission(own=[front, rear], structures=[building, other])
+    rules = MissionMicroRules()
+    rules.ai, rules.unit_values = act.ai, act.unit_values
+    act.ai.all_enemy_units = [building, other]
+    rules.attack_zone = NS(center_location=center, radius=15, known_enemy_units=[building])
+    attack = Action(center, True)
+    assert rules.guard_action(rear, attack).target == building.position
+    assert rules.guard_action(front, attack) is attack
+    front.weapon_cooldown = 0
+    assert rules.guard_action(front, attack) is attack
+    for command in (Action(center, False), Action(building, True), Action(Point2((3, 4)), True)):
+        assert rules.guard_action(rear, command) is command
+    for field in ("is_snapshot", "is_memory", "is_hallucination", "is_flying"):
+        setattr(building, field, True)
+        assert rules.guard_action(rear, attack) is attack
+        setattr(building, field, False)
+    rear.position = Point2((-40, 0))
+    assert rules.guard_action(rear, attack) is attack
+    rear.position = center
+    act.ai.all_enemy_units.append(UnitStub(5, U.MARINE, position=(2, 0)))
+    assert rules.guard_action(rear, attack) is attack
+    act.ai.all_enemy_units.pop()
+    rules.attack_zone = None
+    assert rules.guard_action(rear, attack) is attack
+
+
+@pytest.mark.parametrize("kind", [U.MARINE, U.STALKER, U.HYDRALISK])
+def test_zone_retreat_enters_base_before_taking_ramp_station(kind):
+    unit = UnitStub(1, kind)
+    act = mission(own=[unit])
+    center, station = Point2((0, 0)), Point2((14, -14))
+    act.style, act.phase, act.retreat_method = "defend", "withdrawing", "zone"
+    act._resolve_zone = lambda: (None, NS(center_location=center))
+    act._defend_station = lambda *_: station
+    act.ai.zone_registry = NS(own_zones={unit.tag: act.zone_id})
+    assert act._resolve_target() == center
+    act._run_withdraw([unit], act._resolve_target())
+    assert act.phase == "fight" and act._resolve_target() == station
 
 
 @pytest.mark.parametrize("kind", [U.MARINE, U.STALKER, U.HYDRALISK])

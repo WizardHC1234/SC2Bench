@@ -6,8 +6,11 @@ from math import ceil
 
 from sc2.constants import ALL_GAS
 from sc2.ids.unit_typeid import UnitTypeId
+from sc2pathlib import MapType
 from sharpy.managers.core.unit_value import UnitValue
 from sharpy.plans.tactics.distribute_workers import DistributeWorkers
+
+from sc2bench_env.backends.sharpy.state_reader import _visible_weapon_enemies
 
 
 def worker_assignment_limits(ai) -> dict[int, str]:
@@ -118,7 +121,32 @@ class DynamicDistributeWorkers(DistributeWorkers):
         return bool(fields) and all(enemy.distance_to(patch) > margin for patch in fields)
 
     def _safe_zone(self, unit, worker=None):
-        return self._zone_limit(unit, worker) is None
+        if self._zone_limit(unit, worker) is not None:
+            return False
+        if worker is None or not getattr(self.ai, "all_enemy_units", ()):
+            return True
+        if self.zone_manager.zone_for_unit(worker) is self.zone_manager.zone_for_unit(unit):
+            return True
+        # A safe destination can still be separated from the worker by a fight.
+        path = None
+        for enemy in _visible_weapon_enemies(self.ai):
+            if enemy.type_id in UnitValue.worker_types and not enemy.is_attacking:
+                continue
+            reach = self.unit_values.real_range(enemy, worker)
+            if enemy.type_id == UnitTypeId.CYCLONE and enemy.ground_range > 0:
+                reach = enemy.ground_range + enemy.radius + worker.radius
+            if reach <= 0:
+                continue
+            if path is None:
+                tiles, _ = self.pather.map.find_path(MapType.Ground, tuple(worker.position), tuple(unit.position))
+                # Use tile centers and ignore rounding inside the starting tile.
+                path = [(x + .5, y + .5) for x, y in tiles[1:]]
+            # A worker already under fire may still move away from the threat.
+            x, y = enemy.position
+            limit_sq = min(reach, worker.position.distance_to(enemy.position)) ** 2
+            if any((px - x) ** 2 + (py - y) ** 2 < limit_sq for px, py in path):
+                return False
+        return True
 
     def _zone_limit(self, unit, worker=None):
         zone = self.zone_manager.zone_for_unit(unit)

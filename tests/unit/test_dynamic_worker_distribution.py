@@ -3,6 +3,7 @@ from types import SimpleNamespace as NS
 
 import pytest
 from sc2.ids.unit_typeid import UnitTypeId as U
+from sc2.position import Point2
 from sc2.units import Units
 from sharpy.managers.core.roles import UnitTask
 from sharpy.plans.tactics.distribute_workers import DistributeWorkers, WorkStatus
@@ -61,6 +62,7 @@ def test_no_mineral_slots_does_not_reserve_nonexistent_work():
 
 def setup_work():
     allocator = DynamicDistributeWorkers()
+    allocator.ai = NS(all_enemy_units=[])
     safe = NS(is_ours=True, is_under_attack=False, needs_evacuation=False)
     allocator.zone_manager = NS(zone_for_unit=lambda unit: safe)
     hall = NS(type_id=U.COMMANDCENTER, tag=1, is_ready=True, has_vespene=False)
@@ -486,3 +488,63 @@ def test_no_transfer_warning_if_local_workers_fill_the_request(distribution):
     act.assign_to_work = lambda w, site: assigned.append((w.tag, site.tag))
     assert run_pass(act) == {}
     assert assigned == [(w.tag, gas.tag) for w in act.ai.workers[1:4]]
+
+
+def test_released_defender_never_mines_an_unowned_expansion(distribution):
+    act, hall, _ = distribution
+    worker = act.ai.workers[0]
+    orders = []
+    worker.gather = lambda field: orders.append(field.tag)
+    worker.stop = lambda: orders.append("stop")
+    hall.position = Point2((10, 10))
+    zone = hall.zone
+    zone.ai = NS(townhalls=NS(exists=True, closest_to=lambda _: hall),
+                 mineral_field=NS(exists=True, closest_to=lambda _: NS(tag=999)))
+    zone.center_location, zone.our_townhall = hall.position, hall
+    zone.mineral_fields = []
+    Zone.go_mine(zone, worker)
+    assert orders == ["stop"]
+    zone.mineral_fields = [NS(tag=81)]
+    Zone.go_mine(zone, worker)
+    assert orders[-1] == 81
+    zone.our_townhall = None
+    Zone.go_mine(zone, worker)
+    assert orders[-1] == "stop"
+
+
+def test_cross_base_transfer_waits_for_a_clear_lane(distribution):
+    act, hall, gas = distribution
+    worker = act.ai.workers[0]
+    worker.position = Point2((5, 10))
+    remote = gas.zone
+    gas.position = Point2((35, 10))
+    raider = NS(type_id=U.ROACH, position=Point2((20, 11)), is_visible=True, can_attack=True,
+                is_memory=False, is_snapshot=False, is_hallucination=False, is_ready=True)
+    act.ai.all_enemy_units = [raider]
+    act.unit_values = NS(real_range=lambda enemy, target: 5)
+    route = [(x, 10) for x in range(5, 36)]
+    act.pather = NS(map=NS(find_path=lambda *args: (route, 30)))
+    act.work_queue = [WorkStatus(gas, 3)]
+    act.active_gas_workers, act.gas_workers_target = 0, 3
+    assert act.get_new_work(worker) is None
+    assert act.work_queue[0].available == 3 and act.active_gas_workers == 0
+    assert act._safe_zone(gas) and act._safe_zone(hall, worker)
+    worker.zone = remote
+    assert act._safe_zone(gas, worker)
+    worker.zone = hall.zone
+    raider.is_memory = True
+    assert act._safe_zone(gas, worker)
+    raider.is_memory = False
+    raider.type_id, raider.is_powered = U.PHOTONCANNON, False
+    assert act._safe_zone(gas, worker)
+    raider.is_powered = True
+    assert not act._safe_zone(gas, worker)
+    raider.type_id = U.ROACH
+    worker.position = Point2((5.9, 10.5))
+    raider.position = Point2((3, 10.5))
+    assert act._safe_zone(gas, worker)
+    raider.position = Point2((9, 10.5))
+    assert not act._safe_zone(gas, worker)
+    raider.position = Point2((20, 21))
+    assert act.get_new_work(worker) is gas
+    assert act.active_gas_workers == 1
