@@ -18,6 +18,7 @@ from sc2bench_env.catalog.knowledge import snapshot_has_ability
 from sc2bench_env.backends.sharpy.resource_feedback import resource_shortfall
 
 _POWER_RADIUS = 6.5
+_WARP_CLEARANCE = .75  # space reserved around each warp-in center
 _FREE_WARP_ABILITY = 4115
 
 
@@ -97,7 +98,7 @@ def _alternate_warp_points(ai):
 
 
 def _warp_fire_zones(ai):
-    """Visible ground weapons that can reach the center of a warp-in."""
+    """Check the same footprint for enemy fire and placement clearance."""
     values = getattr(getattr(ai, "knowledge", None), "unit_values", None) or getattr(ai, "unit_values", None)
     for enemy in _visible_weapon_enemies(ai):
         reach = enemy.ground_range
@@ -105,7 +106,7 @@ def _warp_fire_zones(ai):
         if values is not None and enemy.type_id != UnitTypeId.CYCLONE:
             reach = max(reach, values.ground_range(enemy))
         if reach > 0 and not any(b.name == "BLINDINGCLOUD" for b in getattr(enemy, "buffs", ())):
-            yield enemy.position, reach + enemy.radius
+            yield enemy.position, reach + enemy.radius + _WARP_CLEARANCE
 
 
 async def clear_warp_placement(ai, ability, point):
@@ -124,8 +125,8 @@ async def clear_warp_placement(ai, ability, point):
         reserved = [*reserved, *ai._bench_rejected_warps]
 
     def clear(candidate):
-        return (all(candidate.distance_to(u.position) > float(u.radius) + .75 for u in ground)
-                and all(candidate.distance_to(other) >= 1.5 for other in reserved))
+        return (all(candidate.distance_to(u.position) > float(u.radius) + _WARP_CLEARANCE for u in ground)
+                and all(candidate.distance_to(other) >= 2 * _WARP_CLEARANCE for other in reserved))
 
     fire = tuple(_warp_fire_zones(ai))
 

@@ -36,6 +36,13 @@ def test_exposed_warp_prefers_native_valid_alternative():
     ai.can_place.assert_awaited_once()
 
 
+@pytest.mark.parametrize("gap,expected", [(.326, BACK), (1.0, HOME)])
+def test_warp_checks_the_unit_footprint_at_a_stalkers_range_edge(gap, expected):
+    # Acropolis Power: the center was outside range, but the Zealot was not.
+    ai = scene(position=HOME.offset((6 + .625 + gap, 0)))
+    assert asyncio.run(clear_warp_placement(ai, ABILITY, HOME)) == expected
+
+
 @pytest.mark.parametrize("blocked", ["unsafe", "reserved", "illegal"])
 def test_warp_keeps_original_legal_point_without_safe_alternative(blocked):
     ai = scene()
