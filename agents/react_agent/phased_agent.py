@@ -147,9 +147,7 @@ class PhasedReActAgent(ReActAgent):
             if self.verbose and content:
                 _print_block("Model note", content)
             if not calls:
-                reasoning = response.get("reasoning") or ""
-                hint = "OK." if content.strip() or isinstance(reasoning, str) and reasoning.strip() else NO_TOOLS
-                self.messages.append({"role": "user", "content": hint})
+                self.messages.append({"role": "user", "content": NO_TOOLS})
                 continue
             kind, problem = _reply_kind(calls, request.tool_specs)
             if response.get("finish_reason") == "length":
@@ -163,12 +161,17 @@ class PhasedReActAgent(ReActAgent):
 
             def append_receipts():
                 texts = consolidated_receipts(adapter, entries)
+                only_repeats = kind == "query" and len(entries) == len(calls)
                 for source, (tool_call, _result), rendered in zip(calls, entries, texts):
                     if kind == "query":
-                        rendered = query_receipt(seen_queries, tool_call, _result, rendered)
+                        full = rendered
+                        rendered = query_receipt(seen_queries, tool_call, _result, full)
+                        only_repeats = only_repeats and rendered != full
                     self.messages.append({"role": "tool", "tool_call_id": source["id"], "content": rendered})
                     if self.verbose:
                         _print_block("Tool result", rendered)
+                if only_repeats:
+                    self._note_repeated_reads(_round)
 
             for index, call in enumerate(calls):
                 native = ToolCall(call["name"], deepcopy(call["arguments"]))

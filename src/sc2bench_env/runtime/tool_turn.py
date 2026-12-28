@@ -13,6 +13,7 @@ from sc2bench_env.interface.actions import (
     parse_advance_action,
     parse_game_action,
 )
+from sc2bench_env.interface.feedback import orbital_cast_budget
 from sc2bench_env.interface.tools import (
     KNOWLEDGE_TOOLS,
     READ_TOOLS,
@@ -39,15 +40,7 @@ def _ability_preview(action, staged, abilities, race):
     requests = [item.action for item in (*staged, action)]
     if name in _ORBITAL_ACTIONS:
         costs = [get_target(item, race=race).energy for item in requests if item in _ORBITAL_ACTIONS]
-        energies = abilities.get("orbital_energies")
-        available = None
-        if energies is not None and all(isinstance(value, (int, float)) for value in energies):
-            # Energy cannot be pooled across Orbitals. One Orbital can cast on successive frames.
-            if len(set(costs)) == 1 and costs[0] > 0:
-                # The displayed energy is rounded. The backend's first-cast count is exact.
-                ready = abilities.get("scan_ready")
-                first = ready if ready is not None else sum(value >= costs[0] for value in energies)
-                available = first + sum(max(0, int(value // costs[0]) - 1) for value in energies)
+        available = orbital_cast_budget(abilities, costs[0]) if len(set(costs)) == 1 else None
         facts = dict(orbital_casts=available, requested_casts=len(costs), requested_energy=sum(costs))
         if name == "supply_drop":
             facts.update(supply_per_drop=food_provided(race, "supply_depot"),

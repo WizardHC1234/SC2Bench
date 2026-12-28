@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 
+import hashlib
 import json
 import re
 import ssl
@@ -110,6 +111,8 @@ def make_llm_call(
     *, api_key: str, base_url: str = DEFAULT_API_BASE_URL, model: str = DEFAULT_MODEL,
     timeout: float = 120, temperature: float = DEFAULT_TEMPERATURE, thinking: bool = False,
     preserve_think_tags: bool = False,
+    payload_builder: Optional[Callable[..., dict[str, Any]]] = None,
+    open_request: Optional[Callable[..., Any]] = None,
 ) -> Callable[..., dict[str, Any]]:
     if not api_key.strip():
         raise ValueError("LLM_API_KEY is required")
@@ -125,7 +128,7 @@ def make_llm_call(
 
     def call(messages: list[dict[str, Any]], tools: Optional[list] = None, *,
              max_tokens: Optional[int] = None, **_ignored: Any) -> dict[str, Any]:
-        payload = build_chat_payload(
+        payload = (payload_builder or build_chat_payload)(
             model=model, messages=messages, temperature=temperature,
             thinking=thinking, tools=tools,
         )
@@ -141,7 +144,7 @@ def make_llm_call(
         started = time.perf_counter()
         context = _https_context() if parsed_url.scheme == "https" else None
         try:
-            with urlopen(request, timeout=timeout, context=context) as http_response:
+            with (open_request or urlopen)(request, timeout=timeout, context=context) as http_response:
                 completion = json.loads(http_response.read().decode("utf-8"))
             choice = completion["choices"][0]
             message = choice["message"]
@@ -155,10 +158,15 @@ def make_llm_call(
                 content, thoughts = split_reasoning(raw)
             tool_calls = _parse_tool_calls(
                 message if isinstance(message, Mapping) else {}, tools)
+            fingerprint = completion.get("system_fingerprint")
             return {
                 "content": content, "raw_content": raw if isinstance(raw, str) else "",
                 "reasoning": message.get("reasoning_content") or message.get("reasoning") or thoughts,
                 "model": completion.get("model") or model,
+                "model_reported": completion.get("model") or None,
+                "request_sha256": hashlib.sha256(request.data).hexdigest(),
+                **({"system_fingerprint_sha256": hashlib.sha256(fingerprint.encode()).hexdigest()}
+                   if isinstance(fingerprint, str) and fingerprint else {}),
                 "usage": completion.get("usage") or {},
                 "finish_reason": choice.get("finish_reason") or "",
                 "thinking_requested": thinking,

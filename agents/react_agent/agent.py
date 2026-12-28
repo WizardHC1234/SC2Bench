@@ -12,7 +12,10 @@ from sc2bench_env.interface.agent import AgentInput, AgentStopped, AgentTurn
 from sc2bench_env.adapters.llm.react import query_receipt
 from sc2bench_env.interface.tools import ToolCall, ToolResult
 
-from .prompts import ADVANCE_REMINDER, DECISION_REMINDER, NO_TOOLS, POLICY_GUIDANCE, gameplay_tool_schemas, react_prompt_parts
+from .prompts import (
+    ADVANCE_REMINDER, NO_TOOLS, POLICY_GUIDANCE, REPEATED_READS,
+    gameplay_tool_schemas, react_prompt_parts,
+)
 
 
 class ReActAgent(LLMAgent):
@@ -72,14 +75,7 @@ class ReActAgent(LLMAgent):
             if self.verbose and content:
                 _print_block("Model note", content)
             if not calls:
-                # In the author's ALFWorld loop, a think: step receives OK.
-                # Here plain assistant text is the reasoning step; no game
-                # tool or time advance occurs. Native reasoning is retained too.
-                reasoning = response.get("reasoning") or ""
-                if content.strip() or (isinstance(reasoning, str) and reasoning.strip()):
-                    self.messages.append({"role": "user", "content": "OK."})
-                else:
-                    self.messages.append({"role": "user", "content": NO_TOOLS})
+                self.messages.append({"role": "user", "content": NO_TOOLS})
                 continue
 
             advances = [i for i, c in enumerate(calls) if c.get("name") == "advance"]
@@ -98,6 +94,7 @@ class ReActAgent(LLMAgent):
                 self.messages.append({"role": "user", "content": problem})
                 continue
 
+            only_repeats = not advances
             for index, call in enumerate(calls):
                 # Preserve the preceding receipts, but never submit an advance
                 # chosen before the model could see them.
@@ -118,8 +115,9 @@ class ReActAgent(LLMAgent):
                     result = request.call_tool(tool_call)
                     if not isinstance(result, ToolResult):
                         raise TypeError("invalid tool result")
-                    rendered = adapter.render_tool_result(tool_call, result)
-                    rendered = query_receipt(seen_queries, tool_call, result, rendered)
+                    full = adapter.render_tool_result(tool_call, result)
+                    rendered = query_receipt(seen_queries, tool_call, result, full)
+                    only_repeats = only_repeats and rendered != full
                 except Exception as error:
                     # The callback may have applied the action before failing.
                     # Stop rather than replaying an action of unknown outcome.
@@ -140,14 +138,24 @@ class ReActAgent(LLMAgent):
                         self._reject_tool_reply(calls[index + 1:], "Unexpected decision boundary; remaining calls were not submitted.")
                         raise AgentStopped("agent_stopped", agent_context=context())
                     return AgentTurn(context(), tuple(failures))
+            if only_repeats:
+                self._note_repeated_reads(_round)
         raise AgentStopped("tool_round_limit", agent_context=context())
 
+    def _note_repeated_reads(self, round_index: int) -> None:
+        """Only intervene after two entire replies with no new read result."""
+        if self._last_repeated_round == round_index - 1:
+            self.messages.append({"role": "user", "content": REPEATED_READS})
+            self._last_repeated_round = None
+        else:
+            self._last_repeated_round = round_index
+
     def _append_turn_input(self, request: AgentInput) -> None:
+        self._last_repeated_round = None
         fresh = not self.messages or self.conversation_mode == "per_decision"
         super()._append_turn_input(request)
-        self.messages[-1]["content"] += "\n\n" + DECISION_REMINDER
         if self._mixed_advance and not fresh:
-            self.messages[-1]["content"] += " " + ADVANCE_REMINDER
+            self.messages[-1]["content"] += "\n\n" + ADVANCE_REMINDER
         self._mixed_advance = False
         if fresh:
             race = str(request.observation.game.race or "terran").strip().lower()

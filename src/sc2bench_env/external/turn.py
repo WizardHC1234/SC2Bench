@@ -24,11 +24,10 @@ class TurnInput:
 
     def render(self, *, first: bool) -> str:
         from sc2bench_env.adapters.llm.observation import platform_messages
-        from sc2bench_env.adapters.llm.react import DECISION_REMINDER
 
         briefing = platform_messages(
             "", self.observation, self.feedback, previous=self.previous,
-        )[1]["content"] + "\n\n" + DECISION_REMINDER
+        )[1]["content"]
         if self.marker:
             briefing += "\n\nmarker:\n" + self.marker
         if not first:

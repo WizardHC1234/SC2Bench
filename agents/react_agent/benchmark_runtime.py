@@ -37,22 +37,27 @@ def reasoning_options(model):
     return {"thinking_requested": thinking, "reasoning_effort": effort}
 
 
-def install_worker_hooks(options):
+def _setup_worker_temp(options):
     directory = Path(options["temp_dir"])
     directory.mkdir(parents=True, exist_ok=True)
     os.environ["TMPDIR"] = str(directory)
     tempfile.tempdir = str(directory)
 
+
+def _request_handlers(options):
+    """Bind payload and transport settings to this client's model and budget."""
     def payload(**kwargs):
-        pregame_thinking = API_ROLE.get() == "initialization" and options.get("pregame_thinking", False)
-        result = _NATIVE_PAYLOAD(**{**kwargs, "thinking": pregame_thinking})
+        role = API_ROLE.get()
         effort = options.get("reasoning_effort")
+        thinking = ((role == "initialization" and options.get("pregame_thinking", False))
+                    or (role == "main" and effort is None and options.get("native_thinking", False)))
+        result = _NATIVE_PAYLOAD(**{**kwargs, "thinking": thinking})
         if effort is not None:
             result.pop("chat_template_kwargs", None)
             result["reasoning_effort"] = effort
         else:
-            result["thinking"] = {"type": "enabled" if pregame_thinking else "disabled"}
-        if API_ROLE.get() == "compaction":
+            result["thinking"] = {"type": "enabled" if thinking else "disabled"}
+        if role == "compaction":
             limit_key = "max_completion_tokens" if effort is not None else "max_tokens"
             result[limit_key] = options["summary_max_tokens"]
         return result
@@ -64,8 +69,13 @@ def install_worker_hooks(options):
             handlers.append(HTTPSHandler(context=context))
         return build_opener(*handlers).open(request, timeout=timeout)
 
-    client_module.build_chat_payload = payload
-    client_module.urlopen = direct_open if options.get("direct_http") else _NATIVE_OPEN
+    return payload, direct_open if options.get("direct_http") else _NATIVE_OPEN
+
+
+def install_worker_hooks(options):
+    """Compatibility entry point for standalone workers using the raw client."""
+    _setup_worker_temp(options)
+    client_module.build_chat_payload, client_module.urlopen = _request_handlers(options)
 
 
 @contextmanager
@@ -100,7 +110,7 @@ def startup_lock(directory):
 
 
 def backend_factory(options):
-    install_worker_hooks(options)
+    _setup_worker_temp(options)
     if options.get("backend") == "fake":
         return "fake"
     from sc2bench_env.backends.sharpy.backend import SharpyBackend
@@ -133,7 +143,7 @@ class RecordedCompactingAgent(CompactingReActAgent):
         self._audit_log = audit
         self._debug_requests = options.get("debug_requests", False)
         self._pregame_enabled = bool(options.get("pregame_strategy", False))
-        self._pregame_thinking = bool(options.get("pregame_thinking") or options.get("thinking_requested"))
+        self._pregame_thinking = _pregame_thinking(options)
         skill_name = options.get("skill_name", "none")
         if self._pregame_enabled and skill_name != "none":
             raise ValueError("Pre-game strategy generation and a built-in skill cannot be combined")
@@ -150,7 +160,8 @@ class RecordedCompactingAgent(CompactingReActAgent):
             summary_max_tokens=options["summary_max_tokens"],
             episode_instance=audit.instance, audit_dir=Path(options["record_dir"]) / "audits",
             thinking_requested=options.get("thinking_requested", False), max_api_attempts=options["api_attempts"],
-            api_retry_delay_seconds=1, max_consecutive_rejections=3,
+            api_retry_delay_seconds=options.get("api_retry_delay_seconds", 1),
+            max_consecutive_rejections=options.get("max_consecutive_rejections", 3),
             max_tool_rounds=options["max_tool_rounds"],
             verbose=options.get("debug_logs", True), skill_name=skill_name,
             conversation_mode="full_session", strategic_guidance=options.get("strategic_guidance", False),
@@ -214,17 +225,28 @@ class RecordedCompactingAgent(CompactingReActAgent):
         self._audit_log.write("request" if filename == "requests.jsonl" else "event", values)
 
 
+def _pregame_thinking(options):
+    return bool(options.get("pregame_thinking") or (
+        options.get("thinking_requested") and not options.get("native_thinking")))
+
+
 def agent_factory(model, options):
-    options = {**options, **reasoning_options(model)}
-    install_worker_hooks(options)
+    # The single-game CLI supports a native thinking switch for gameplay only.
+    native_thinking = bool(options.get("native_thinking")) and model.get("reasoning_effort") is None
+    reasoning = ({"thinking_requested": True, "reasoning_effort": None}
+                 if native_thinking else reasoning_options(model))
+    options = {**options, **reasoning, "native_thinking": native_thinking}
+    payload_builder, open_request = _request_handlers(options)
     audit = EpisodeAudit(options["record_dir"], uuid4().hex)
     settings = dict(api_key=model["api_key"], base_url=model["api_url"],
                     model=model["model_name"], timeout=options["api_timeout"],
-                    temperature=model.get("temperature", DEFAULT_TEMPERATURE), preserve_think_tags=True)
-    native = _NATIVE_CALL(**settings, thinking=options["thinking_requested"])
-    pregame_only = options.get("pregame_thinking", False) and not options["thinking_requested"]
-    initialize = _NATIVE_CALL(**settings, thinking=True) if pregame_only else native
-    counts = {"main": 0, "compaction": 0, "initialization": 0}
+                    temperature=model.get("temperature", DEFAULT_TEMPERATURE), preserve_think_tags=True,
+                    payload_builder=payload_builder, open_request=open_request)
+    thinking = {"main": options["thinking_requested"],
+                "compaction": options["thinking_requested"] and not native_thinking,
+                "initialization": _pregame_thinking(options)}
+    clients = {flag: _NATIVE_CALL(**settings, thinking=flag) for flag in set(thinking.values())}
+    counts = dict.fromkeys(thinking, 0)
 
     def invoke(role, messages, tools=None):
         counts[role] += 1
@@ -234,8 +256,7 @@ def agent_factory(model, options):
         error = None
         token = API_ROLE.set(role)
         try:
-            callback = initialize if role == "initialization" else native
-            response = callback(messages, tools=tools)
+            response = clients[thinking[role]](messages, tools=tools)
             return response
         except Exception as failure:
             error = type(failure).__name__
@@ -249,8 +270,11 @@ def agent_factory(model, options):
                 "role": role, "call_index": counts[role], "started_at": started,
                 "finished_at": datetime.now(timezone.utc).isoformat(),
                 "input_game_time_seconds": 60 * int(match[1]) + int(match[2]) if match else None,
-                "usage": response.get("usage") or {}, "model_reported": response.get("model"),
-                "thinking_requested": options["thinking_requested"] or (role == "initialization" and pregame_only),
+                "usage": response.get("usage") or {},
+                "model_reported": response.get("model_reported"),
+                **{key: response[key] for key in ("request_sha256", "system_fingerprint_sha256")
+                   if key in response},
+                "thinking_requested": thinking[role],
                 "reasoning_effort_requested": options.get("reasoning_effort"),
                 "error": error or response.get("error"), "http_status": response.get("http_status"),
                 "wall_time_seconds": round(time.perf_counter() - tick, 6),

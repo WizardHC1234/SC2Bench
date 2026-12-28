@@ -117,6 +117,28 @@ def test_query_and_action_phases_can_be_skipped_for_plain_waiting():
         assert state.turn.finish().to_dicts() == [{"name": "advance", "arguments": {"seconds": 5}}]
 
 
+@pytest.mark.parametrize("agent_type", [ReActAgent, PhasedReActAgent])
+@pytest.mark.parametrize("race", ["terran", "protoss", "zerg"])
+def test_stalled_read_rounds_preserve_calls_and_allow_new_information(agent_type, race):
+    army = ("query_army_state", {})
+    production = ("query_production_state", {})
+    model, seen = _script(
+        _reply(army), _reply(army), _reply(army, production),
+        _reply(army), _reply(production), _reply(note="Okay."),
+        _reply(army), _reply(("advance", {"seconds": 5})),
+    )
+    with _decision(race) as state:
+        agent_type(model, verbose=False, skill_name="none")(state.request)
+        assert [s["messages"][-1]["role"] for s in seen[1:]] == [
+            "tool", "tool", "tool", "tool", "user", "user", "tool",
+        ]
+        assert "repeated earlier queries" in seen[5]["messages"][-1]["content"]
+        assert "No tool was called" in seen[6]["messages"][-1]["content"]
+        assert len(_tool_texts(seen[-1]["messages"])) == 7
+        assert [c.name for c in state.calls].count("advance") == 1
+        assert state.turn.finish().to_dicts() == [{"name": "advance", "arguments": {"seconds": 5}}]
+
+
 def test_queries_and_corrections_remain_available_after_action_feedback():
     with _decision() as state:
         def correct(messages, _schemas):

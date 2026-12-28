@@ -6,7 +6,7 @@ import hashlib
 from agents.llm_agent.tools import tool_schemas
 from sc2bench_env.interface.platform_prompt import default_prompt_parts
 from sc2bench_env.adapters.llm.react import (
-    ADVANCE_DESCRIPTION, DECISION_REMINDER, REACT_GUIDANCE, REACT_INTERACTION,
+    ADVANCE_DESCRIPTION, REACT_GUIDANCE, REACT_INTERACTION,
     STRATEGIC_GUIDANCE, react_prompt_parts,
 )
 
@@ -40,8 +40,12 @@ POLICY_GUIDANCE = (
     "Adjust the plan when the observed situation requires it, and resume it when feasible."
 )
 NO_TOOLS = (
-    "The reply contained neither analysis nor a tool call. "
-    "Continue from the current observation."
+    "No tool was called. Game time and orders are unchanged. "
+    "Use a tool to continue, or call advance alone when ready."
+)
+REPEATED_READS = (
+    "The last two replies repeated earlier queries. Use the results above to choose your next action. "
+    "If your plan is ready, call advance alone."
 )
 
 

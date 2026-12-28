@@ -376,6 +376,9 @@ def group_report(attempts, instances, expected, *, all_rows=None):
         "missing_identities": [identity_dict(key) for key in missing], "duplicate_valid_identities": duplicates,
         "outcome_counts": dict(outcomes), "win_rate": outcomes["victory"] / n if n else None,
         "attempts": len(attempts), "attempts_by_status": dict(Counter(a["evaluated_status"] for a in attempts)),
+        "failed_attempts_by_end_reason": dict(Counter(
+            a.get("end_reason") or a.get("indexed_end_reason") or "unknown" for a in failed_attempts
+        )),
         "total_valid_game_seconds": seconds,
         "mean_valid_game_seconds": mean(a["game_seconds"] for a in valid) if valid else None,
         "mean_valid_decisions": mean(a["decisions"] for a in valid) if valid else None,

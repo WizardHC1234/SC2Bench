@@ -114,11 +114,11 @@ def test_observation_context_and_section_lines_use_one_complete_view():
             assert f"[{label}]" in text
         assert "Time 00:00/10:00;" in text
         assert "remaining)" not in text
-        assert "Mineral workers: 12 / saturation 16" in text
-        assert "Vespene workers: 0 / saturation 0" in text
-        assert "Workers not gathering: 0" in text
+        assert "Minerals | 50 | 1234.5 | 12 | 16" in text
+        assert "Gas | 0 | 0 | 0 | 0" in text
+        assert "Not gathering: 0" in text
         assert "mining worker capacity" not in text.lower()
-        assert "Estimated collection rate: 1234.5 minerals/min" in text
+        assert "Stockpile | Est. income/min | Current workers | Ideal workers" in text
         assert "group_1: marine 5" in text
         assert "Moving to: zone_2" in text
         assert "requires ready supply_depot" in text
@@ -146,6 +146,17 @@ def test_context_keeps_previous_feedback_separate_from_current_observation():
         assert "[Previous Feedback]" in messages[1]["content"]
     finally:
         env.close()
+
+
+def test_larva_capacity_explanation_is_specific_to_zerg():
+    zerg = render_system_prompt(race="zerg")
+    assert "Production buildings add capacity" not in zerg
+    assert "Additional Hatcheries increase larva production" in zerg
+    assert "Tech structures unlock unit types" in zerg
+    for race in ("terran", "protoss"):
+        prompt = render_system_prompt(race=race)
+        assert "Production buildings add capacity" in prompt
+        assert "Additional Hatcheries" not in prompt
 
 
 def test_research_mapping_only_includes_truthy_in_progress_values():

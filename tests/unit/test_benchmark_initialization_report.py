@@ -57,6 +57,15 @@ def mixed_usage():
     return attempts, instances, {("macro", 1): {}}
 
 
+def test_retry_reasons_stay_visible_after_a_valid_result(mixed_usage):
+    attempts, instances, expected = mixed_usage
+    attempts[0]["end_reason"] = "game_ended"
+    attempts[1]["end_reason"] = "tool_round_limit"
+    result = report.group_report(attempts, instances, expected)
+    assert result["failed_attempts_by_end_reason"] == {"tool_round_limit": 1}
+    assert result["valid_games"] == 1 and result["win_rate"] == 1
+
+
 def test_initialization_partition_includes_retries_without_double_counting(mixed_usage):
     attempts, instances, expected = mixed_usage
     raw = [row for item in instances.values() for row in item["rows"]]

@@ -50,13 +50,17 @@ def _failure(config: EpisodeConfig, error_type: str) -> dict[str, Any]:
     }
 
 
-def _worker_main(payload: bytes, config: EpisodeConfig, record_dir: str,
+def _worker_main(payload: bytes | Callable, config: EpisodeConfig, record_dir: str,
                  max_decisions: int, connection: Any, cancel: Any, record_console: bool = True) -> None:
     # Ctrl+C belongs to the coordinator. Workers receive cooperative cancellation;
     # unresponsive calls are stopped with their own child process tree.
     signal.signal(signal.SIGINT, signal.SIG_IGN)
     row = None
     try:
+        if callable(payload):
+            # A two-player match owns both agents and one shared SC2 game.
+            row = payload(config, Path(record_dir), max_decisions, cancel)
+            return
         import cloudpickle
         from sc2bench_env.benchmark.runner import BenchmarkRunner
 
@@ -180,11 +184,11 @@ def _worker_result(worker: _Worker, error_type: str = "WorkerExited") -> dict[st
     return row
 
 
-def run_parallel(configs: Sequence[EpisodeConfig], payload: bytes, record_dir: Path,
+def run_parallel(configs: Sequence[EpisodeConfig], payload: bytes | Callable[[int], Callable], record_dir: Path,
                  max_decisions: int, max_parallel: int,
                  on_result: Callable[[int, dict[str, Any]], None], *,
-                 record_console: bool = True) -> None:
-    """Refill freed slots immediately; the coordinator collects results in memory."""
+                 record_console: bool = True, on_tick: Callable[[], None] | None = None) -> None:
+    """Refill freed slots immediately. A job factory sees the same 1-based index as on_result."""
     context = mp.get_context("spawn")  # consistent on Windows and Linux
     active: dict[int, _Worker] = {}
     next_index = 0
@@ -194,11 +198,12 @@ def run_parallel(configs: Sequence[EpisodeConfig], payload: bytes, record_dir: P
                 index = next_index + 1
                 config = configs[next_index]
                 next_index += 1
+                job = payload(index) if callable(payload) else payload
                 receive, send = context.Pipe(duplex=False)
                 cancel = context.Event()
                 process = context.Process(
                     target=_worker_main,
-                    args=(payload, config, str(record_dir), max_decisions, send, cancel, record_console),
+                    args=(job, config, str(record_dir), max_decisions, send, cancel, record_console),
                     name=f"sc2bench-episode-{index}",
                 )
                 try:
@@ -231,6 +236,8 @@ def run_parallel(configs: Sequence[EpisodeConfig], payload: bytes, record_dir: P
                 worker.process.close()
                 del active[index]
                 on_result(index, row)
+            if on_tick is not None:
+                on_tick()
     finally:
         # Do not start pending games after interruption/coordinator error.
         for worker in active.values():

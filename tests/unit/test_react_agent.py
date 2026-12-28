@@ -7,7 +7,7 @@ import pytest
 from agents.llm_agent import LLMAgent
 from agents.llm_agent.cli import run_episode
 from agents.react_agent import ReActAgent, create_agent
-from agents.react_agent.prompts import DECISION_REMINDER, REACT_GUIDANCE, STRATEGIC_GUIDANCE
+from agents.react_agent.prompts import REACT_GUIDANCE, STRATEGIC_GUIDANCE
 from sc2bench_env import Environment
 from sc2bench_env.interface.agent import AgentInput
 from sc2bench_env.interface.config import EpisodeConfig
@@ -55,11 +55,11 @@ def test_feedback_loop_full_session_and_saved_analysis(tmp_path, capsys, race, w
                     assert (marker in basics) == (owner == race)
             assert "submit build and train requests in advance" in system
             assert "subtract living units, units in production and unstarted requests before setting count" in system
-            assert "Before the first tool call" in system and "or act directly" not in system
+            assert "or act directly" not in system
             assert "call advance alone in a separate reply" in system
             assert "even if some goals must wait" in system
             assert "Actions and advance may share" not in system
-            assert "<think>" not in system and "<think>" not in DECISION_REMINDER
+            assert "<think>" not in system
             assert "Fog may hide surviving enemies" in system
             assert "One train call" not in system
             assert "Decision timing." not in system
@@ -94,8 +94,11 @@ def test_feedback_loop_full_session_and_saved_analysis(tmp_path, capsys, race, w
     assert len(seen) == 4
     assert len([m for m in agent.messages if m["role"] == "system"]) == 1
     assert REACT_GUIDANCE in seen[0][0]["content"]
-    assert [m[-1]["content"].endswith(DECISION_REMINDER) for m in seen] == [True, False, False, True]
-    assert json.dumps(agent.messages).count(DECISION_REMINDER) == 2
+    guidance = "Briefly explain your decision and its rationale before the first tool call."
+    for messages in seen:
+        assert messages[0]["content"].count(guidance) == 1
+        assert guidance not in json.dumps(messages[1:])
+        assert "Before calling tools, summarize your decision" not in json.dumps(messages)
     assert all(STRATEGIC_GUIDANCE not in messages[0]["content"] for messages in seen)
     assert all('Strategic guidance' not in messages[0]['content'] for messages in seen)
     assert f"controlling {race}" in seen[0][0]["content"]
@@ -446,7 +449,7 @@ def test_unknown_tool_execution_is_not_retried(tmp_path):
     assert "not_submitted" in replies[1]["content"]
 
 
-def test_reasoning_steps_are_acknowledged_without_calling_environment(tmp_path):
+def test_text_only_replies_get_tool_feedback_without_calling_environment(tmp_path):
     seen, actual_calls = [], []
     replies = iter([
         {"content": "I need to inspect the available information before choosing an action.", "tool_calls": []},
@@ -470,8 +473,10 @@ def test_reasoning_steps_are_acknowledged_without_calling_environment(tmp_path):
         env.close()
     assert actual_calls == ["advance"]
     assert len(seen) == 3
-    assert seen[1][-1] == {"role": "user", "content": "OK."}
-    assert seen[2][-1] == {"role": "user", "content": "OK."}
+    for messages in seen[1:]:
+        assert messages[-1]["role"] == "user"
+        assert "No tool was called" in messages[-1]["content"]
+        assert "advance alone" in messages[-1]["content"]
     assert actions == [{"name": "advance", "arguments": {"seconds": 5}}]
 
 

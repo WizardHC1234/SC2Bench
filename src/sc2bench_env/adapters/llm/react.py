@@ -20,12 +20,11 @@ REACT_INTERACTION = (
     "After reviewing the plan, call advance alone in a separate reply, even if some goals must wait or no new actions are needed."
 )
 REACT_GUIDANCE = (
-    "At each decision step, assess the current observation, recent actions and feedback. "
+    "At each decision step, assess the current observation, recent actions and feedback, and weigh your options. "
     f"{PLANNING_RULES} "
-    "Before the first tool call, briefly state your intended action and its rationale. "
+    "Briefly explain your decision and its rationale before the first tool call. "
     "Use native tool calls for actions."
 )
-DECISION_REMINDER = "Before calling tools, summarize your decision and why in one sentence."
 ADVANCE_DESCRIPTION = (
     "Submit all staged actions and advance the game by up to the specified duration. "
     "Call advance as the only tool in a reply after reviewing the current plan. "

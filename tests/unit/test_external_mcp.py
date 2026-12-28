@@ -36,8 +36,7 @@ def _rpc(context: AgentContext, method: str, params: dict, request_id: int = 1) 
 
 
 def test_mcp_and_react_share_gameplay_tools_and_prompts():
-    from agents.react_agent.prompts import gameplay_tool_schemas
-    from agents.react_agent.prompts import DECISION_REMINDER, react_prompt_parts
+    from agents.react_agent.prompts import gameplay_tool_schemas, react_prompt_parts
     from sc2bench_env.adapters.llm import LLMAdapter
     from sc2bench_env.external.turn import TurnInput
     from sc2bench_env.interface.platform_rules import CLEAR_NOTE
@@ -64,7 +63,10 @@ def test_mcp_and_react_share_gameplay_tools_and_prompts():
             expected = LLMAdapter(react_prompt_parts(race), race=race).system_prompt().rstrip()
             briefing = turn.render(first=False)
             assert turn.render(first=True) == expected + "\n\n" + briefing
-            assert briefing.endswith(DECISION_REMINDER)
+            guidance = "Briefly explain your decision and its rationale before the first tool call."
+            assert expected.count(guidance) == 1
+            assert guidance not in briefing
+            assert "Before calling tools, summarize your decision" not in briefing
             assert "advance alone in a separate reply" in expected
             for name, description in mcp.items():
                 if name in {"dispatch_group", "attack_group"}:
