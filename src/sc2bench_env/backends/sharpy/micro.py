@@ -79,12 +79,8 @@ class MicroMedivacsSupport(MicroStep):
             if threats and self.cd_manager.is_ready(unit.tag, ability):
                 return Action(None, False, ability)
             return Action(current_command.position if current_command.position is not None else self.original_target, False)
-        # A heal order follows an out-of-range patient. Restrict both new and
-        # retained heals so that a drifting patient cannot tow support ahead.
-        healable = self._escort_ground(unit).filter(
-            lambda patient: self._is_healable(patient) and self._heal_in_range(unit, patient)
-        )
-        if unit.energy >= self.HEAL_ENERGY_FLOOR and healable:
+        healable = self._healing_targets(unit) if unit.energy >= self.HEAL_ENERGY_FLOOR else None
+        if healable:
             frame = getattr(getattr(self.ai, "state", None), "game_loop", self.ai.time)
             claims = getattr(self.ai, "_bench_medivac_patients", None)
             if claims is None or claims[0] != frame:
@@ -129,6 +125,33 @@ class MicroMedivacsSupport(MicroStep):
         reach = float(getattr(getattr(ability, "_proto", None), "cast_range", 0) or self.HEAL_RANGE)
         reach += float(getattr(unit, "radius", 0)) + float(getattr(patient, "radius", 0))
         return unit.distance_to(patient) <= reach
+
+    def _healing_targets(self, unit: Unit) -> Units:
+        ground = self._escort_ground(unit)
+        targets = ground.filter(lambda p: self._is_healable(p) and self._heal_in_range(unit, p))
+        if not at_defend_station(self, unit) or self.enemies_near_by:
+            return targets
+        rules = self.rules
+        if rules.home_defense_radius and getattr(self.ai, "bench_group0_engaged", False):
+            return targets
+
+        # Heal walks the caster into range. Only approach settled defenders
+        # from this mission, even when Sharpy split them into subgroups.
+        mission = {peer.tag for peer in rules.mission_units}
+        covered = targets.tags
+        for patient in self.ai.units:
+            if (patient.tag in covered or patient.type_id == UnitTypeId.SCV
+                    or not self._is_healable(patient) or not rules._stationary(patient)):
+                continue
+            if (patient.distance_to(rules.return_point) > DEFEND_DEPLOY_RADIUS + self.HEAL_RANGE
+                    or unit.distance_to(patient) > 2 * DEFEND_DEPLOY_RADIUS
+                    or not rules.boundary(patient.position)):
+                continue
+            if patient.tag not in mission and not self._heal_in_range(unit, patient):
+                continue
+            if not visible_combat_enemies(self.ai, patient, unit_values=getattr(self, "unit_values", None)):
+                targets.append(patient)
+        return targets
 
     def _escort_ground(self, unit: Unit) -> Units:
         ground = self.group.ground_units

@@ -18,7 +18,7 @@ from sc2.units import Units
 from s2clientprotocol import common_pb2, raw_pb2
 from sharpy.combat import Action, MoveType, NoAction
 
-from sc2bench_env.backends.sharpy.micro import MicroMedivacsSupport
+from sc2bench_env.backends.sharpy.micro import MicroMedivacsSupport, MissionMicroRules
 
 
 def bot():
@@ -179,3 +179,66 @@ def test_retreat_keeps_its_target_even_with_mission_patients(move_type):
     target = Point2((0, 0))
     action = micro.unit_solve_combat(med, Action(target, False))
     assert action.position == target and action.ability is None
+
+
+def station_support(ai, med, *defenders):
+    micro = support(ai, med, defenders, defenders[:1])
+    rules = micro.rules = MissionMicroRules()
+    rules.ai = ai
+    rules.mission_units = tuple(ai.units)
+    rules.hold_position = True
+    rules.return_point = Point2((10, 0))
+    rules.boundary = lambda p: p.distance_to(rules.return_point) <= 20
+    return micro
+
+
+def station_action(micro, med):
+    command = Action(micro.rules.return_point, True)
+    return micro.rules.solve_unit_action(micro, med, command, micro.unit_solve_combat)
+
+
+@pytest.mark.parametrize("home", [False, True])
+def test_quiet_station_allows_heal_across_subgroups_and_keeps_the_order(home):
+    ai = bot()
+    med = native_unit(ai, 1, U.MEDIVAC, (6, 0))
+    patient = native_unit(ai, 2, position=(14, 0), wounded=True)
+    micro = station_support(ai, med, native_unit(ai, 3, position=(6, 0)), patient)
+    micro.rules.compact_station = home
+    micro.rules.home_defense_radius = 20 if home else None
+    action = station_action(micro, med)
+    assert action.ability == A.MEDIVACHEAL_HEAL and action.target is patient
+    ai.state.game_loop += 1
+    approaching = native_unit(ai, 1, U.MEDIVAC, (7, 0), healing=2)
+    assert isinstance(station_action(micro, approaching), NoAction)
+    ai.state.game_loop += 1
+    recovered = native_unit(ai, 2, position=(14, 0))
+    assert station_action(station_support(ai, approaching, recovered), approaching).ability == A.HOLDPOSITION_HOLD
+
+
+@pytest.mark.parametrize("reason", ["contact", "home_attack", "boundary", "moving", "far"])
+def test_station_drops_unsafe_heal_approach(reason):
+    ai = bot()
+    med = native_unit(ai, 1, U.MEDIVAC, (6, 0), healing=2)
+    patient = native_unit(ai, 2, position=(21 if reason == "far" else 14, 0), wounded=True)
+    micro = station_support(ai, med, patient)
+    if reason == "contact":
+        micro.enemies_near_by = [object()]
+    elif reason == "home_attack":
+        micro.rules.home_defense_radius = 20
+        ai.bench_group0_engaged = True
+    elif reason == "boundary":
+        micro.rules.boundary = lambda p: p.x < 12
+    elif reason == "moving":
+        ai._game_data.abilities[A.MOVE_MOVE.value] = NS(id=A.MOVE_MOVE)
+        patient._proto.orders.add(ability_id=A.MOVE_MOVE.value)
+    assert not micro._healing_targets(med)
+
+
+def test_station_heals_other_groups_only_in_place():
+    ai = bot()
+    med = native_unit(ai, 1, U.MEDIVAC, (6, 0))
+    micro = station_support(ai, med)
+    ai.units.append(native_unit(ai, 2, position=(14, 0), wounded=True))
+    assert station_action(micro, med).ability == A.HOLDPOSITION_HOLD
+    ai.units.append(native_unit(ai, 3, position=(9, 0), wounded=True))
+    assert station_action(micro, med).target.tag == 3
