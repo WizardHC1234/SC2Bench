@@ -47,7 +47,14 @@ def test_busy_research_does_not_starve_worker_production(monkeypatch,race,kind,f
     try:
         env.reset(EpisodeConfig(race=race,opponent='veryeasy',map_name='KairosJunctionLE',game_time_limit_seconds=240))
         drive(env,[wait(2)])
-        obs,_,_,_=drive(env,[{'name':'train','arguments':{'target':worker,'count':3}},
+        # Leave room for a fourth worker and spend the surplus minerals
+        # collected while mining gas for the first upgrade.
+        if race == 'zerg':
+            setup = [{'name':'train','arguments':{'target':'overlord','count':3}}]
+        else:
+            buildings = ('pylon',) * 3 if race == 'protoss' else ('supply_depot','barracks','supply_depot')
+            setup = [{'name':'build','arguments':{'target':building}} for building in buildings]
+        obs,_,_,_=drive(env,[{'name':'train','arguments':{'target':worker,'count':3}}, *setup,
                             {'name':'research','arguments':{'target':first}},wait()])
         for _ in range(55):
             if obs.research.get(first)=='in_progress':break

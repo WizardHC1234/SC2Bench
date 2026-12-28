@@ -96,6 +96,81 @@ def test_new_frame_retains_priority_but_never_charges_paid_units_twice(race, tar
     assert all("waiting_for" not in row for row in paid)
 
 
+@pytest.mark.parametrize("race,unit,kind,other", [
+    ("terran", "marine", U.MARINE, "scv"),
+    ("protoss", "immortal", U.IMMORTAL, "stalker"),
+    ("zerg", "roach", U.ROACH, "drone"),
+])
+def test_completion_and_next_payment_share_a_frame(race, unit, kind, other):
+    first = task("train", unit, count=3, to_count=3, _ready_seen=1)
+    second = task("train", other, 2)
+    price = _estimate_cost(first, race=race)
+    other_price = _estimate_cost(second, race=race)
+    macro = scheduler([second, first], race, free_supply=price["supply"])
+    macro._ready_progress = lambda row: 2 if row is first else 0
+
+    async def produce():
+        if macro.ai.already_pending(kind):
+            return True
+        macro.ai.minerals -= price["minerals"]
+        macro.ai.vespene -= price["vespene"]
+        return False
+
+    first["_act"].execute.side_effect = produce
+    asyncio.run(macro.execute())
+    # The last slot was spent this frame. It cannot be used by another order.
+    assert second["_waiting_for"] == "supply"
+    second["_act"].execute.assert_not_awaited()
+    assert first["_paid"] and "_budget_hold" not in first
+
+    # Next native snapshot already accounts for the third unit's cost.
+    macro.ai.already_pending = lambda target: int(target == kind)
+    macro.ai.supply_cap = macro.ai.supply_used + other_price["supply"]
+    macro.ai.minerals = other_price["minerals"]
+    macro.ai.vespene = other_price["vespene"]
+    asyncio.run(macro.execute())
+    second["_act"].execute.assert_awaited_once()
+    assert "_budget_hold" not in first
+
+
+def test_parallel_training_completion_does_not_recharge_other_paid_lane():
+    order = task("train", "immortal", count=2, to_count=2, _ready_seen=0,
+                 _paid=True, _resource_committed=True)
+    stalker = task("train", "stalker", 2)
+    macro = scheduler([order, stalker], "protoss", minerals=125, vespene=50, free_supply=2)
+    macro._ready_progress = lambda row: int(row is order)
+    macro.ai.already_pending = lambda kind: int(kind == U.IMMORTAL)
+    order["_act"].execute.return_value = True  # One complete, one still training.
+    asyncio.run(macro.execute())
+    assert "_budget_hold" not in order
+    stalker["_act"].execute.assert_awaited_once()
+
+
+@pytest.mark.parametrize("minerals,gas,free,reason", [
+    (400, 150, 6, None), (399, 150, 6, "minerals"),
+    (400, 149, 6, "vespene"), (400, 150, 5, "supply"),
+])
+def test_parallel_production_uses_the_remaining_native_budget(minerals, gas, free, reason):
+    from sc2bench_env.catalog.knowledge import game_data, require_snapshot_match
+    snapshot = require_snapshot_match(game_version="4.10.0.75689", base_build=75689,
+                                      data_version="B89B5D6FA7CBF6452E721311BFBC6CB2")
+    first, second = task("train", "immortal"), task("train", "stalker", 2)
+    macro = scheduler([second, first], "protoss", minerals, gas, free)
+
+    async def pay():
+        macro.ai.minerals -= 275
+        macro.ai.vespene -= 100
+        return False
+
+    first["_act"].execute.side_effect = pay
+    with game_data(snapshot):
+        asyncio.run(macro.execute())
+    first["_act"].execute.assert_awaited_once()
+    assert "_budget_hold" not in first
+    assert second.get("_waiting_for") == reason
+    assert second["_act"].execute.await_count == int(reason is None)
+
+
 def test_supply_refresh_and_worker_travel_do_not_repeat_previous_money_block():
     depot, unit = task("build", "supply_depot"), task("train", "marine", 2)
     macro = scheduler([depot, unit], minerals=0, free_supply=0)
@@ -106,6 +181,42 @@ def test_supply_refresh_and_worker_travel_do_not_repeat_previous_money_block():
     assert "worker assigned; construction not started" in "\n".join(brief_priority_lines(rows))
     assert "waiting_for" not in rows[0]
     assert rows[1]["waiting_for"] == "minerals"
+
+
+@pytest.mark.parametrize("race,gas", [
+    ("terran", "refinery"), ("protoss", "assimilator"), ("zerg", "extractor"),
+])
+def test_last_geyser_is_taken_by_the_en_route_worker_only(race, gas):
+    orders = [task("build", gas, n, _waiting_for="no_available_geyser") for n in (1, 2)]
+    macro = scheduler(orders, race)
+    first, second = observe(macro, 200, 0, en_route={gas: 1})
+    assert first["state"] == DemandState.WORKER_EN_ROUTE
+    assert "waiting_for" not in first
+    assert second["waiting_for"] == "no_available_geyser"
+
+
+def test_zergling_budget_holds_one_pair_and_one_supply_per_larva():
+    from sc2bench_env.catalog.registry import cost_table, get_target
+
+    assert get_target("zergling", race="zerg").minerals == 25
+    assert cost_table(race="zerg")["zergling"]["minerals"] == 50
+    pair = task("train", "zergling", count=6)
+    drone = task("train", "drone", 2)
+    macro = scheduler([pair, drone], "zerg", minerals=30, vespene=0, free_supply=2)
+    asyncio.run(macro.execute())
+    pair["_act"].execute.assert_not_awaited()
+    assert pair["_waiting_for"] == "minerals"
+    assert observe(macro, 30, 0)[0]["shortfall"] == {"minerals": [30, 50]}
+
+    macro.ai.minerals = 75
+    asyncio.run(macro.execute())
+    pair["_act"].execute.assert_awaited_once()
+    drone["_act"].execute.assert_not_awaited()
+    assert drone["_waiting_for"] == "minerals"
+    rows = observe(macro, 75, 0, supply=2)
+    assert "waiting_for" not in rows[0]
+    assert rows[1]["shortfall"] == {"minerals": [25, 50]}
+    assert all("waiting_for" not in row for row in observe(macro, 100, 0, supply=2))
 
 
 def test_no_larva_overrides_stale_gas_and_new_larva_clears_old_blocker():

@@ -24,8 +24,8 @@ def row(reason, *, remaining=3):
     ("vespene", "gas budget"),
     ("minerals_and_vespene", "mineral and gas budget"),
     ("resources", "resource budget unavailable"),
-    ("producer_busy", "all compatible production lanes are currently occupied"),
-    ("production_slot", "compatible production is currently busy"),
+    ("producer_busy", "no free barracks slot"),
+    ("production_slot", "no free barracks slot"),
     ("supply", "insufficient available supply"),
     ("energy", "insufficient available energy"),
 ])
@@ -67,7 +67,49 @@ def test_brief_keeps_request_order_and_drops_repeated_totals():
     for i, request in enumerate(rows, 1):
         line = text.splitlines()[i]
         assert line.startswith(f"{i}. train marine x{request['remaining']} | Unstarted: {request['remaining']}")
-        assert observation_text.blocker_text(request["waiting_for"]) in line
+        assert observation_text.blocker_text(request["waiting_for"], target=request["target"]) in line
+
+
+@pytest.mark.parametrize("target,reason,expected", [
+    ("stalker", "producer_busy", "no free gateway/warpgate slot"),
+    ("zealot", "warpgate_cooldown", "warpgate on cooldown"),
+    ("immortal", "producer_busy", "no free robotics_facility slot"),
+    ("probe", "producer_busy", "no free nexus slot"),
+    ("scv", "producer_busy", "no free town_halls slot"),
+    ("roach", "no_larva", "no available larva"),
+    ("drone", "producer_busy", "no available larva"),
+    ("queen", "producer_busy", "no free queen_training slot"),
+    ("burrow", "producer_busy", "no free hatchery/lair/hive slot"),
+    ("warp_gate", "producer_busy", "no free cybernetics_core slot"),
+    ("unknown", "producer_busy", "producer busy for this request"),
+])
+def test_blocker_names_only_eligible_producers(target, reason, expected):
+    assert observation_text.blocker_text(reason, target=target) == expected
+
+
+def test_immortal_wait_keeps_other_training_slots_visible():
+    from sc2bench_env.interface.observations import render_brief_observation_text
+    from sc2bench_env.runtime.query_tools import query_production_state
+    obs = {
+        "game": {"race": "protoss"},
+        "production_priority": [
+            dict(row("producer_busy", remaining=2), target="immortal", in_production=1,
+                 state="in_production", waiting_to_produce=1, cancellable_count=1),
+        ],
+        "production": [
+            dict(facility="nexus", free_slots=2, capacity=2),
+            dict(facility="gateway", free_slots=2, capacity=2),
+            dict(facility="robotics_facility", free_slots=0, capacity=1),
+        ],
+    }
+    brief = render_brief_observation_text(obs)
+    result = query_production_state(obs, race="protoss", targets=["stalker", "immortal"])
+    query = tool_results.render_tool_result("query_production_state", result)
+    for text in (brief, query):
+        assert "train immortal x2 | In production: 1 | Unstarted: 1" in text
+        assert "Blocked: no free robotics_facility slot" in text
+    assert "nexus 2/2, gateway 2/2, robotics_facility 0/1" in brief
+    assert "stalker via gateway: free slots 2/2" in query
 
 
 def test_stockpile_and_priority_budget_are_distinguished_in_the_same_queue():
@@ -82,7 +124,7 @@ def test_stockpile_and_priority_budget_are_distinguished_in_the_same_queue():
     obs = {"game": {"race": "protoss"}, "economy": {"minerals": 1195, "vespene": 42},
            "production_priority": requests}
     text = render_brief_observation_text(obs)
-    assert "1195 minerals, 42 gas" in text and "0/50" not in text
+    assert "Minerals | 1195 |" in text and "Gas | 42 |" in text and "0/50" not in text
     assert "1. train immortal x2 | In production: 1 | Unstarted: 1 | Waiting for gas (100 required per unit)" in text
     assert "2. train stalker x2 | Unstarted: 2 | Waiting for gas (50 required per unit)" in text
     assert "3. build robotics_bay x1 | Unstarted: 1 | Waiting for gas (150 required)" in text

@@ -69,12 +69,22 @@ def test_receipt_keeps_latest_delta_paid_counts_and_edited_queue_blockers():
     })
     text = LLMAdapter().render_tool_result(ToolCall("train", {}), result)
     assert "1-8 (8 repeats, counts per request). train marine x2" in text
-    assert "In production: 1 | Unstarted: 1 | Cancellable: 1" in text
+    assert "In production: 1 | Unstarted: 1" in text
+    assert "Cancellable:" not in text
     assert "higher-priority requests at decision start, queue since edited" in text
     assert "Training: marine" not in text
     assert "9-11 (3 repeats, counts per request). train marine x2 | Staged" in text
-    assert "12. train marine x2 | Staged (+2) | Cancellable: 2" in text
+    assert "12. train marine x2 | Staged (+2)" in text
     assert text.count("Staged (+2)") == 1
+
+
+def test_receipt_keeps_exceptions_and_query_keeps_exact_cancel_counts():
+    for submission in ("committed", "staged"):
+        item = dict(train("marine", 3), submission=submission, waiting_for=None)
+        assert "Cancellable:" not in production_queue_line(1, item)
+        assert "Cancellable: 3" in production_queue_line(1, item, detail=True)
+        for n, expected in [(0, "Not cancellable"), (1, "Cancellable: 1"), (None, "Cancellable: unknown")]:
+            assert expected in production_queue_line(1, dict(item, cancellable_count=n))
 
 
 def test_short_or_nonrepeating_queues_keep_original_lines():

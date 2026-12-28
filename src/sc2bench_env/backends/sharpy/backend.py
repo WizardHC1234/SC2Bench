@@ -377,9 +377,16 @@ class _Bridge:
                 if bridge.outcome_lock is None:
                     bridge.outcome_lock = lock
         with lock:
-            if any(not bridge.raw_result_ready for bridge in group):
-                return
             if any(bridge.outcome_published for bridge in group):
+                return
+            # One versus client can reach the shared deadline and leave before
+            # its peer sees the final frame. That leave can look like a win.
+            if self.companions and any(bridge.snapshot.end_reason == "time_limit" for bridge in group):
+                for bridge in group:
+                    bridge.outcome_published = True
+                    bridge.on_game_end("Result.Tie", end_reason="time_limit")
+                return
+            if any(not bridge.raw_result_ready for bridge in group):
                 return
             rows = []
             for bridge in group:
@@ -709,6 +716,10 @@ class SharpyBackend(Backend):
                     elif en_route_left.get(target, 0) > 0:
                         state = DemandState.WORKER_EN_ROUTE
                         en_route_left[target] = en_route_left.get(target, 0) - 1
+                        # BuildGas excludes geysers claimed this frame. A native
+                        # worker order already has a site for this one request.
+                        if waiting_for == "no_available_geyser" and count - peak == 1:
+                            waiting_for = None
                     elif under.get(target, 0) > 0 and delta == 0 and peak < count:
                         # Entity exists for another demand; this one still waiting.
                         state = DemandState.WAITING_TO_START
@@ -745,6 +756,10 @@ class SharpyBackend(Backend):
                     if peak >= 1:
                         state = DemandState.COMPLETED
                         waiting_for = None
+                        if action == "chrono_boost":
+                            boosted = snapshot.info.get("confirmed_chrono_targets", {}).get(task_id)
+                            if boosted:
+                                details["boosted_structure"] = boosted
                     else:
                         if self._adapter is None:
                             raise RuntimeError("SharpyBackend is not started")

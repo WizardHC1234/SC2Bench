@@ -80,8 +80,9 @@ def test_queue_includes_prior_staged_work_and_cancel_without_advancing(tmp_path,
         text = LLMAdapter(race=race).render_tool_result(ToolCall("train", {"target": worker, "count": 2}), result)
         assert f"Status: staged | train {worker} x2" in text
         assert "Living: 12 | In production: 0 | Unstarted: 3 -> 5" in text
-        assert f"1. train {worker} x3 | Staged | Cancellable: 3" in text
-        assert f"2. train {worker} x2 | Staged (+2) | Cancellable: 2" in text
+        assert f"1. train {worker} x3 | Staged" in text
+        assert f"2. train {worker} x2 | Staged (+2)" in text
+        assert "Cancellable:" not in text
         cancel_text = LLMAdapter(race=race).render_tool_result(ToolCall("cancel", {}), cancelled)
         assert f"cancel train {worker}" in cancel_text
         assert "Unstarted: 5 -> 3 (removed 2)" in cancel_text
@@ -205,7 +206,7 @@ def test_mixed_production_receipt_preserves_blockers_and_unmatched_observations(
     })
     text = LLMAdapter().render_tool_result(ToolCall("train", result.data["request"]), result)
     assert "Unfinished: 2 -> 6" in text
-    assert "1. train marine x2 | In production: 1 | Unstarted: 1 | Cancellable: 1 | Blocked: all compatible production lanes are currently occupied" in text
+    assert "1. train marine x2 | In production: 1 | Unstarted: 1 | Blocked: no free barracks slot" in text
     assert "2. build factory x1 | Unstarted: 1 | Blocked: gas budget" in text
     assert "3. train marine x4 | Staged (+4)" in text
     assert "Training: marine 2" in text and "Research: stimpack" in text

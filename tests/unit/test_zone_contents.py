@@ -58,7 +58,9 @@ def test_zone_reports_actual_gate_forms_during_and_after_conversion():
     zone = {"zone_id": "zone_0", "known_owner": "self", "own_contents": own}
     obs = {"game": {"race": "protoss"}, "zone_state": [zone],
            "building": {"gateway": {"completed": 1}, "warpgate": {"completed": 1, "under_construction": 1}}}
-    assert "under construction: warpgate 1" in render_brief_observation_text(obs)
+    text = render_brief_observation_text(obs)
+    assert "Completed buildings by zone:\nzone_0: gateway 1, warpgate 1" in text
+    assert "Under construction by zone:\nzone_0: warpgate 1" in text
     gateway.type_id.name = "WARPGATE"
     pending.build_progress = 1
     zone["own_contents"] = summarize_entities([gateway, converted, pending], adapter, own=True)

@@ -68,8 +68,8 @@ def _brief_production(rows, race):
         if facility == "gateway" and row.get("reserved_for_morph"):
             brief["reserved_for_morph"] = row["reserved_for_morph"]
             brief["waiting_for_queue"] = row.get("waiting_for_queue")
-        if race == "terran" and row.get("techlab_hosts") and row.get("free_slots"):
-            for key in ("techlab_hosts", "reactor_hosts", "free_techlab_slots", "free_reactor_slots"):
+        if race == "terran" and facility in {"barracks", "factory", "starport"}:
+            for key in ("ready_grounded", "techlab_hosts", "reactor_hosts", "free_techlab_slots", "free_reactor_slots"):
                 if key in row:
                     brief[key] = row[key]
         result.append(brief)
@@ -187,20 +187,28 @@ def render_brief_observation_text(
             production_lines.append("Research in progress: " + ", ".join(active))
             research = {name: status for name, status in research.items() if name not in active}
     add("Production", production_lines)
-    for label_text, lines in (
-        ("Research", section("research", research, race=race)),
-        ("Targetable structures", section("structures", data.get("structures"), race=race)),
-    ):
-        if useful(lines):
-            infrastructure.extend(["", f"{label_text}:", *lines])
+    if research:
+        completed = [name for name, status in research.items() if status == "completed"]
+        if completed:
+            infrastructure.append("Research completed: " + ", ".join(completed))
+        other = {name: status for name, status in research.items() if status != "completed"}
+        if other:
+            infrastructure.extend(["Research:", *section("research", other, race=race)])
+    structures = data.get("structures")
+    if structures:
+        if all(set(row) == {"id", "type"} for row in structures):
+            infrastructure.append("Structure IDs: " + ", ".join(
+                f"{row['id']} ({row['type']})" for row in structures))
+        else:
+            infrastructure.extend(["Targetable structures:", *section("structures", structures, race=race)])
     blocks.append("[Infrastructure]\n" + "\n".join(infrastructure))
 
-    targets = brief_available_target_lines(data.get("available_targets"))
+    targets = brief_available_target_lines(data.get("available_targets"), production=data.get("production"))
     blocks.append("[Available Targets]\n" + "\n".join(targets))
 
     army: List[str] = []
     forces_data = data.get("own_forces") or {}
-    forces = brief_forces_lines(forces_data, race=race)
+    forces = brief_forces_lines(forces_data, race=race, combat=data.get("combat"))
     if useful(forces):
         army.extend(forces)
     if forces_data.get("losses_by_zone"):
@@ -312,11 +320,20 @@ class EconomyView:
     mineral_income_per_minute: Optional[float] = None
     vespene_income_per_minute: Optional[float] = None
     worker_assignment_limits: List[dict[str, str]] = field(default_factory=list)
+    bases_ready: Optional[int] = None
+    bases_building: Optional[int] = None
+    gas_sites_operational: Optional[int] = None
+    gas_sites_building: Optional[int] = None
+    gas_sites_buildable: Optional[int] = None
 
     def to_dict(self) -> dict[str, Any]:
         data = asdict(self)
         if not self.worker_assignment_limits:
             data.pop("worker_assignment_limits")
+        for key in ("bases_ready", "bases_building", "gas_sites_operational",
+                    "gas_sites_building", "gas_sites_buildable"):
+            if data[key] is None:
+                del data[key]
         return data
 
 

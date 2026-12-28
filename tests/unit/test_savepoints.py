@@ -490,16 +490,19 @@ def test_home_rally_returns_to_the_save_after_a_branch():
     gather = SimpleNamespace(
         _rallied_tags={1, 2},
         _rally_retry_after={1: 123},
+        _previous_rally=(1.0, 2.0),
         _last_point=SimpleNamespace(x=3.0, y=4.0),
     )
     bot.bench_home_gather = gather
     BenchBot._remember_home_gather(bot)
     gather._rallied_tags.add(9)
     gather._rally_retry_after.clear()
+    gather._previous_rally = None
     gather._last_point = SimpleNamespace(x=8.0, y=8.0)
     BenchBot._restore_home_gather(bot)
     assert gather._rallied_tags == {1, 2}
     assert gather._rally_retry_after == {1: 123}
+    assert gather._previous_rally == (1.0, 2.0)
     assert (gather._last_point.x, gather._last_point.y) == (3.0, 4.0)
 
 

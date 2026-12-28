@@ -1,4 +1,6 @@
 """Decision-time ability, scouting and knowledge feedback for the three races."""
+from copy import deepcopy
+
 import pytest
 
 from sc2bench_env.adapters.llm.adapter import LLMAdapter
@@ -19,13 +21,32 @@ def invoke(current, name, **arguments):
     return result, LLMAdapter(race=current.race).render_tool_result(call, result)
 
 
+@pytest.mark.parametrize("unit,host", [
+    ("siege_tank", "Factory"), ("marauder", "Barracks"), ("battlecruiser", "Starport"),
+])
+def test_tech_lab_wait_names_the_compatible_producer_once_per_order(unit, host):
+    from sc2bench_env.interface.observation_text import brief_priority_lines, priority_lines
+    rows = [dict(action="train", target=unit, remaining=1, in_production=0,
+                 waiting_to_produce=1, state="waiting_to_start", waiting_for="producer_busy")]
+    original = deepcopy(rows)
+    current = ToolTurn(
+        race="terran", specs=tool_specs("terran"), game_time_seconds=581, decision_index=20,
+        observation={"production_priority": rows},
+        preview_actions=lambda _: {"before_priority": rows, "after_priority": rows},
+    )
+    _, receipt = invoke(current, "train", target="scv", count=1)
+    _, query = invoke(current, "query_production_state", targets=[unit])
+    for text in ("\n".join(brief_priority_lines(rows)), "\n".join(priority_lines(rows)), receipt, query):
+        assert text.count(f"{host} with Tech Lab busy") == 1
+    assert rows == original
+
+
 @pytest.mark.parametrize("race,worker,unit,batch", [
     ("terran", "scv", "siege_tank", 1),
     ("protoss", "probe", "stalker", 1),
     ("zerg", "drone", "zergling", 2),
 ])
 def test_queue_terms_and_positions_across_views(race, worker, unit, batch):
-    from copy import deepcopy
     from sc2bench_env.interface.observation_text import brief_priority_lines
 
     first = dict(action="train", target=worker, remaining=1, in_production=1,

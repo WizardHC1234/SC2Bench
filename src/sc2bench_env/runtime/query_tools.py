@@ -310,6 +310,8 @@ def query_prerequisite_path(target: str, *, race: str = "terran",
                 + close_names(race, target, "research")
             )),
         }
+    if spec.action == "research" and knowledge.upgrade_row(race, spec.name) is None:
+        return {"target": spec.name, "error": "unavailable"}
     catalog = {item.name: get_target(item.name, race=race) for item in get_catalog(race=race).targets}
     ordered: List[str] = []
     seen: set[str] = set()

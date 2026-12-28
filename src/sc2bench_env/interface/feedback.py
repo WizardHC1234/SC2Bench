@@ -11,6 +11,18 @@ CAST_ACTIONS = frozenset({
 })
 
 
+def orbital_cast_budget(abilities, cost):
+    """Current energy in whole casts, with each Orbital paying separately."""
+    energies = abilities.get("orbital_energies")
+    if not cost or cost < 0 or energies is None or not all(isinstance(e, (int, float)) for e in energies):
+        return None
+    # Older records rounded energy. Use the backend's exact first-cast count.
+    first = abilities.get("scan_ready")
+    if first is None:
+        first = sum(e >= cost for e in energies)
+    return first + sum(max(0, int(e // cost) - 1) for e in energies)
+
+
 @dataclass(frozen=True)
 class ActionReceipt:
     """Per-action result returned in Feedback after step()."""

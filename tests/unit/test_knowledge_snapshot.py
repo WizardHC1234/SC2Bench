@@ -85,6 +85,38 @@ def test_race_descriptions_agree_with_versioned_tool_results(version, data_versi
             assert result["results"][0]["produced_at"] == producers.split()[0]
 
 
+@pytest.mark.parametrize("manifest", list_manifests(), ids=lambda row: row["game_version"])
+def test_lurker_range_requires_a_supported_lurker_den_upgrade(manifest):
+    from sc2bench_env.catalog.registry import known_target_names
+    from sc2bench_env.interface.actions import ActionValidationError, parse_game_action
+    from sc2bench_env.runtime.observation_builder import available_targets
+
+    snapshot = require_snapshot_match(**{k: manifest[k] for k in ("game_version", "data_version", "base_build")})
+    supported = manifest["game_version"] != "4.10.0.75689"
+    request = {"name": "research", "arguments": {"target": "lurker_range"}}
+    with game_data(snapshot):
+        buildings = {name: {"completed": 1} for name in ("lurker_den", "hive")}
+        targets = available_targets(race="zerg", building=buildings)["research"]
+        research = known_target_names("research", race="zerg")
+        assert "grooved_spines" in research
+        assert ("lurker_range" in research) == supported
+        assert ("lurker_range" in targets) == supported
+        assert ("lurker_range" in query_race_data("zerg")["research"]) == supported
+        den = query_building_data(["lurker_den"], race="zerg")["results"][0]
+        assert ("lurker_range" in den.get("unlocks", {}).get("research", {})) == supported
+        row = query_research_data(["lurker_range"], race="zerg")["results"][0]
+        path = query_prerequisite_path("lurker_range", race="zerg")
+        if supported:
+            assert row["availability"] == "controllable"
+            assert path["steps"][-1]["target"] == "lurker_range"
+            assert parse_game_action(request, race="zerg").target == "lurker_range"
+        else:
+            assert row["availability"] == "unavailable"
+            assert path["error"] == "unavailable"
+            with pytest.raises(ActionValidationError):
+                parse_game_action(request, race="zerg")
+
+
 def test_linux_profile_uses_its_extracted_snapshot():
     profile = json.loads(Path("data/sc2/profiles/linux_official.json").read_text(encoding="utf-8"))
     assert profile["status"] == "extracted"

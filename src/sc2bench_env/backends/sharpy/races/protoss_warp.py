@@ -275,7 +275,9 @@ class ActGatewayTrain(ActBase):
 
     async def execute(self) -> bool:
         self.waiting_reason = None
-        owned = owned_unit_count(self.ai, self.unit_type)
+        # BurnySC2 already includes unfinished warp-ins in already_pending.
+        # Loaded units have no build progress and still count as completed.
+        owned = sum(1 for u in owned_units(self.ai, self.unit_type) if getattr(u, "is_ready", True))
         pending = float(self.ai.already_pending(self.unit_type))
         if owned + pending >= self.target_count:
             return True

@@ -3,11 +3,16 @@
 Inspired by Commander's summaries and zone/production tables, with no runtime
 dependency on Commander and no strategic recommendations or derived intel.
 """
+from collections import Counter
+from itertools import groupby
 from typing import Any
 
 from sc2bench_env.catalog.aliases import formatting_only
-from sc2bench_env.interface.feedback import CAST_ACTIONS
+from sc2bench_env.catalog.prerequisites import prerequisite_keys
+from sc2bench_env.catalog import races as catalogs
+from sc2bench_env.interface.feedback import CAST_ACTIONS, orbital_cast_budget
 from sc2bench_env.interface.observations import LONG_PRODUCTION_QUEUE
+from sc2bench_env.interface.races import SUPPORTED_OWN_RACES
 
 
 def value(item: Any) -> str:
@@ -435,21 +440,29 @@ def brief_economy_lines(economy, *, race="terran"):
     worker_name = {
         "terran": "SCVs", "protoss": "Probes", "zerg": "Drones",
     }.get(race, "workers")
+    bases, gas = [], []
+    if any(economy.get(k) is not None for k in ("bases_ready", "bases_building")):
+        bases.append(f"Bases: {value(economy.get('bases_ready'))} completed | "
+                     f"{value(economy.get('bases_building'))} under construction")
+    if any(economy.get(k) is not None for k in ("gas_sites_operational", "gas_sites_building", "gas_sites_buildable")):
+        gas.append(f"Gas sites: {value(economy.get('gas_sites_operational'))} operational | "
+                   f"{value(economy.get('gas_sites_building'))} under construction | "
+                   f"{value(economy.get('gas_sites_buildable'))} available to build")
     return [
-        f"Current stockpile: {value(economy.get('minerals'))} minerals, {value(economy.get('vespene'))} gas",
-        f"Estimated collection rate: {value(economy.get('mineral_income_per_minute'))} minerals/min, "
-        f"{value(economy.get('vespene_income_per_minute'))} gas/min",
+        *bases,
+        f"Workers: {value(economy.get('worker_count'))} {worker_name} | "
+        f"Not gathering: {value(economy.get('workers_other'))}",
+        "Resource | Stockpile | Est. income/min | Current workers | Ideal workers",
+        f"Minerals | {value(economy.get('minerals'))} | {value(economy.get('mineral_income_per_minute'))} | "
+        f"{value(economy.get('workers_on_minerals'))} | {value(economy.get('mineral_worker_saturation'))}",
+        f"Gas | {value(economy.get('vespene'))} | {value(economy.get('vespene_income_per_minute'))} | "
+        f"{value(economy.get('workers_on_vespene'))} | {value(economy.get('vespene_worker_saturation'))}",
+        *gas,
+        *_worker_limit_lines(economy),
         f"Supply: {value(economy.get('supply_used'))}/{value(economy.get('supply_cap'))} | "
         f"Available: {value(economy.get('supply_left'))}"
         + _supply_status(economy),
         f"Army supply (including production): {value(economy.get('army_supply'))}",
-        f"Workers: {value(economy.get('worker_count'))} {worker_name} | "
-        f"Workers not gathering: {value(economy.get('workers_other'))}",
-        f"Harvesters (current/ideal): minerals {value(economy.get('workers_on_minerals'))}/"
-        f"{value(economy.get('mineral_worker_saturation'))}; "
-        f"gas {value(economy.get('workers_on_vespene'))}/"
-        f"{value(economy.get('vespene_worker_saturation'))}",
-        *_worker_limit_lines(economy),
     ]
 
 
@@ -586,9 +599,10 @@ def brief_zone_lines(zones, base_resources=(), *, located=()):
         lines.append(head)
         own_data = row.get("own_contents")
         if located and isinstance(own_data, dict) and isinstance(own_data.get("buildings"), dict):
-            own_data = dict(own_data, buildings={
-                name: n for name, n in own_data["buildings"].items() if name not in located
-            })
+            own_data = dict(own_data)
+            for key in ("buildings", "under_construction"):
+                if isinstance(own_data.get(key), dict):
+                    own_data[key] = {name: n for name, n in own_data[key].items() if name not in located}
         own = content(own_data)
         if own != "none":
             lines.append(f"  own {own}")
@@ -684,20 +698,25 @@ def brief_facility_lines(data, *, race="terran"):
 
 
 def brief_infrastructure(buildings, zones):
-    """Move known complete inventories to one place. Zone counts also include construction."""
+    """Move both ready and pending counts when zone inventories agree with the totals."""
     buildings = buildings or {}
-    by_zone = {row["zone_id"]: (row.get("own_contents") or {}).get("buildings") or {}
+    by_zone = {row["zone_id"]: row.get("own_contents") or {}
                for row in zones or () if isinstance(row, dict) and row.get("zone_id")}
+    ready = {zone: completed_buildings(group) for zone, group in by_zone.items()}
+    pending = {zone: group.get("under_construction") or {} for zone, group in by_zone.items()}
     located = {name for name, item in buildings.items()
-               if isinstance(item, dict) and item.get("completed") and not item.get("under_construction")
-               and sum(group.get(name, 0) or 0 for group in by_zone.values()) == item["completed"]}
+               if isinstance(item, dict) and (item.get("completed") or item.get("under_construction"))
+               and sum(row.get(name, 0) for row in ready.values()) == item.get("completed", 0)
+               and sum(row.get(name, 0) for row in pending.values()) == item.get("under_construction", 0)}
     lines = []
-    if located:
-        lines.append("Completed buildings by zone:")
-        for zone, group in by_zone.items():
+    for title, groups in (("Completed buildings by zone", ready), ("Under construction by zone", pending)):
+        rows = []
+        for zone, group in groups.items():
             items = {name: n for name, n in group.items() if name in located and n}
             if items:
-                lines.append(f"{zone}: {counts(items)}")
+                rows.append(f"{zone}: {counts(items)}")
+        if rows:
+            lines.extend([title + ":", *rows])
     remaining = brief_building_lines({k: v for k, v in buildings.items() if k not in located})
     if not located or remaining != ["none"]:
         lines.extend(["Other buildings:" if located else "Buildings:", *remaining])
@@ -723,22 +742,34 @@ def brief_ability_lines(abilities, race):
             (", ".join(map(energy_value, energies)) or "none") if isinstance(energies, (list, tuple))
             else value(energies)))
     if race == "terran" and "mule_ready" in data:
-        ready = data.pop("mule_ready")
-        targets = data.pop("mule_target_count", None)
-        lines.append(f"call_mule: {_cast_status(ready, targets)} | Orbitals with enough energy: "
-                     f"{value(ready)} | Eligible mineral lines: {value(targets)}")
+        from sc2bench_env.catalog.registry import get_target
+        costs = {get_target(name, race=race).energy for name in ("scan", "call_mule", "supply_drop")}
+        budget = orbital_cast_budget(abilities, costs.pop()) if len(costs) == 1 else None
+        if budget is not None and data.get("scan_ready") == data["mule_ready"] and "supply_drop_targets" in data:
+            for key in ("scan_ready", "mule_ready", "supply_drop_ready"):
+                data.pop(key, None)
+            lines.append(f"Shared energy budget: {budget} total casts across scan, call_mule, supply_drop")
+            lines.append(f"Eligible targets: {value(data.pop('mule_target_count', None))} mineral lines for MULEs, "
+                         f"{value(data.pop('supply_drop_targets'))} depots for supply drops")
+        else:
+            ready = data.pop("mule_ready")
+            targets = data.pop("mule_target_count", None)
+            lines.append(f"call_mule: {_cast_status(ready, targets)} | Orbitals with enough energy: "
+                         f"{value(ready)} | Eligible mineral lines: {value(targets)}")
     elif race == "protoss" and "chrono_ready" in data:
         ready = data.pop("chrono_ready")
         targets = data.pop("chrono_targets", None)
         total = sum(targets.values()) if targets is not None else None
         lines.append(f"chrono_boost: {_cast_status(ready, total)} | Nexuses with enough energy: "
-                     f"{value(ready)} | Eligible targets: {counts(targets)}")
+                     f"{value(ready)} | Targeting: automatic (no target argument) | Candidates: {counts(targets)}")
     elif race == "zerg" and "inject_queens" in data and "inject_targets" in data:
         queens = data.pop("inject_queens")
         targets = data.pop("inject_targets")
         data.pop("inject_ready", None)
-        lines.append(f"inject_larva: {_cast_status(queens, targets)} | Available Queens: "
-                     f"{value(queens)} | Eligible town halls: {value(targets)}")
+        lines.append(f"inject_larva: {_cast_status(queens, targets)} | Targeting: automatic | "
+                     f"Available Queens: {value(queens)} | Eligible town halls: {value(targets)}")
+        if data.get("inject_pending") == 0:
+            data.pop("inject_pending")
         if (data.get("pending_casts") or {}).get("inject_larva") and "inject_pending" in data:
             # Native casts in flight are a subset of submitted requests.
             lines[-1] += f" | Casts in flight: {value(data.pop('inject_pending'))}"
@@ -778,7 +809,7 @@ def brief_training_lines(data):
     return ["; ".join(parts)] if parts else ["none"]
 
 
-def brief_available_target_lines(data):
+def brief_available_target_lines(data, *, production=None):
     if not isinstance(data, dict):
         return ["none"]
     labels = {
@@ -793,6 +824,18 @@ def brief_available_target_lines(data):
         if not names and key == "morph_townhall":
             continue
         lines.append(f"{title}: {', '.join(value(name) for name in names) or 'none'}")
+    # An idle training lane is not a vacant add-on slot. Keep pre-orders possible.
+    builds = set(data.get("build") or ())
+    occupied = []
+    for row in production or ():
+        facility = row.get("facility")
+        if not builds.intersection((f"{facility}_techlab", f"{facility}_reactor")):
+            continue
+        ready, labs, reactors = (row.get(k) for k in ("ready_grounded", "techlab_hosts", "reactor_hosts"))
+        if all(type(n) is int for n in (ready, labs, reactors)) and ready > 0 and labs + reactors == ready:
+            occupied.append(facility)
+    if occupied:
+        lines.append("All current add-on slots occupied: " + ", ".join(occupied))
     return lines or ["none"]
 
 
@@ -812,7 +855,7 @@ def dispatch_status(data, assigned, render_counts=counts):
     return line
 
 
-def brief_forces_lines(data, *, race="terran"):
+def brief_forces_lines(data, *, race="terran", combat=None):
     if not isinstance(data, dict) or not data:
         return ["none"]
     lines = []
@@ -842,7 +885,11 @@ def brief_forces_lines(data, *, race="terran"):
         name: int(count) for name, count in dict(data.get("assigned") or {}).items()
         if name not in non_dispatchable and int(count) > 0
     }
-    if assigned:
+    grouped = Counter()
+    for label, group in (combat or {}).items():
+        if label != "group_0" and isinstance(group, dict) and isinstance(group.get("alive"), dict):
+            grouped.update(group["alive"])
+    if assigned and (assigned != grouped or data.get("home_defense") or data.get("outside_pool")):
         lines.append(dispatch_status(data, assigned))
     if support:
         lines.append(f"Non-combat support: {counts(support)}")
@@ -915,10 +962,12 @@ def production_queue_line(index, row, *, economy=None, detail=False, added=None,
         if not training or state not in {"waiting_to_start", "in_production"} or unstarted is None:
             parts.append(execution_state_text(state))
     cancellable = row.get("cancellable_count")
-    show_count = cancellable and (cancellable != unstarted or "submission" in row)
+    # Staged work has not started. Keep counts for exceptions and detailed queries.
+    outstanding = row.get("remaining") if staged else unstarted
+    show_count = cancellable and cancellable != outstanding
     if "cancellable_count" in row and (detail or cancellable is None or show_count):
         parts.append(f"Cancellable: {value(cancellable)}")
-    elif cancellable == 0 and unstarted:
+    elif cancellable == 0 and outstanding:
         parts.append("Not cancellable")
     reason = row.get("waiting_for")
     if state == "failed":
@@ -1046,12 +1095,36 @@ _AUTOMATIC_COMBAT_COMMANDS = {
 }
 
 
+def _training_order(row):
+    if row.get("type") == "train_completed" and row.get("target") and "count" in row:
+        requested = row.get("requested_count", row["count"])
+        return row["target"], requested, row.get("actual_produced", requested)
+    return None
+
+
+def _brief_events(events):
+    """Only collapse consecutive identical completions. Preserve order and multiplicity."""
+    for order, rows in groupby(events, key=_training_order):
+        if order is None:
+            yield from rows
+            continue
+        unit, requested, actual = order
+        n = sum(1 for _ in rows)
+        label = "Training order completed" if n == 1 else f"{n} training orders completed"
+        size = f"x{requested} total" if n == 1 else f"x{requested} each"
+        if actual != requested:
+            size += f" (produced {actual}" + (" per order)" if n > 1 else ")")
+        yield f"{label}: {value(unit)} {size}"
+
+
 def brief_change_lines(events, priority, mule_arrivals):
     """Shorten routine notices while keeping failure and scouting details intact."""
     lines = []
-    labels = {"train_completed": "Training completed", "build_started": "Construction started",
-              "research_queued": "Research queued"}
-    for raw in _current_build_events(events, priority) or ():
+    labels = {"build_started": "Construction started", "research_queued": "Research queued"}
+    for raw in _brief_events(_current_build_events(events, priority) or ()):
+        if isinstance(raw, str):
+            lines.append(raw)
+            continue
         kind = raw.get("type")
         if kind in {"demand_accepted", "decision_rejected"}:
             continue
@@ -1115,6 +1188,22 @@ def event_lines(events, *, omit_types=(), historical=False, production_priority=
                              f"automatically. No resubmission needed. A new build would request another {target}.")
                 continue
         kind = row.get("type")
+        # A retreat keeps the original mission on the demand. Its target and
+        # requested roster do not describe the withdrawal or its survivors.
+        group = row.get("group")
+        if kind == "group_order_updated" and group:
+            if row.get("action") == "retreat" and not row.get("method"):
+                destination = f" to {row['target']}" if row.get("target") else ""
+                lines.append(f"{index}. {group} retreat ordered{destination}{stamp}")
+                continue
+            if row.get("reason") == "withdrawal_arrived" and row.get("target") and row.get("style") == "defend":
+                lines.append(f"{index}. {group} retreat completed, defend order active at {row['target']}{stamp}")
+                continue
+        if kind == "combat_ended" and group:
+            outcome = {"withdrawn": "withdrawn", "force_destroyed": "destroyed"}.get(row.get("end_reason"))
+            if outcome:
+                lines.append(f"{index}. {group} {outcome}{stamp}")
+                continue
         if kind == "demand_failed" and row.get("action") in CAST_ACTIONS:
             reason = row.get("reason")
             detail = {
@@ -1128,8 +1217,14 @@ def event_lines(events, *, omit_types=(), historical=False, production_priority=
             lines.extend(extras(row, {"type", "event_id", "game_time_seconds", "action", "reason"}))
             continue
         confirmation = ": cast confirmed" if kind in CAST_ACTIONS else ""
-        lines.append(f"{index}. {value(kind)}{confirmation}{stamp}")
         known = {"type", "event_id", "game_time_seconds"}
+        if kind == "chrono_boost" and row.get("target"):
+            confirmation += f" on {value(row['target'])}"
+            known.add("target")
+        lines.append(f"{index}. {value(kind)}{confirmation}{stamp}")
+        if kind == "train_completed" and "count" in row:
+            lines.append(f"  Order quantity: {value(row.get('requested_count', row['count']))}")
+            known.update({"count", "requested_count"})
         if row.get("type") == "combat_ended" and "units" in row:
             lines.append(f"  Requested units: {counts(row['units'])}")
             known.add("units")
@@ -1165,9 +1260,33 @@ def compact_counted(rows, *, event=False):
     return result
 
 
+def _busy_producer(spec, race):
+    """Name eligible slot types for this order, without inferring a building count."""
+    host = spec.produced_at
+    if spec.mechanism == "larva":
+        return "no available larva"
+    if spec.mechanism == "queue":
+        if f"{host}_techlab" in spec.prerequisites:
+            return f"{host.title()} with Tech Lab busy"
+        return f"no free {facility_label(host)} slot"
+    return "no free " + "/".join(prerequisite_keys(host, race=race)) + " slot"
+
+
+_BUSY_PRODUCERS = {
+    spec.name: _busy_producer(spec, race)
+    for race in SUPPORTED_OWN_RACES
+    for spec in catalogs.get_catalog(race=race).targets
+    if spec.action == "research" or spec.mechanism in {"queue", "warp", "larva"}
+}
+
+
 def blocker_text(reason, *, target=None):
     if not isinstance(reason, str):
         return value(reason)
+    if reason in {"producer_busy", "production_slot"}:
+        return _BUSY_PRODUCERS.get(target, "producer busy for this request")
+    if reason == "addon_host_unavailable" and target and target.endswith(("_techlab", "_reactor")):
+        return f"no ready grounded {target.rsplit('_', 1)[0]} without an add-on"
     if target == "warpgate" and reason == "source_unit_unavailable":
         return "no completed Gateway to convert"
     explanations = {
@@ -1179,9 +1298,9 @@ def blocker_text(reason, *, target=None):
         "minerals_and_vespene": "mineral and gas budget",
         "supply": "insufficient available supply",
         "energy": "insufficient available energy",
-        "producer_busy": "all compatible production lanes are currently occupied",
+        "no_larva": "no available larva",
+        "warpgate_cooldown": "warpgate on cooldown",
         "unpowered": "compatible production or research buildings have no Pylon power",
-        "production_slot": "compatible production is currently busy",
         "producer_unavailable": "no ready grounded producer",
         "producer_techlab_unavailable": "no compatible producer with a ready attached Tech Lab",
         "addon_host_unavailable": "no ready grounded parent without an add-on",
@@ -1288,10 +1407,8 @@ def execution_state_text(state):
 
 def _production_catalog(race):
     """Observation rendering remains usable for unavailable race catalogs."""
-    from sc2bench_env.catalog.races import get_catalog
-
     try:
-        return get_catalog(race=race)
+        return catalogs.get_catalog(race=race)
     except ValueError:
         return None
 
@@ -1322,7 +1439,6 @@ def _production_unit_technology(row, buildings, *, race="terran"):
                 count = row.get("techlab_hosts")
                 name = "attached " + req
             else:
-                from sc2bench_env.catalog.prerequisites import prerequisite_keys
                 facts = ([buildings.get(key, {}).get("completed", 0)
                           for key in prerequisite_keys(req, race=race)]
                          if isinstance(buildings, dict) else [None])
@@ -1466,29 +1582,14 @@ def section(key, data, *, production_priority=None, buildings=None, training=Non
         }
         return ["; ".join(parts), *extras(data, extras_keys, "")]
     if key == "economy":
-        worker_name = {
-            "terran": "SCVs",
-            "protoss": "Probes",
-            "zerg": "Drones",
-        }.get(race, "workers")
-        return [f"Minerals: {value(data.get('minerals'))}; Vespene gas: {value(data.get('vespene'))}",
-                f"Supply: {value(data.get('supply_used'))}/{value(data.get('supply_cap'))}; "
-                f"Available supply: {value(data.get('supply_left'))}; Army supply: {value(data.get('army_supply'))}"
-                + _supply_status(data),
-                f"Workers ({worker_name}): {value(data.get('worker_count'))}",
-                f"Mineral workers: {value(data.get('workers_on_minerals'))} / saturation "
-                f"{value(data.get('mineral_worker_saturation'))}",
-                f"Vespene workers: {value(data.get('workers_on_vespene'))} / saturation "
-                f"{value(data.get('vespene_worker_saturation'))}",
-                f"Workers not gathering: {value(data.get('workers_other'))}",
-                *_worker_limit_lines(data),
-                f"Estimated collection rate: {value(data.get('mineral_income_per_minute'))} minerals/min, "
-                f"{value(data.get('vespene_income_per_minute'))} gas/min",
+        return [*brief_economy_lines(data, race=race),
                 *extras(data, {"minerals", "vespene", "supply_used", "supply_cap", "supply_left",
                                "army_supply", "worker_count", "workers_on_minerals",
                                "mineral_worker_saturation", "workers_on_vespene",
                                "vespene_worker_saturation", "workers_other", "worker_assignment_limits",
-                               "mineral_income_per_minute", "vespene_income_per_minute"}, "")]
+                               "mineral_income_per_minute", "vespene_income_per_minute",
+                               "bases_ready", "bases_building", "gas_sites_operational",
+                               "gas_sites_building", "gas_sites_buildable"}, "")]
     if key == "map_control":
         return [*fields({name: item for name, item in data.items() if name != "base_resources"}),
                 *resource_lines(data.get("base_resources", []))]

@@ -230,6 +230,11 @@ def snapshot_has_ability(link_name: str) -> bool:
 def upgrade_row(race: str, name: str) -> Optional[Dict[str, Any]]:
     wanted = str(name or "").strip().lower()
     snapshot = bound_snapshot()
+    # Native 4.10 retains a Hydralisk Den placeholder (ability 1286).
+    # Sharpy disables it. Only newer clients have the Lurker Den research (3710).
+    if (race == "zerg" and wanted == "lurker_range"
+            and snapshot["manifest"]["game_version"] == "4.10.0.75689"):
+        return None
     for row in snapshot["upgrades_by_name"].values():
         if _snake(row.get("name")) == wanted:
             return row

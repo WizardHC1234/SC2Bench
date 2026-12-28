@@ -82,6 +82,7 @@ def build_observation(snapshot, task_manager, config, previous=None) -> Observat
         structures=list(snapshot.info.get("structures") or []),
         research=research,
         units=dict(snapshot.units),
+        worker_count=snapshot.info.get("supply_workers"),
         production=snapshot.info.get("production"),
     )
     return Observation(
@@ -115,6 +116,11 @@ def build_observation(snapshot, task_manager, config, previous=None) -> Observat
             army_supply=army_supply,
             mineral_income_per_minute=snapshot.info.get("mineral_income_per_minute"),
             vespene_income_per_minute=snapshot.info.get("vespene_income_per_minute"),
+            bases_ready=snapshot.info.get("bases_ready"),
+            bases_building=snapshot.info.get("bases_building"),
+            gas_sites_operational=snapshot.info.get("gas_sites_operational"),
+            gas_sites_building=snapshot.info.get("gas_sites_building"),
+            gas_sites_buildable=snapshot.info.get("gas_sites_buildable"),
         ),
         map_control=MapControlView(
             own_base_count=map_own_base_count,
@@ -512,7 +518,7 @@ def _ready_count(building: Mapping[str, Any], name: str) -> int:
 def _observation_units(observation: Mapping[str, Any]) -> Dict[str, int]:
     raw = observation.get("units")
     if isinstance(raw, Mapping) and raw:
-        return {str(name): int(count) for name, count in raw.items() if type(count) is int and count > 0}
+        return {str(name): int(count) for name, count in raw.items() if type(count) is int and count >= 0}
     forces = observation.get("own_forces") or {}
     counts: Dict[str, int] = {}
     if not isinstance(forces, Mapping):
@@ -522,7 +528,7 @@ def _observation_units(observation: Mapping[str, Any]) -> Dict[str, int]:
         if not isinstance(row, Mapping):
             continue
         for name, count in row.items():
-            if type(count) is int and count > 0:
+            if type(count) is int and count >= 0:
                 counts[str(name)] = counts.get(str(name), 0) + count
     return counts
 
@@ -539,6 +545,7 @@ def available_targets(
     structures: Optional[Sequence[Mapping[str, Any]]] = None,
     research: Optional[Mapping[str, Any]] = None,
     units: Optional[Mapping[str, Any]] = None,
+    worker_count: Optional[int] = None,
     production: Optional[Sequence[Mapping[str, Any]]] = None,
 ) -> Dict[str, List[str]]:
     """Tech and producer availability. Finished or running research is omitted.
@@ -550,6 +557,12 @@ def available_targets(
     require_supported_own_race(race)
     building = building or {}
     units = units or {}
+    # A partial inventory can omit workers, including those inside gas structures.
+    # Only an explicit zero with no living builder rules out worker construction.
+    worker = {"terran": "scv", "protoss": "probe", "zerg": "drone"}[race]
+    if worker_count is None:
+        worker_count = units.get(worker)
+    no_workers = type(worker_count) is int and worker_count == 0 and not _living_count(units, worker)
     structures = list(structures or ())
     catalog = get_catalog(race=race)
     structure_types = {str(row.get("type")) for row in structures if isinstance(row, Mapping)}
@@ -601,6 +614,8 @@ def available_targets(
         if spec.mechanism == "structure_morph" and source and not ready(source, exact=True):
             continue
         if spec.action == "build" and prereqs_met(spec):
+            if no_workers and spec.kind == "building" and spec.mechanism == "construct":
+                continue
             grouped["build"].append(spec.name)
         elif spec.action == "train" and prereqs_met(spec) and producer_ready(spec):
             grouped["train"].append(spec.name)
@@ -760,12 +775,11 @@ def compact_observation(
     # Economy already owns the live worker total. Do not repeat the same count
     # in Own Forces, while preserving it for partial observations without an
     # economy section.
-    if isinstance(observation.get("economy"), Mapping) and isinstance(
-        observation.get("own_forces"), Mapping
-    ):
+    economy = observation.get("economy")
+    worker_count = economy.get("worker_count") if isinstance(economy, Mapping) else None
+    if isinstance(economy, Mapping) and isinstance(observation.get("own_forces"), Mapping):
         forces = dict(observation["own_forces"])
         workers = forces.get("workers")
-        worker_count = observation["economy"].get("worker_count")
         if (
             isinstance(workers, Mapping)
             and type(worker_count) is int
@@ -827,6 +841,7 @@ def compact_observation(
                 structures=observation.get("structures"),
                 research=observation.get("research") if isinstance(observation.get("research"), Mapping) else None,
                 units=_observation_units(observation),
+                worker_count=worker_count,
                 production=observation.get("production"),
             )
         except ValueError:

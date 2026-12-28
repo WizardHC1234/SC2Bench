@@ -72,12 +72,12 @@ ZERG_CONTROL_RULES = """Control boundary:
 - The backend handles building placement, mining, pathfinding and local combat. Queen energy is reported. Burrow, unburrow and Overlord Generate Creep are automatic.
 - The platform assigns existing workers automatically. Request additional workers through train.
 - The platform adjusts gas staffing based on available workers, safe mining sites and resource stocks, with up to three workers per completed gas structure.
-- The backend does not automatically replace destroyed production. Production buildings add capacity; units and research still require explicit requests.
+- The backend does not automatically replace destroyed production. Units and research require explicit requests.
 """
 
 ZERG_GAME_RULES = """- Drones gather gas from Extractors. Buildings constructed directly by Drones consume their builders. Most buildings require creep. Hatcheries and Extractors can be built off creep.
 - Hatcheries, Lairs and Hives provide the same supply. Each generates larvae naturally while it has fewer than three. Additional Hatcheries increase larva production. Upgrading a base unlocks technology.
-- Drones, Overlords and most army units compete for larvae. Multiple larvae can hatch in parallel. One larva produces two Zerglings.
+- Tech structures unlock unit types. Drones, Overlords and most army units compete for larvae. Multiple larvae can morph in parallel. One larva produces two Zerglings.
 - Bases train Queens without using larvae. Queens spend energy to inject a base, adding extra larvae after a delay.
 - Some advanced units morph from existing units, consuming the source units.
 """

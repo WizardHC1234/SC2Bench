@@ -36,7 +36,7 @@ def test_prompt_teaches_game_basics_without_preset_strategy_or_duration():
         "supply providers raise the cap on completion", "at most one add-on at a time, either a Reactor or a Tech Lab",
         "Each Orbital Command has its own energy reserve shared by scans, MULEs and Supply Drops",
         "compatible producer", "Beyond saturation", "Shifting workers to gas can reduce mineral income",
-        "can resume work when construction finishes", "Harvesters (current/ideal)",
+        "can resume work when construction finishes", "Current workers and Ideal workers",
         "Only completed bases and gas structures contribute to the ideal counts",
     ):
         assert phrase.lower() in prompt.lower()

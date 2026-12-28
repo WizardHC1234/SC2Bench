@@ -179,7 +179,7 @@ def test_later_session_turn_keeps_self_contained_game_identity():
         assert "own race terran" in later and "enemy race " in later
         assert "Time 00:05/10:00;" in later
         assert "remaining)" not in later
-        assert "Current stockpile:" in later and "Available:" in later
+        assert "Resource | Stockpile" in later and "Available:" in later
         assert "[Decision Request]" not in later
         assert "[Decision]" not in later
     finally:
@@ -242,8 +242,8 @@ def test_stockpile_excludes_deposits_and_missing_sight_is_not_depletion():
             ]},
         })
         economy = text.split("[Economy]")[1].split("[Production]")[0]
-        assert "Current stockpile: 66 minerals, 314 gas" in economy
-        assert "Estimated collection rate: 0 minerals/min, 313 gas/min" in economy
+        assert "Minerals | 66 | 0 | unknown | unknown" in economy
+        assert "Gas | 314 | 313 | unknown | unknown" in economy
         assert f"Workers: 10 {workers}" in economy and "Army supply (including production): 50" in economy
         assert "1364" not in economy and "4980" not in economy
         zones = text.split("[Relevant Zones]")[1]
@@ -315,7 +315,8 @@ def test_brief_keeps_mixed_factory_slots_through_public_projection():
         public = agent_observation_view(obs)
         text = platform_turn_messages(public, env.latest_feedback, "terran")[1]["content"]
         assert "factory 4/5 (Tech Lab 0/1, Reactor 4/4)" in text
-        assert "all compatible production lanes are currently occupied" in text
+        assert "Blocked: Factory with Tech Lab busy" in text
+        assert text.count("Tech Lab 0/1") == 1
     finally:
         env.close()
 

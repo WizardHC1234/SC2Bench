@@ -8,7 +8,7 @@ import pytest
 
 from sc2bench_env import Environment
 from sc2bench_env.backends.fake import FakeBackend
-from sc2bench_env.interface.observations import render_observation_text
+from sc2bench_env.interface.observations import render_brief_observation_text, render_observation_text
 from sc2bench_env.interface.observation_text import render_feedback_text
 from sc2bench_env.adapters.llm.observation import platform_messages
 
@@ -29,10 +29,27 @@ def test_worker_count_names_the_race_specific_worker(race, label):
             "workers_other": 0,
         },
     })
-    assert f"Workers ({label}): 12" in text
-    assert "Mineral workers: 9 / saturation 16" in text
-    assert "Vespene workers: 3 / saturation 3" in text
-    assert "Workers not gathering: 0" in text
+    assert f"Workers: 12 {label} | Not gathering: 0" in text
+    assert "Minerals | unknown | unknown | 9 | 16" in text
+    assert "Gas | unknown | unknown | 3 | 3" in text
+
+
+def test_economy_distinguishes_oversaturation_from_remaining_mineral_fields():
+    observation = {
+        "game": {"race": "protoss"},
+        "economy": {
+            "worker_count": 20, "workers_other": 0,
+            "minerals": 30, "mineral_income_per_minute": 587,
+            "workers_on_minerals": 14, "mineral_worker_saturation": 8,
+            "vespene": 84, "vespene_income_per_minute": 313,
+            "workers_on_vespene": 6, "vespene_worker_saturation": 6,
+        },
+    }
+    for render in (render_observation_text, render_brief_observation_text):
+        text = render(observation)
+        assert "Resource | Stockpile | Est. income/min | Current workers | Ideal workers\n" \
+               "Minerals | 30 | 587 | 14 | 8\nGas | 84 | 313 | 6 | 6" in text
+        assert "14/8" not in text
 
 
 def test_model_input_has_no_serialized_json_and_keeps_unknown_zero_empty_distinct():
@@ -50,7 +67,7 @@ def test_model_input_has_no_serialized_json_and_keeps_unknown_zero_empty_distinc
         original = copy.deepcopy(obs.to_dict())
         user = platform_messages("rules", original, {"receipts": [], "events": []})[1]["content"]
         assert "{" not in user and "}" not in user and '"marine"' not in user
-        assert "Estimated collection rate: unknown minerals/min" in user
+        assert "Minerals | 50 | unknown | 12 | 16" in user
         assert "Visible enemies nearby now: none" in user
         assert "Members with active weapon cooldown" not in user
         assert "Peak loaded units" not in user and "Drop unloaded" not in user
@@ -131,7 +148,7 @@ def test_compact_state_keeps_unrepresented_waiting_details():
                                   "waiting_for": "producer_busy"}},
     })
     assert "requires ready supply_depot" in text
-    assert "all compatible production lanes are currently occupied" in text
+    assert "no free barracks slot" in text
 
 
 def test_home_pool_count_has_one_text_owner():

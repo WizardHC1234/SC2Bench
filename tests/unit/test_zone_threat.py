@@ -116,6 +116,32 @@ def test_snapshot_rows_and_wait_share_threat_and_clear_on_next_read():
     assert not snapshot.info["zones_under_attack"]
 
 
+def test_home_contact_uses_current_sight_at_rally_or_detached_members():
+    member = unit(x=50, sight_range=8)
+    rally = unit()
+    zone = NS(center_location=rally, our_units=[], known_enemy_units=[])
+    ai = NS(structures=UnitList(), units=UnitList(), townhalls=UnitList(),
+            gas_buildings=UnitList(), zone_manager=NS(expansion_zones=[zone]),
+            bench_group0_home_point=rally, bench_group0_engaged=True,
+            bench_home_gather=NS(pool_units=lambda: [member]))
+    adapter = NS(normalize_unit_name=lambda name: None)
+
+    def contact(*enemies):
+        ai.all_enemy_units = list(enemies)
+        snapshot, *_ = read_snapshot(ai, adapter)
+        return snapshot.info["group0_engaged"]
+
+    assert not contact()
+    assert not contact(unit(x=2, is_memory=True), unit(x=52, is_snapshot=True))
+    assert not contact(unit(x=2, health=0), unit(x=50, is_hallucination=True), unit(x=75))
+    assert ai.bench_group0_engaged  # Observation must not change the controller.
+    ai.bench_group0_engaged = False
+    assert contact(unit(x=18))
+    assert contact(unit(x=55))
+    ai.bench_home_gather.pool_units = lambda: []
+    assert not contact(unit(x=5))
+
+
 def test_economy_uses_game_score_and_separates_worker_saturation():
     ai = NS(structures=UnitList(), units=UnitList(), townhalls=UnitList(),
             gas_buildings=UnitList(), zone_manager=NS(expansion_zones=[]),

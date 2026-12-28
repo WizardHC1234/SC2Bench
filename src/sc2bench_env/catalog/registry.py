@@ -359,7 +359,7 @@ def render_observation_guide() -> str:
         "- Army Total counts living units. Use group availability for orders and zone inventories for locations. Enemy contact does not establish firing, damage or successful defense.",
         "- unknown means that information is unavailable, while none means that the observed value is empty.",
         "- Supply used includes units in production. Unstarted units have not been paid for and use no supply.",
-        "- Harvesters (current/ideal) shows the current and ideal worker counts for each resource across all bases. Only completed bases and gas structures contribute to the ideal counts.",
+        "- Current workers and Ideal workers are totals across all bases for each resource. Only completed bases and gas structures contribute to the ideal counts.",
         "- Zone vision refers to the center. Zone inventories can include structures under construction. Order targets are destinations, not current unit locations.",
         "- Names and IDs keep their exact platform spelling. Copy zone_id and group_id from Observation.",
     ]) + "\n"

@@ -1273,6 +1273,8 @@ class TaskManager:
         ):
             demand.mark_completed(game_time)
             event: dict = {"type": demand.action, "target": demand.target}
+            if demand.action == "chrono_boost" and update.details.get("boosted_structure"):
+                event["target"] = update.details["boosted_structure"]
             if demand.to:
                 event["to"] = demand.to
             if demand.route:

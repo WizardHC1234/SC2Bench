@@ -144,13 +144,13 @@ def test_context_deduplicates_only_matching_events_and_keeps_raw_inputs():
                     'events': [event, other]}
         originals = copy.deepcopy((obs, feedback))
         user = platform_messages('rules', obs, feedback)[1]['content']
-        assert user.count('Training completed:') == 2
-        assert 'marine 3' in user and 'marine 4' in user
+        assert user.count('Training order completed:') == 2
+        assert 'marine x3' in user and 'marine x4' in user
         assert 'train: accepted' in user
         assert (obs, feedback) == originals
         feedback['events'] = [event, event, event]
         user = platform_messages('rules', obs, feedback)[1]['content']
-        assert user.count('Training completed: marine 3') == 3
+        assert user.count('3 training orders completed: marine x3 each') == 1
     finally:
         env.close()
 

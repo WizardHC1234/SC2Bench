@@ -105,7 +105,7 @@ def test_summary_preserves_mixed_blocker_quantities_and_ignores_paid_only_work()
     assert "1. train marine x6 | In production: 2 | Unstarted: 4" in text
     assert "BLOCKED: resource budget unavailable" in text
     assert "2. train marine x3 | In production: unknown | Unstarted: 3" in text
-    assert "BLOCKED: all compatible production lanes are currently occupied" in text
+    assert "BLOCKED: no free barracks slot" in text
     assert "[Training]\nType | In production\nmarine | 3" in text
     assert "2/8" not in text
     assert observation == original
@@ -180,7 +180,7 @@ def test_receipts_compress_only_adjacent_simple_acceptances_and_keep_failures():
     text = render_feedback_text(feedback)
     assert "Count: 12" in text and "Orders: 12" in text
     assert "Count: 1\n" in text
-    assert "Missing: marine 5" in text and "force_destroyed" in text
+    assert "Missing: marine 5" in text and "group_1 destroyed" in text
     assert len(compact_counted(feedback["receipts"])) == 3
     assert feedback == original
 

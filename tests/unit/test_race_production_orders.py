@@ -110,6 +110,13 @@ def test_terran_snapshot_preserves_counts_and_worker_dispatch():
 def legacy_snapshot_digest(snapshot):
     """Check new observations separately and keep the original fingerprint intact."""
     data = asdict(snapshot)
+    # Only new Command Centers add bases here. Both fixtures also contain upgrades.
+    info = data["info"]
+    building = info["under_construction"].get("command_center", 0)
+    assert info.pop("bases_building") == building
+    assert info.pop("bases_ready") == info["base_count"] - building
+    assert info.pop("gas_sites_operational") == info.pop("gas_sites_building") == 0
+    assert info.pop("gas_sites_buildable") is None
     # Neither historical fixture has a zone manager or any reactors.
     assert data["info"].pop("mule_target_count") is None
     for row in data["info"]["production"]:

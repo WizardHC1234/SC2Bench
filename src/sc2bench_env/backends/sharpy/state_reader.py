@@ -34,6 +34,57 @@ def _townhall_count(buildings: Dict[str, int], targets) -> Optional[int]:
     return None if targets is None else sum(int(buildings.get(key, 0)) for key in targets)
 
 
+def _base_counts(townhalls) -> Tuple[Optional[int], Optional[int]]:
+    """Split observed townhalls without treating an upgrade as a new expansion."""
+    if townhalls is None or any(not isinstance(getattr(h, "is_ready", None), bool) for h in townhalls):
+        return None, None
+
+    try:
+        from sharpy.plans.acts.expand import established_base_count
+
+        ready = established_base_count(townhalls)
+    except (ImportError, AttributeError, TypeError):
+        return None, None  # Missing Sharpy or incomplete unit metadata.
+    return ready, len(townhalls) - ready
+
+
+def _gas_site_counts(gas_buildings) -> Tuple[Optional[int], Optional[int]]:
+    """Count real structures independently of workers, safety and build orders."""
+    if gas_buildings is None or any(not isinstance(getattr(s, "is_ready", None), bool) for s in gas_buildings):
+        return None, None
+    completed = [site for site in gas_buildings if site.is_ready]
+    building = len(gas_buildings) - len(completed)
+    operational = 0
+    for site in completed:
+        has_gas = getattr(site, "has_vespene", None)
+        if not isinstance(has_gas, bool):
+            remaining = getattr(site, "vespene_contents", None)
+            if type(remaining) not in (int, float) or not 0 <= remaining < float("inf"):
+                return None, building
+            has_gas = remaining > 0
+        operational += int(has_gas)
+    return operational, building
+
+
+def _buildable_gas_sites(ai) -> Optional[int]:
+    """Count distinct BuildGas choices, before affordability or builder checks."""
+    if getattr(ai, "vespene_geyser", None) is None:
+        return None
+
+    try:
+        from sharpy.plans.acts.build_gas import BuildGas
+
+        knowledge = getattr(ai, "knowledge", None)
+        cache = getattr(knowledge, "unit_cache", None) or getattr(ai, "unit_cache", None)
+        zones = getattr(knowledge, "zone_manager", None) or getattr(ai, "zone_manager", None)
+        if cache is None or zones is None:
+            return None
+        # A single geyser may fall within range of multiple townhalls.
+        return len({site.tag for site, _ in BuildGas.candidates(ai, cache, zones)})
+    except (ImportError, AttributeError, LookupError, TypeError, ValueError, RuntimeError):
+        return None  # Unavailable placement data does not prove zero sites.
+
+
 def _include_hidden_workers(ai: Any, adapter: Any, units: Dict[str, int]) -> int:
     """SC2 omits workers inside gas structures from raw units temporarily.
 
@@ -206,6 +257,25 @@ def _zone_has_visible_weapon_threat(zone, enemies, unit_values) -> bool:
             if observed_weapon_reaches(enemy, own, unit_values):
                 return True
     return False
+
+
+def _group0_contact(ai, observed_enemies) -> bool:
+    """The home controller runs after snapshot collection, so its flag is one frame old."""
+    gather = getattr(ai, "bench_home_gather", None)
+    if gather is None or not any(is_currently_visible_enemy(e) for e in observed_enemies):
+        return False
+    members = gather.pool_units()
+    if not members:
+        return False
+
+    from sc2bench_env.backends.sharpy.combat_styles import visible_combat_enemies
+    from sc2bench_env.backends.sharpy.gather import HOME_DEFEND_RADIUS
+
+    point = getattr(ai, "bench_group0_home_point", None)
+    if point is not None and any(is_currently_visible_enemy(e) and e.distance_to(point) <= HOME_DEFEND_RADIUS
+                                 for e in observed_enemies):
+        return True
+    return any(is_currently_visible_enemy(e) for member in members for e in visible_combat_enemies(ai, member))
 
 
 def _known_zone_owner(zone) -> str:
@@ -576,8 +646,11 @@ def read_snapshot(
         ai, "supply_workers", sum(units.get(name, 0) for name in ("scv", "probe", "drone"))
     ) or 0)
     supply_army = int(getattr(ai, "supply_army", 0) or 0)
+    gas_buildings = getattr(ai, "gas_buildings", None)
+    bases_ready, bases_building = _base_counts(townhall_units)
+    gas_operational, gas_building = _gas_site_counts(gas_buildings)
     mineral_worker_saturation = _ideal_harvester_total(townhall_units)
-    vespene_worker_saturation = _ideal_harvester_total(getattr(ai, "gas_buildings", None))
+    vespene_worker_saturation = _ideal_harvester_total(gas_buildings)
     # Sharpy's default IncomeCalculator estimates collection from assigned
     # harvesters. The SC2 score exposes the observed collection rate directly.
     score = getattr(getattr(ai, "state", None), "score", None)
@@ -621,9 +694,14 @@ def read_snapshot(
             **({"outside_pool": outside_pool} if outside_pool else {}),
             **({"releasable_morph_sources": releasable_morph_sources} if releasable_morph_sources else {}),
             "bunker_garrison": bunker_garrison,
-            "group0_engaged": bool(getattr(ai, "bench_group0_engaged", False)),
+            "group0_engaged": _group0_contact(ai, observed_enemy_entities),
             "group0_zone_id": group0_zone_id,
             "base_count": base_count,
+            "bases_ready": bases_ready,
+            "bases_building": bases_building,
+            "gas_sites_operational": gas_operational,
+            "gas_sites_building": gas_building,
+            "gas_sites_buildable": _buildable_gas_sites(ai),
             "upgrades": sorted(set(upgrades)),
             "zones": zones,
             "zones_under_attack": zones_under_attack,

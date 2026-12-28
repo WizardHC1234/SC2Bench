@@ -34,9 +34,10 @@ def _estimate_cost(task: Dict[str, Any], *, race: str = "terran") -> Dict[str, f
     spec = get_target(key, race=race)
     if spec is None:
         return {"minerals": 0.0, "vespene": 0.0, "supply": 0.0, "energy": 0.0}
+    cost = spec.cost_dict()
     return {
-        "minerals": float(spec.minerals),
-        "vespene": float(spec.vespene),
+        "minerals": float(cost["minerals"]),
+        "vespene": float(cost["vespene"]),
         "supply": float(spec.supply if action == "train" else 0),
         "energy": float(spec.energy),
     }
@@ -216,6 +217,9 @@ class ActOngoingMacroTasks(ActBase):
         if after_m < before_m or after_v < before_v:
             task["_paid"] = True
             task["_resource_committed"] = True
+            if task["action"] in {"train", "build"}:
+                # Completions in this snapshot predate the order we just paid for.
+                task["_ready_seen"] = self._ready_progress(task)
         elif (getattr(task.get("_act"), "_pending_cast", None) is None
               and self._resource_committed(task)):
             task["_resource_committed"] = True
@@ -242,6 +246,9 @@ class ActOngoingMacroTasks(ActBase):
             prev = int(task.get("_ready_seen", progress))
             if progress > prev:
                 task["_ready_seen"] = progress
+                # A parallel lane finished, but the rest may already be training.
+                if action == "train" and task.get("_act_done") and task.get("_paid"):
+                    return False
                 task.pop("_paid", None)
                 task.pop("_resource_committed", None)
             else:
@@ -451,20 +458,32 @@ class ActOngoingMacroTasks(ActBase):
                     budget_supply = max(0.0, budget_supply - cost["supply"])
                 budget_e = max(0.0, budget_e - cost["energy"])
 
+            async def _execute_act() -> None:
+                nonlocal budget_m, budget_v, budget_supply
+                before_m = float(getattr(self.ai, "minerals", 0) or 0)
+                before_v = float(getattr(self.ai, "vespene", 0) or 0)
+                task["_act_done"] = bool(await act.execute())
+                failure = getattr(act, "failure_reason", None)
+                if failure:
+                    task["_execution_error"] = str(failure)
+                else:
+                    task.pop("_execution_error", None)
+                self._mark_paid_if_spent(task, before_m, before_v)
+                if task.get("_paid") and task["action"] in {"train", "build"}:
+                    # Debit this frame only. The next snapshot includes the charge.
+                    spent_m = max(0.0, before_m - self.ai.minerals)
+                    spent_v = max(0.0, before_v - self.ai.vespene)
+                    if spent_m or spent_v:
+                        budget_m = max(0.0, budget_m - spent_m)
+                        budget_v = max(0.0, budget_v - spent_v)
+                        budget_supply = max(0.0, budget_supply - cost["supply"])
+                blocker = self._execution_blocker(task)
+                if blocker and not task["_act_done"]:
+                    task["_waiting_for"] = blocker
+
             if committed:
                 try:
-                    before_m = float(getattr(self.ai, "minerals", 0) or 0)
-                    before_v = float(getattr(self.ai, "vespene", 0) or 0)
-                    task["_act_done"] = bool(await act.execute())
-                    failure = getattr(act, "failure_reason", None)
-                    if failure:
-                        task["_execution_error"] = str(failure)
-                    else:
-                        task.pop("_execution_error", None)
-                    self._mark_paid_if_spent(task, before_m, before_v)
-                    blocker = self._execution_blocker(task)
-                    if blocker and not task["_act_done"]:
-                        task["_waiting_for"] = blocker
+                    await _execute_act()
                 except Exception as exc:
                     logger.warning("Act execute failed: %s", exc)
                     task["_act_done"] = False
@@ -510,18 +529,7 @@ class ActOngoingMacroTasks(ActBase):
                 continue
 
             try:
-                before_m = float(getattr(self.ai, "minerals", 0) or 0)
-                before_v = float(getattr(self.ai, "vespene", 0) or 0)
-                task["_act_done"] = bool(await act.execute())
-                failure = getattr(act, "failure_reason", None)
-                if failure:
-                    task["_execution_error"] = str(failure)
-                else:
-                    task.pop("_execution_error", None)
-                self._mark_paid_if_spent(task, before_m, before_v)
-                blocker = self._execution_blocker(task)
-                if blocker and not task["_act_done"]:
-                    task["_waiting_for"] = blocker
+                await _execute_act()
                 # Claim this demand's next unit cost until payment is observed.
                 if self._should_hold_budget(task, to_count):
                     _soft_reserve()

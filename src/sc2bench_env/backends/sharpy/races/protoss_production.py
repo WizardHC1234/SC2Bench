@@ -180,13 +180,24 @@ def read_ability_facts(ai, buildings, adapter):
         and float(getattr(main_nexus, "energy", 0.0) or 0.0)
         >= recall_energy_cost(getattr(ai, "_game_data", None))
     )
+
+    def chrono_name(kind):
+        # Production totals merge Warp Gates with Gateways. A cast has one actual target.
+        if kind == UnitTypeId.WARPGATE:
+            return "warpgate"
+        return adapter.normalize_unit_name(kind.name) or kind.name.lower()
+
+    confirmed = {}
+    for task in getattr(ai, "_macro_tasks", ()):
+        if task.get("action") == "chrono_boost" and task.get("task_id"):
+            kind = getattr(task.get("_act"), "confirmed_target_type", None)
+            if kind is not None:
+                confirmed[task["task_id"]] = chrono_name(kind)
     return {
         "nexus_count": int(buildings.get("nexus", 0)),
         "nexus_energies": energies,
         "chrono_ready": ready,
-        "chrono_targets": dict(Counter(
-            adapter.normalize_unit_name(b.type_id.name) or b.type_id.name.lower()
-            for b in chrono_targets(ai)
-        )),
+        "chrono_targets": dict(Counter(chrono_name(b.type_id) for b in chrono_targets(ai))),
+        "confirmed_chrono_targets": confirmed,
         "recall_ready": recall_ready,
     }

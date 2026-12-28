@@ -7,6 +7,45 @@ from tests.helpers.drive import drive
 pytestmark = sc2_required
 
 
+def test_two_available_warp_gates_can_work_on_the_same_request(monkeypatch, tmp_path):
+    from sc2.ids.unit_typeid import UnitTypeId as U
+    from sc2bench_env import Environment, EpisodeConfig
+
+    started, ready = {}, {}
+    spawned = False
+
+    async def collect(act):
+        nonlocal spawned
+        ai = act.ai
+        if not spawned:
+            spawned = True
+            await ai.client.debug_all_resources()
+            await ai.client.debug_create_unit([
+                [U.PYLON, 1, ai.start_location.offset((6, 5)), ai.player_id],
+                [U.WARPGATE, 1, ai.start_location.offset((6, 1)), ai.player_id],
+                [U.WARPGATE, 1, ai.start_location.offset((10, 5)), ai.player_id],
+                [U.CYBERNETICSCORE, 1, ai.start_location.offset((3, 7)), ai.player_id],
+            ])
+        for unit in ai.units(U.ZEALOT):
+            started.setdefault(unit.tag, ai.state.game_loop)
+            if unit.is_ready:
+                ready.setdefault(unit.tag, ai.state.game_loop)
+
+    _install(monkeypatch, collect)
+    env = Environment("sharpy", record_dir=tmp_path)
+    try:
+        env.reset(EpisodeConfig(race="protoss", enemy_race="terran", opponent="veryeasy",
+                                map_name="KairosJunctionLE", seed=1, game_time_limit_seconds=90))
+        drive(env, [_wait(4)])
+        train = {"name": "train", "arguments": {"target": "zealot", "count": 2}}
+        _, feedback, *_ = drive(env, [train, _wait(35)])
+        assert feedback.receipts[0].result == "accepted", feedback
+        assert len(started) == len(ready) == 2
+        assert max(started.values()) < min(ready.values()), (started, ready)
+    finally:
+        env.close()
+
+
 @pytest.mark.parametrize("blocked", ["rejected", "no_local_placement"])
 def test_warp_in_recovers_from_a_rejected_point(monkeypatch, tmp_path, blocked):
     from sc2.ids.unit_typeid import UnitTypeId as U

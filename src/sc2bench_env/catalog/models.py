@@ -39,9 +39,12 @@ class TargetSpec:
     executable: bool = True
 
     def cost_dict(self) -> Dict[str, int]:
+        """Cost of one native order, shared by the fake and Sharpy schedulers."""
+        # One larva buys a pair of Zerglings. The catalog lists mineral/gas
+        # prices per unit, but already expresses supply per whole pair.
         return {
-            "minerals": int(self.minerals),
-            "vespene": int(self.vespene),
+            "minerals": int(self.minerals * self.production_batch_size),
+            "vespene": int(self.vespene * self.production_batch_size),
             "energy": int(self.energy),
             "supply": int(self.supply),
             "build_time": int(self.base_time_seconds),
