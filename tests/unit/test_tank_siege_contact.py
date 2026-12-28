@@ -410,3 +410,29 @@ def test_retreat_still_unsieges_despite_mutual_mobile_weapon_contact(path, retre
     assert isinstance(first, NoAction)
     micro.ai.time += micro.get_siege_status(tank).delay + .01
     assert micro.unit_solve_combat(tank, command).ability == A.UNSIEGE_UNSIEGE
+
+
+@pytest.mark.parametrize("method", ["move", "zone"])
+def test_ordered_withdrawal_starts_unsieging_on_first_control_tick(method):
+    enemy = soldier(2, position=(21, 10))
+    micro, tank, _ = scene("station", cooldown=26, enemies=[enemy])
+    # A gun at the ramp can have less time to live than the normal stagger.
+    tank.tag, tank.type_id, tank.health = 5, U.SIEGETANKSIEGED, 37
+    act = mission("defend", own=[tank], enemies=[enemy])
+    act._micro_rules, act._micro_started = micro.rules, True
+    act.update_order("defend", "zone_0", True, 1, retreat_method=method)
+    actions = []
+
+    def execute(target, move_type, rules):
+        micro.move_type = move_type
+        actions.append(rules.solve_unit_action(
+            micro, tank, Action(target, False), micro.unit_solve_combat))
+
+    act.combat = NS(add_unit=lambda u: None, execute=execute)
+    act._home_point = lambda: Point2((35, 35))
+    act._run_withdraw(act.ai.units, act._home_point() if method == "zone" else None)
+    assert actions[0].ability == A.UNSIEGE_UNSIEGE
+    tank.orders = [NS(ability=NS(id=A.UNSIEGE_UNSIEGE))]
+    micro.ai.time += .45
+    act._run_withdraw(act.ai.units)
+    assert isinstance(actions[-1], NoAction)

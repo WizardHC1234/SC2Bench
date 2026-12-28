@@ -1,4 +1,4 @@
-from typing import TYPE_CHECKING, NamedTuple, Optional
+from typing import TYPE_CHECKING, Iterable, NamedTuple, Optional
 
 from sc2.data import ActionResult, Race
 from sc2.ids.ability_id import AbilityId
@@ -27,6 +27,21 @@ def get_new_townhall_type(race: Race):
 
 train_worker_abilitites = {AbilityId.NEXUSTRAIN_PROBE, AbilityId.COMMANDCENTERTRAIN_SCV}
 _SITE_RETRY_SECONDS = 10.0
+_UPGRADED_TOWNHALLS = {"LAIR", "HIVE", "ORBITALCOMMAND", "ORBITALCOMMANDFLYING", "PLANETARYFORTRESS"}
+_TOWNHALL_UPGRADES = {
+    AbilityId.UPGRADETOLAIR_LAIR, AbilityId.UPGRADETOHIVE_HIVE,
+    AbilityId.UPGRADETOORBITAL_ORBITALCOMMAND,
+    AbilityId.UPGRADETOPLANETARYFORTRESS_PLANETARYFORTRESS,
+}
+
+
+def established_base_count(townhalls: Iterable[Unit]) -> int:
+    """An existing base stays established while upgrading or after mineral depletion."""
+    return sum(
+        hall.is_ready or hall.type_id.name in _UPGRADED_TOWNHALLS
+        or any(order.ability.id in _TOWNHALL_UPGRADES for order in hall.orders)
+        for hall in townhalls
+    )
 
 
 class _SiteRetry(NamedTuple):
@@ -70,19 +85,7 @@ class Expand(BuildLocationRecovery, ActBase):
 
     @property
     def current_active_base_count(self) -> int:
-        # Keep the absolute target independent of remaining minerals and base
-        # upgrades. An unfinished base is committed but not active yet.
-        upgraded = {UnitTypeId.LAIR, UnitTypeId.HIVE,
-                    UnitTypeId.ORBITALCOMMAND, UnitTypeId.ORBITALCOMMANDFLYING,
-                    UnitTypeId.PLANETARYFORTRESS}
-        upgrades = {AbilityId.UPGRADETOLAIR_LAIR, AbilityId.UPGRADETOHIVE_HIVE,
-                    AbilityId.UPGRADETOORBITAL_ORBITALCOMMAND,
-                    AbilityId.UPGRADETOPLANETARYFORTRESS_PLANETARYFORTRESS}
-        return sum(
-            hall.is_ready or hall.type_id in upgraded
-            or any(order.ability.id in upgrades for order in hall.orders)
-            for hall in self.ai.townhalls
-        )
+        return established_base_count(self.ai.townhalls)
 
     async def start(self, knowledge: "Knowledge"):
         await super().start(knowledge)

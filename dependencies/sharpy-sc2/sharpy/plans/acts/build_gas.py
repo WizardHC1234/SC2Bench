@@ -1,8 +1,9 @@
-from typing import Optional
+from typing import Iterator, Optional, Tuple
 
 import sc2
 from sc2.bot_ai import BotAI
 from sc2.data import Race, race_gas
+from sharpy.interfaces import IUnitCache, IZoneManager
 from sharpy.managers.core.roles import UnitTask
 from sharpy.plans.acts import ActBase
 from sc2.ids.unit_typeid import UnitTypeId
@@ -43,28 +44,28 @@ class BuildGas(ActBase):
         active_harvesters = self.ai.gas_buildings.filter(harvester_is_active)
         return len(active_harvesters)
 
-    def find_best(self):
-        # No point in building harvester in somewhere with less than 50 gas left
-        best_score = 50
-        self.best_gas = None
+    @staticmethod
+    def candidates(
+        ai: BotAI, cache: IUnitCache, zone_manager: IZoneManager, all_types=ALL_GAS
+    ) -> Iterator[Tuple[Unit, float]]:
+        """Yield eligible geysers and scores in placement order, before worker and cost checks."""
         harvesters: list = []
         # We need to check for all races, in case gas was stolen in order to not break here
-        harvesters.extend(self.cache.own(self.all_types))
-        harvesters.extend(self.cache.enemy(self.all_types))
+        harvesters.extend(cache.own(all_types))
+        harvesters.extend(cache.enemy(all_types))
         # A submitted order is not present in native workers/structures yet.
         # Other gas requests in this frame must use another geyser.
         gas_builds = {AbilityId.TERRANBUILD_REFINERY, AbilityId.PROTOSSBUILD_ASSIMILATOR,
                       AbilityId.ZERGBUILD_EXTRACTOR}
         submitted = {getattr(action.target, 'tag', None)
-                     for action in getattr(self.ai, 'actions', ())
+                     for action in getattr(ai, 'actions', ())
                      if getattr(action, 'ability', None) in gas_builds}
 
-        for townhall in self.ai.townhalls:  # type: Unit
+        for townhall in ai.townhalls:  # type: Unit
             if not townhall.is_ready or townhall.build_progress < 0.9:
-                # Only build gas for bases that are almost finished
                 continue
 
-            for geyser in self.ai.vespene_geyser.closer_than(15, townhall):  # type: Unit
+            for geyser in ai.vespene_geyser.closer_than(15, townhall):  # type: Unit
                 if geyser.tag in submitted:
                     continue
                 exists = False
@@ -75,11 +76,18 @@ class BuildGas(ActBase):
                 if not exists:
                     score = (
                         geyser.vespene_contents
-                        - 0.01 * self.zone_manager.own_main_zone.center_location.distance_to(geyser)
+                        - 0.01 * zone_manager.own_main_zone.center_location.distance_to(geyser)
                     )
-                    if score > best_score:
-                        self.best_gas = geyser
-                        best_score = score
+                    if score > 50:
+                        yield geyser, score
+
+    def find_best(self):
+        self.best_gas = None
+        best_score = float("-inf")
+        for geyser, score in self.candidates(self.ai, self.cache, self.zone_manager, self.all_types):
+            if score > best_score:
+                self.best_gas = geyser
+                best_score = score
 
     async def execute(self) -> bool:
         active_harvester_count = self.active_harvester_count

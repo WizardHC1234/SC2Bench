@@ -1,4 +1,4 @@
-from typing import List, Optional, Dict, Callable
+from typing import List, Optional, Dict
 
 from sc2.data import Race
 from sc2.ids.ability_id import AbilityId
@@ -243,18 +243,6 @@ class DefaultMicroMethods:
             # No enemies to shoot at
             return current_command
 
-        value_func: Callable[[Unit], float]
-        if prio:
-            value_func = lambda u: (
-                1 if u.type_id in changelings else prio.get(u.type_id, -1) * (1 - u.shield_health_percentage)
-            )
-        else:
-            value_func = lambda u: (
-                1
-                if u.type_id in changelings
-                else 2 * step.unit_values.power_by_type(u.type_id, 1 - u.shield_health_percentage)
-            )
-
         best_target: Optional[Unit] = None
         best = (False, False, False, 0.0)
         for enemy in enemies:  # type: Unit
@@ -281,8 +269,16 @@ class DefaultMicroMethods:
                 if not shoot_ground and not air_target:
                     continue
 
-            pos: Point2 = enemy.position
-            score = value_func(enemy) + (1 - pos.distance_to(unit) / lookup)
+            if enemy.type_id in changelings:
+                value = 1
+            elif prio:
+                # A missing entry must not make a wounded unit in range
+                # ineligible for a shot. Preserve explicit penalties and pursuit.
+                default = 0 if in_range and not enemy.is_structure else -1
+                value = prio.get(enemy.type_id, default) * (1 - enemy.shield_health_percentage)
+            else:
+                value = 2 * step.unit_values.power_by_type(enemy.type_id, 1 - enemy.shield_health_percentage)
+            score = value + (1 - enemy.position.distance_to(unit) / lookup)
             if enemy.tag == last_target:
                 score += 3
 

@@ -65,6 +65,39 @@ def test_avoid_short_exit_into_enemy_when_a_side_exit_is_available(monkeypatch):
     assert result.position.distance_to(enemy.position) >= s.actor.distance_to(enemy)
 
 
+@pytest.mark.parametrize("kind", [U.ROACH, U.HYDRALISK])
+def test_cloud_exit_looks_past_an_occupied_edge_in_a_narrow_lane(monkeypatch, kind):
+    from sc2.unit import Unit
+    from s2clientprotocol.raw_pb2 import Unit as RawUnit
+
+    s = setup_cloud(monkeypatch, kind)
+    origin = s.actor.position
+    s.rules.boundary = lambda p: abs(p.y - origin.y) < .1
+    # The closest point outside the cloud is in the middle of the rear row.
+    raw = RawUnit()
+    raw.CopyFrom(s.actor._proto)
+    raw.tag = 4
+    raw.pos.x = origin.x - 2.75
+    ally = Unit(raw, s.bot)
+    s.bot.units.append(ally)
+    exit_point = s.rules._cloud_exit(s.micro, s.actor, [(origin, 2.5)])
+    assert exit_point.x < ally.position.x
+    assert ally.distance_to(exit_point) >= ally.radius + s.actor.radius
+    assert s.actor.distance_to(exit_point) <= 4.25
+
+
+@pytest.mark.parametrize("kind", [U.ROACH, U.HYDRALISK])
+def test_cloud_exit_reservations_last_one_frame(monkeypatch, kind):
+    s = setup_cloud(monkeypatch, kind, enemies=False)
+    clouds = [(s.actor.position, 2.5)]
+    first = s.rules._cloud_exit(s.micro, s.actor, clouds)
+    s.rules._cloud_exits[4] = s.rules._cloud_exits.pop(s.actor.tag)
+    second = s.rules._cloud_exit(s.micro, s.actor, clouds)
+    assert second.distance_to(first) >= 2 * s.actor.radius
+    s.bot.state.game_loop += 10
+    assert s.rules._cloud_exit(s.micro, s.actor, clouds) == first
+
+
 @pytest.mark.parametrize("kind", [U.MARINE, U.STALKER, U.HYDRALISK, U.ROACH])
 @pytest.mark.parametrize("side", [-1, 1])
 def test_near_edge_beats_a_longer_exit_through_the_pack(monkeypatch, kind, side):
@@ -206,3 +239,59 @@ def test_new_cloud_over_a_holding_unit_still_allows_escape(monkeypatch):
     result = s.drive()
     assert not result.is_attack and s.bot.actions[0].ability == A.MOVE_MOVE
     assert s.actor.distance_to(result.position) > 2 + s.actor.radius
+
+
+def bile_scene(monkeypatch, kind=U.ROACH, *, hostile=True, offset=0):
+    s = setup_cloud(monkeypatch, kind)
+    del s.actor._proto.buff_ids[:]
+    s.actor.cache.clear()
+    center = s.actor.position.offset((offset, 0))
+    s.bot.state.effects = [NS(id=EffectId.RAVAGERCORROSIVEBILECP, radius=.5,
+                              positions={center}, is_enemy=hostile)]
+    return s
+
+
+@pytest.mark.parametrize("kind", [U.ROACH, U.HYDRALISK])
+def test_bile_warning_ends_before_damage_and_station_order_resumes(monkeypatch, kind):
+    s = bile_scene(monkeypatch, kind)
+    hold = Action(None, False, A.HOLDPOSITION_HOLD)
+    choose = lambda: s.rules.solve_unit_action(s.micro, s.actor, hold, lambda *_: hold)
+    assert choose().position.distance_to(s.actor.position) > .5 + s.actor.radius
+    s.bot.state.effects.clear()
+    s.bot.state.game_loop += 40
+    assert choose().position is not None
+    s.bot.state.game_loop += 10
+    assert choose() is hold
+
+
+def test_bile_intercepts_pursuit_without_cancelling_safe_shot(monkeypatch):
+    s = bile_scene(monkeypatch, offset=2)
+    move = Action(Point2((35, 20)), True)
+    def focus(*_):
+        s.micro.focus_fired[99] = 12
+        return move
+    result = s.rules.solve_unit_action(s.micro, s.actor, move, focus)
+    assert result.ability == A.HOLDPOSITION_HOLD
+    assert not s.micro.focus_fired
+    shot = Action(s.bot.enemy_units.first, True)
+    assert s.rules.solve_unit_action(s.micro, s.actor, shot, lambda *_: shot) is shot
+    safe = Action(Point2((17, 20)), False)
+    assert s.rules.solve_unit_action(s.micro, s.actor, safe, lambda *_: safe) is safe
+
+
+def test_bile_does_not_replace_retreat_or_cast(monkeypatch):
+    s = bile_scene(monkeypatch)
+    for action in (Action(None, False, A.BURROWDOWN_ROACH), SafetyRetreatAction(Point2((10, 10)))):
+        assert s.rules.solve_unit_action(s.micro, s.actor, action, lambda *_: action) is action
+    for mode in (MoveType.PanicRetreat, MoveType.DefensiveRetreat):
+        s.micro.move_type = mode
+        action = Action(Point2((10, 10)), False)
+        assert s.rules.solve_unit_action(s.micro, s.actor, action, lambda *_: action) is action
+
+
+@pytest.mark.parametrize("kind, hostile", [(U.ROACH, False), (U.ZERGLING, True),
+                                          (U.STALKER, True), (U.MARINE, True)])
+def test_bile_keeps_other_units_and_friendly_markers_unchanged(monkeypatch, kind, hostile):
+    s = bile_scene(monkeypatch, kind, hostile=hostile)
+    move = Action(Point2((35, 20)), True)
+    assert s.rules.solve_unit_action(s.micro, s.actor, move, lambda *_: move) is move

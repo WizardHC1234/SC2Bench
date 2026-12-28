@@ -304,6 +304,12 @@ class MicroVikingSafe(MicroVikings):
             if unit.type_id == UnitTypeId.VIKINGASSAULT:
                 return Action(None, False, AbilityId.MORPH_VIKINGFIGHTERMODE)
             return Action(command.position if command.position is not None else self.original_target, False)
+        ramp = getattr(getattr(self, "rules", None), "ramp_cover", None)
+        cover = ramp.aircraft.get(unit.tag) if ramp else None
+        if cover is not None and unit.type_id == UnitTypeId.VIKINGFIGHTER:
+            # Allow live shots, but don't dive past the crest chasing air targets.
+            if not any(visible_enemy(e) and unit.target_in_range(e) for e in self.enemies_near_by):
+                return Action(cover, False)
         return super().unit_solve_combat(unit, command)
 
 
@@ -459,6 +465,9 @@ class MicroRavenSupport(MicroStep):
         ability = AbilityId.BUILDAUTOTURRET_AUTOTURRET
         if point is not None and unit.energy >= 50 and self.cd_manager.is_ready(unit.tag, ability):
             return cast(self, unit, ability, point)
+        ramp = getattr(getattr(self, "rules", None), "ramp_cover", None)
+        if ramp and unit.tag in ramp.aircraft:
+            return Action(ramp.aircraft[unit.tag], False)
         cover, _ = escort_route(self, unit)
         if cover is not None:
             return Action(cover, False)

@@ -11,7 +11,7 @@ from sc2.ids.unit_typeid import UnitTypeId
 from sc2.position import Point2
 from sharpy.combat import Action, GenericMicro
 from sharpy.combat.action import NoAction
-from sc2bench_env.backends.sharpy.combat_actions import NativeChannelNoAction, SafetyRetreatAction, escort_route
+from sc2bench_env.backends.sharpy.combat_actions import NativeChannelNoAction, SafetyRetreatAction, detector_approach, escort_route
 from sharpy.combat.zerg import MicroInfestors, MicroOverseers, MicroVipers
 from sc2bench_env.backends.sharpy.terran_micro import RETREAT, cast, visible_enemy
 
@@ -138,6 +138,9 @@ class MicroOverseerSafe(MicroOverseers):
                 return NoAction()
             return Action(cover, False) if cover is not None else _follow(self, command)
         if not oversight and self.cd_manager.is_ready(unit.tag, AbilityId.MORPH_OVERSIGHTMODE):
+            approach = detector_approach(self, unit)
+            if approach is not None:
+                return approach
             return cast(self, unit, AbilityId.MORPH_OVERSIGHTMODE)
         result = super().unit_solve_combat(unit, command)
         # Contact keeps the existing stationary detection intent. Parent

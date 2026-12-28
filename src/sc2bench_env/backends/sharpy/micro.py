@@ -24,6 +24,11 @@ from sc2bench_env.backends.sharpy.combat_styles import at_defend_station, DEFEND
 from sc2bench_env.backends.sharpy.combat_actions import NativeChannelNoAction, SafetyRetreatAction
 from sc2bench_env.backends.sharpy.passage import can_yield_station
 
+_HOLD_ORDERS = {AbilityId.HOLDPOSITION, AbilityId.HOLDPOSITION_HOLD, AbilityId.HOLDPOSITION_BATTLECRUISER}
+_ZERG_LINE = {UnitTypeId.ROACH, UnitTypeId.HYDRALISK}
+# On the benchmark build the warning disappears about 17 loops before impact.
+_BILE_IMPACT_LOOPS = 49
+
 
 class MicroBanshee(GenericMicro):
     """Cloak when energy allows; decloak before energy collapses."""
@@ -105,6 +110,9 @@ class MicroMedivacsSupport(MicroStep):
                 claims[unit.tag] = patient.tag
                 return Action(patient, False, AbilityId.MEDIVACHEAL_HEAL)
 
+        ramp = getattr(getattr(self, "rules", None), "ramp_cover", None)
+        if ramp and unit.tag in ramp.aircraft:
+            return Action(ramp.aircraft[unit.tag], False)
         escort = self._escort_point(unit, current_command)
         if self.enemies_near_by:
             safe = self.pather.find_weak_influence_air(escort, 8)
@@ -198,6 +206,14 @@ class MicroDefendTanks(MicroTanks):
     def unit_solve_combat(self, unit: Unit, current_command: Action) -> Action:
         if _tank_transform_pending(unit):
             return NoAction()
+        # A group withdrawal already commits the gun to leaving. The
+        # stagger used to preserve fire during local repositioning can
+        # otherwise consume the entire retreat window.
+        if (unit.type_id == UnitTypeId.SIEGETANKSIEGED
+                and self.move_type == MoveType.DefensiveRetreat
+                and getattr(self.rules, "withdrawing", False)):
+            return self.get_siege_status(unit).relay_order(
+                unit, AbilityId.UNSIEGE_UNSIEGE, self.ai.time, immediate=True) or NoAction()
         local = self._local_ground_enemies(unit)
         if (unit.type_id == UnitTypeId.SIEGETANK and local.exists
                 and (local.closest_distance_to(unit) <= self.LOCAL_SIEGE_MIN
@@ -291,6 +307,8 @@ class MissionMicroRules(MicroRules):
         self.formation_context = None
         self.spacing = None
         self.immediate_attack_siege = False
+        self.ramp_cover = None
+        self.withdrawing = False
         self.attack_zone = None
         self.defense_goal = None
         self.mission_units = ()
@@ -299,10 +317,16 @@ class MissionMicroRules(MicroRules):
         self.waiting_escorts = set()
         self.boundary = None
         self.return_point = None
+        self.home_defense_radius = None
+        self.home_scout_hunters = None
+        self._returning_from = {}
         self.hold_position = False
         self.station_before_deploy = False
         self.reserved_base_center = None
         self._builder_yields = {}
+        self._cloud_exits = {}
+        self._cloud_frame = None
+        self._bile_impacts = {}
         self.compact_station = False
         self.approaching_home = set()
         self.ramp_returns = {}
@@ -385,49 +409,78 @@ class MissionMicroRules(MicroRules):
         clouds = [(center, effect.radius + unit.radius)
                   for effect in getattr(state, "effects", ()) if effect.id == EffectId.BLINDINGCLOUDCP
                   for center in effect.positions]
+        if (self.ramp_cover and unit.tag in self.ramp_cover.screen
+                and micro.move_type == MoveType.Assault and not clouds):
+            return NoAction() if unit.is_using_ability(_HOLD_ORDERS) else Action(None, False, AbilityId.HOLDPOSITION_HOLD)
+        bile = self._pending_bile(state, unit) if unit.type_id in _ZERG_LINE else []
         formation = self.terran_formation == "roles" and self.formation_context is not None
         spacing = self.spacing
         tracked = spacing is not None and unit.tag in spacing.tracked
-        claims = dict(micro.focus_fired) if clouds or formation or tracked else None
+        claims = dict(micro.focus_fired) if clouds or bile or formation or tracked else None
         result = solve(unit, command)
         adjusted = self.formation_action(micro, unit, command, result)
         if clouds:
-            adjusted = self._cloud_action(micro, unit, adjusted, clouds)
+            adjusted = self._avoid_ground_effect(micro, unit, adjusted, clouds)
         if spacing is not None:
             adjusted = spacing.adjust(self, micro, unit, adjusted)
-        if adjusted is not result and claims is not None:
-            # A discarded focus-fire action must not reserve imaginary damage.
-            micro.focus_fired.clear()
-            micro.focus_fired.update(claims)
         guarded = self.guard_action(
             unit, adjusted,
             group_units=getattr(getattr(micro, "group", None), "units", ()),
         )
+        if bile:
+            # A return-to-station order can also cross a marked impact.
+            guarded = self._avoid_ground_effect(micro, unit, guarded, clouds, bile=bile)
+        if claims is not None and (adjusted is not result or (bile and guarded is not result)):
+            # A discarded focus-fire action must not reserve imaginary damage.
+            micro.focus_fired.clear()
+            micro.focus_fired.update(claims)
         # When vision flickers after a shot, recheck contact during the
         # existing reload instead of starting an irreversible transform.
         if (unit.type_id == UnitTypeId.SIEGETANKSIEGED
                 and guarded.ability == AbilityId.UNSIEGE_UNSIEGE
                 and micro.move_type == MoveType.Assault
                 and (self.hold_position or self.immediate_attack_siege)
-                and unit.weapon_cooldown > 0):
+                and (unit.weapon_cooldown > 0 or (self.ramp_cover and unit.tag in self.ramp_cover.guns))):
             return NoAction()
         return guarded
 
-    def _cloud_action(self, micro, unit, action, clouds):
-        """Leave a cloud and keep pursuit from sending the unit back through it."""
+    def _pending_bile(self, state, unit):
+        if state is None or not (self._bile_impacts or getattr(state, "effects", ())):
+            return []
+        now = state.game_loop
+        for effect in getattr(state, "effects", ()):
+            if effect.id == EffectId.RAVAGERCORROSIVEBILECP and effect.is_enemy:
+                for point in effect.positions:
+                    self._bile_impacts.setdefault(point, (now + _BILE_IMPACT_LOOPS, effect.radius))
+        danger = []
+        for point, (impact, radius) in list(self._bile_impacts.items()):
+            if now >= impact:
+                del self._bile_impacts[point]
+            elif unit.distance_to(point) <= unit.sight_range:
+                danger.append((point, radius + unit.radius))
+        return danger
+
+    def _avoid_ground_effect(self, micro, unit, action, clouds, *, bile=()):
+        """Keep pursuit out of the hazard and leave via a reachable edge."""
+        holding = unit.type_id in _ZERG_LINE and (action.ability in _HOLD_ORDERS or (
+            isinstance(action, NoAction) and any(o.ability.id in _HOLD_ORDERS for o in unit.orders)))
         if (micro.move_type in {MoveType.DefensiveRetreat, MoveType.PanicRetreat}
-                or isinstance(action, (NoAction, SafetyRetreatAction))
-                or action.ability is not None or action.is_final or action.position is None
+                or isinstance(action, (NativeChannelNoAction, SafetyRetreatAction)) or action.is_final
+                or (not holding and (action.ability is not None or action.position is None))
                 or unit.is_flying or unit.is_structure or unit.is_burrowed
                 or unit.movement_speed <= 0 or max(unit.ground_range, unit.air_range) <= 1
                 or not self._formation_movement_orders_only(unit, allow_hold=True)):
             return action
 
-        if any(unit.distance_to(center) <= radius for center, radius in clouds):
-            if BuffId.BLINDINGCLOUD in unit.buffs:
-                exit_point = self._cloud_exit(micro, unit, clouds)
+        hazards = bile or clouds
+        if any(unit.distance_to(center) <= radius for center, radius in hazards):
+            if bile or BuffId.BLINDINGCLOUD in unit.buffs:
+                exit_point = self._cloud_exit(micro, unit, clouds + list(bile))
                 if exit_point is not None:
-                    return Action(exit_point, False)
+                    return SafetyRetreatAction(exit_point) if holding else Action(exit_point, False)
+            return action
+        if holding or (bile and action.is_attack and isinstance(action.target, Unit)
+                       and unit.target_in_range(action.target)):
             return action
 
         # A unit target can move after this tick. Hold allows native fire
@@ -438,7 +491,7 @@ class MissionMicroRules(MicroRules):
             return action
         dx, dy = ((b - a) / distance for a, b in zip(origin, action.position))
         lookahead = min(distance, unit.movement_speed * micro.client.game_step / 16 + .5)
-        for center, radius in clouds:
+        for center, radius in hazards:
             along = dx * (center.x - origin.x) + dy * (center.y - origin.y)
             if along <= 0:
                 continue
@@ -455,6 +508,19 @@ class MissionMicroRules(MicroRules):
         origin = unit.position
         enemies = visible_combat_enemies(micro.ai, unit)
         current_clearance = min((unit.distance_to(e) for e in enemies), default=0)
+        # A pathable tile at the edge of the cloud can already be occupied
+        # by the rear rank, or chosen by another member of the same volley.
+        spread = unit.type_id in _ZERG_LINE
+        occupied = []
+        if spread:
+            frame = micro.ai.state.game_loop
+            if frame != self._cloud_frame:
+                self._cloud_exits.clear()
+                self._cloud_frame = frame
+            occupied = [(a.position, a.radius) for a in micro.ai.units
+                        if a.tag != unit.tag and not a.is_flying and not a.is_burrowed
+                        and a.distance_to(unit) <= 4.25 + a.radius + unit.radius]
+            occupied.extend(seat for tag, seat in self._cloud_exits.items() if tag != unit.tag)
         candidates = []
         for i in range(16):
             angle = tau * i / 16
@@ -471,10 +537,19 @@ class MissionMicroRules(MicroRules):
                 cost = distance
                 if clearance < current_clearance:
                     cost += 1 + (current_clearance - clearance)
-                candidates.append(((cost, -clearance), point))
-                break
+                blocked = any(point.distance_to(p) < unit.radius + r for p, r in occupied)
+                # Look beyond a crowded edge only while heading out of the
+                # cloud and staying at least as far from the nearest enemy.
+                safe = not spread or (clearance >= current_clearance and all(
+                    (origin.x - center.x) * dx + (origin.y - center.y) * dy >= 0
+                    for center, radius in clouds if unit.distance_to(center) <= radius))
+                candidates.append(((blocked or not safe, cost, -clearance), point))
+                if not blocked or not safe:
+                    break
         for _, point in sorted(candidates, key=lambda item: item[0]):
             if self._formation_point_is_reachable(micro, unit, point):
+                if spread:
+                    self._cloud_exits[unit.tag] = point, unit.radius
                 return point
         return None
 
@@ -718,10 +793,14 @@ class MissionMicroRules(MicroRules):
         # pulling a defending group after a fleeing enemy across the map.
         enemies = visible_combat_enemies(getattr(self, "ai", None), unit, group_units,
                                         unit_values=getattr(self,"unit_values",None))
+        if self.home_defense_radius and unit.type_id in {UnitTypeId.ZERGLING, UnitTypeId.ZEALOT}:
+            if self._returning_from_scout(unit, enemies):
+                enemies = []
         if enemies and (
                 not self.hold_position or self.boundary(unit.position)
                 or any(self.boundary(enemy.position) for enemy in enemies)
-                or self._weapon_contact(unit, enemies)):
+                or self._weapon_contact(unit, enemies)
+                or self._home_melee_attack(unit, command, enemies)):
             return command
         if (passage and self.hold_position and not enemies and self.boundary(unit.position)
                 and unit.type_id in {UnitTypeId.SIEGETANK, UnitTypeId.SIEGETANKSIEGED}):
@@ -783,6 +862,44 @@ class MissionMicroRules(MicroRules):
                 return Action(None,False,AbilityId.HOLDPOSITION_HOLD)
             return Action(self.return_point, False)
         return command
+
+    def _returning_from_scout(self, unit, enemies):
+        """A retreating scout crossing the perimeter must not keep pulling the same guards out."""
+        previous = self._returning_from.pop(unit.tag, None)
+        if len(enemies) != 1 or self._weapon_contact(unit, enemies):
+            return False
+        scout = enemies[0]
+        if self.home_scout_hunters is not None and unit.tag not in self.home_scout_hunters:
+            return True
+        distance = scout.distance_to(self.return_point)
+        key = scout.tag, self.return_point
+        # Once a chase is broken, require a meaningful re-entry, about one
+        # Zergling stride, before setting off after the same contact again.
+        if distance > self.home_defense_radius or (
+                previous == key and distance > self.home_defense_radius - 2):
+            self._returning_from[unit.tag] = key
+            return True
+        return False
+
+    def _home_melee_attack(self, unit, command, enemies):
+        """Allow home melee guards to follow a contact below the ramp."""
+        from sharpy.combat.attack_targets import ground_target_blocked, invalid_target, tag_on_cooldown
+
+        radius = self.home_defense_radius
+        scout_guard = unit.type_id == UnitTypeId.ZEALOT and unit.tag in (self.home_scout_hunters or ())
+        if (radius is None or (unit.type_id != UnitTypeId.ZERGLING and not scout_guard)
+                or not command.is_attack or command.ability is not None or command.position is None
+                or unit.distance_to(self.return_point) > radius
+                or command.position.distance_to(self.return_point) > radius):
+            return False
+        # The high-ground edge is a parking constraint. Keep the home radius
+        # for both the target and the attack-move waypoint chosen by pathing.
+        target = getattr(command.target, "tag", None)
+        return any((target is None or target == enemy.tag)
+                   and not enemy.is_structure and not enemy.is_hallucination
+                   and enemy.distance_to(self.return_point) <= radius
+                   and not invalid_target(self.ai, enemy) and not ground_target_blocked(self.ai, enemy)
+                   and not tag_on_cooldown(self.ai, unit, enemy) for enemy in enemies)
 
     def _weapon_contact(self, unit, enemies):
         """Keep firing and evasive micro when either side can already shoot."""

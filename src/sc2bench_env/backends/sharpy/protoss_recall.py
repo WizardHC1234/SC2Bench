@@ -57,7 +57,7 @@ def split_by_radius(members: Sequence, center, radius: float = RECALL_RADIUS):
 
 
 def recall_target(members: Sequence, protected: Sequence) -> Optional[Point2]:
-    """Keep the usual center when occupied. Never aim through another group's units."""
+    """Prefer the safe cast covering the most members, keeping the centroid on ties."""
     center = group_center(members)
     if center is None:
         return None
@@ -67,13 +67,13 @@ def recall_target(members: Sequence, protected: Sequence) -> Optional[Point2]:
         return all(unit.distance_to(point) > RECALL_RADIUS + getattr(unit, "radius", 0)
                    for unit in protected)
 
-    if split_by_radius(members, center)[0] and safe(center):
+    covered = len(split_by_radius(members, center)[0]) if safe(center) else 0
+    if covered == len(members):
         return center
-    # A dispersed group's mean can be empty. Prefer the largest reachable
-    # cluster and break ties independently of the order in the unit list.
-    candidates = [unit for unit in members if safe(unit.position)]
-    if not candidates:
-        return None
-    return min(candidates, key=lambda unit: (
-        -len(split_by_radius(members, unit.position)[0]), unit.distance_to(center), unit.tag,
-    )).position
+    # A straggler can pull the centroid away from the main cluster.
+    best = center if covered else None
+    for unit in sorted(members, key=lambda u: (u.distance_to(center), u.tag)):
+        count = len(split_by_radius(members, unit.position)[0])
+        if count > covered and safe(unit.position):
+            best, covered = unit.position, count
+    return best

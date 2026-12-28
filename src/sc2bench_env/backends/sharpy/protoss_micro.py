@@ -13,7 +13,7 @@ from sharpy.combat import Action, GenericMicro, MoveType
 from sharpy.combat.action import NoAction
 from sharpy.combat.protoss import MicroOracles, MicroPhoenixes
 from sc2bench_env.backends.sharpy.terran_micro import RETREAT, cast, visible_enemy
-from sc2bench_env.backends.sharpy.combat_actions import NativeChannelNoAction, escort_route
+from sc2bench_env.backends.sharpy.combat_actions import NativeChannelNoAction, detector_approach, escort_route
 
 IMMOBILE_RELEASE = {
     UnitTypeId.OBSERVERSIEGEMODE: AbilityId.MORPH_OBSERVERMODE,
@@ -74,6 +74,9 @@ class MicroObserverSafe(GenericMicro):
                 return NoAction()
             return Action(cover, False) if cover is not None else _follow(self, command)
         if not sieged and self.cd_manager.is_ready(unit.tag, AbilityId.MORPH_SURVEILLANCEMODE):
+            approach = detector_approach(self, unit)
+            if approach is not None:
+                return approach
             return cast(self, unit, AbilityId.MORPH_SURVEILLANCEMODE)
         return NoAction() if sieged else _follow(self, command)
 

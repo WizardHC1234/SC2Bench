@@ -250,6 +250,10 @@ def test_e2e_base_energy_cast(race, action, evidence, monkeypatch) -> None:
             for demand in env.task_manager.demands.values()
         ]
         assert evidence in state["seen"], (sorted(state["seen"]), demands)
+        if action == "chrono_boost":
+            targets = [event.get("target") for event in env.task_manager.recent_events
+                       if event["type"] == action]
+            assert targets == ["nexus"]
     finally:
         env.close()
 

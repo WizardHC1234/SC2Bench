@@ -72,3 +72,69 @@ def test_nexus_recall_arrival(monkeypatch, tmp_path, spread):
         assert events[0]["arrived"] == len(arrived) == (1 if spread else 2), (events, samples[-1])
     finally:
         env.close()
+
+
+@pytest.mark.parametrize("map_name,seed", [("KairosJunctionLE", 1), ("AcropolisLE", 2)])
+def test_nexus_recall_during_weapon_contact(monkeypatch, tmp_path, map_name, seed):
+    """The Nexus must cast while the squad is still firing, then report real arrivals."""
+    from sc2.ids.unit_typeid import UnitTypeId as U
+    from sc2bench_env import Environment, EpisodeConfig
+
+    state = {}
+
+    async def watch(act):
+        ai = act.ai
+        if not state:
+            state["home"] = ai.start_location
+            origin = ai.start_location.towards(ai.game_info.map_center, 6)
+            await ai.client.debug_create_unit([[U.STALKER, 3, origin, 1]])
+            await ai.client.debug_set_unit_value([ai.townhalls.first.tag], 1, 150)
+            return
+        group = ai.units(U.STALKER)
+        if not group:
+            return
+        state["positions"] = {u.tag: u.position for u in group}
+        if "enemy" not in state and group.closest_distance_to(state["home"]) > 30:
+            state["enemy"] = ai.time
+            spot = group.center.towards(ai.game_info.map_center, 4)
+            await ai.client.debug_create_unit([[U.IMMORTAL, 2, spot, 2]])
+        state["firing"] = any(u.weapon_cooldown > 0 for u in group)
+        if ai.townhalls.first.energy < 130:
+            state.setdefault("spent", ai.time)
+
+    _install(monkeypatch, watch)
+    env = Environment("sharpy", record_dir=tmp_path)
+    try:
+        obs = env.reset(EpisodeConfig(race="protoss", enemy_race="protoss", opponent="veryeasy",
+                                      map_name=map_name, seed=seed, game_time_limit_seconds=90))
+        for _ in range(8):
+            if obs.own_forces.free.get("stalker") == 3:
+                break
+            obs, *_ = drive(env, [_wait(1)])
+        target = next(z["zone_id"] for z in obs.zone_state if z["zone_role"] == "enemy_main")
+        attack = {"source": "group_0", "units": {"stalker": 3}, "order": "attack", "target": target}
+        _, feedback, *_ = drive(env, [{"name": "dispatch_group", "arguments": attack}, _wait(2)])
+        assert feedback.receipts[0].result == "accepted"
+        for _ in range(22):
+            if state.get("firing"):
+                break
+            drive(env, [_wait(1)])
+        assert state.get("firing") and "spent" not in state, state
+        away = {tag for tag, pos in state["positions"].items() if pos.distance_to(state["home"]) > 20}
+        recall = {"name": "retreat_group", "arguments": {"group": "group_1", "method": "recall"}}
+        _, feedback, *_ = drive(env, [recall, _wait(2)])
+        assert feedback.receipts[0].result == "accepted"
+        assert "spent" in state, state
+        events = list(feedback.events)
+        for _ in range(6):
+            if any(e["type"] == "group_recall" for e in events):
+                break
+            _, feedback, *_ = drive(env, [_wait(1)])
+            events.extend(feedback.events)
+        arrived = [tag for tag, pos in state["positions"].items()
+                   if tag in away and pos.distance_to(state["home"]) <= 8]
+        reports = [e for e in events if e["type"] == "group_recall"]
+        assert len(reports) == 1 and reports[0]["status"] == "confirmed", (reports, state)
+        assert reports[0]["arrived"] == len(arrived) > 0, (reports, state)
+    finally:
+        env.close()

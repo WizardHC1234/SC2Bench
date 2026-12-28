@@ -140,6 +140,7 @@ class PlanHomeGather(ActBase):
         self._rallied_tags = set()
         self._rally_retry_after = {}
         self._last_point = None
+        self._previous_rally = None
         self._approach_since = {}
         self._micro_started = False
 
@@ -273,9 +274,27 @@ class PlanHomeGather(ActBase):
         station = []
         if getattr(rules, "return_point", None) == point and rules.boundary:
             station = [u for u in self.ai.units if u.tag in tags]
+        changed = self._last_point is None or self._last_point.distance_to(point) > 1
+        if changed:
+            self._previous_rally = self._last_point if self._rallied_tags else None
+        # Changing a producer's rally does not retarget units already in transit.
+        # A recruit may also spawn with that order before SC2 applies the change.
+        retired = set()
+        previous = getattr(self.ai, "_units_previous_map", {})
+        used = getattr(self.ai, "unit_tags_received_action", ())
         for unit in self.ai.units:
-            if unit.tag in tags or not self.eligible(unit, rally_point=point):
+            if unit.tag in tags:
                 continue
+            if not self.eligible(unit, rally_point=point):
+                if (self._previous_rally is None or unit.tag in used
+                        or (not changed and unit.tag in previous)):
+                    continue
+                orders = getattr(unit, "orders", ()) or ()
+                if (len(orders) != 1 or not _rally_order(unit, self._previous_rally)
+                        or orders[0].ability.id not in {AbilityId.MOVE, AbilityId.MOVE_MOVE}
+                        or not self.eligible(unit, rally_point=self._previous_rally)):
+                    continue
+                retired.add(unit.tag)
             distance = unit.distance_to(point)
             if (distance <= HOME_GATHER_RADIUS
                     or (self._micro_started and visible_combat_enemies(self.ai, unit))
@@ -283,7 +302,7 @@ class PlanHomeGather(ActBase):
                         and rules.boundary(unit.position)
                         and rules.at_station(unit, group_units=station))):
                 tags.add(unit.tag)
-        if self._last_point is None or self._last_point.distance_to(point) > 1:
+        if changed:
             self._approach_since.clear()
             self._rallied_tags.clear()
             self._rally_retry_after.clear()
@@ -312,7 +331,7 @@ class PlanHomeGather(ActBase):
         for unit in self.ai.units:
             if unit.tag in tags or unit.tag in used or _kept_order(unit):
                 continue
-            if not self.eligible(unit) or unit.distance_to(point) <= HOME_GATHER_RADIUS:
+            if (unit.tag not in retired and not self.eligible(unit)) or unit.distance_to(point) <= HOME_GATHER_RADIUS:
                 continue
             mobile = MOBILE_FORM_ABILITIES.get(unit.type_id)
             if mobile is not None:
@@ -353,6 +372,15 @@ class PlanHomeGather(ActBase):
                 # A detached defender may still fight its local contact. That
                 # contact must not become a rally target for troops at home.
                 target = min(enemies, key=lambda u: u.distance_to(point)).position if enemies else point
+                self._micro_rules.home_defense_radius = HOME_DEFEND_RADIUS
+                self._micro_rules.home_scout_hunters = None
+                if len(local_enemies) == 1:
+                    scout = next(iter(local_enemies.values()))
+                    if scout.type_id in {UnitTypeId.SCV, UnitTypeId.PROBE, UnitTypeId.DRONE}:
+                        from sharpy.plans.tactics.zone_defense import PlanZoneDefense
+                        melee = members.of_type({UnitTypeId.ZEALOT, UnitTypeId.ZERGLING})
+                        hunters = melee.sorted_by_distance_to(scout)[:PlanZoneDefense.LOCAL_SCOUT_HUNTERS]
+                        self._micro_rules.home_scout_hunters = {u.tag for u in hunters}
                 self._micro_rules.boundary = lambda p: p.distance_to(point) <= HOME_DEFEND_RADIUS and high_ground_side(self.ai,zone,point,p)
                 self._micro_rules.return_point = point
                 self.ai.bench_group0_engaged = bool(local_enemies)

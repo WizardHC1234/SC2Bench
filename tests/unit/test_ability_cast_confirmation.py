@@ -198,4 +198,4 @@ def test_common_observation_guide_explains_actual_record_ambiguities(race):
     assert "Supply used includes units in production" in guide
     assert "Unstarted units have not been paid for and use no supply" in guide
     assert "waiting for minerals or gas can limit the budget for later requests" in parts.execution_rules
-    assert "Harvesters (current/ideal)" in guide and "under construction" in guide
+    assert "Current workers and Ideal workers" in guide and "under construction" in guide

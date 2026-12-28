@@ -94,15 +94,38 @@ def test_recall_reclaims_borrowed_members_before_selecting_the_cast_area():
     assert len(events) == 1 and events[0]["arrived"] == 2
 
 
-def test_weapon_contact_keeps_micro_and_defers_cast_until_clear():
-    act = mission(45)
+@pytest.mark.parametrize("cooldown", [0, 8])
+def test_explicit_recall_can_extract_a_group_in_contact(cooldown):
+    act = mission(45, 46)
     act.ai.enemy_units = Units([UnitStub(10, position=(48, 0))], act.ai)
+    act.ai.units.first.weapon_cooldown = cooldown
     assert not frame(act, 100)
-    assert act.recall_report["waiting_for"] == "combat"
-    assert act.driven == [1] and not act.ai.structures.first.commands
-    act.ai.enemy_units.first.position = Point2((55, 0))
+    assert act.recall_report["status"] == "submitted"
+    assert act._recalled_tags == {1, 2} and not act.driven
     assert not frame(act, 101)
-    assert act._recalled_tags == {1}
+    assert len(act.ai.structures.first.commands) == 1 and not act.driven
+
+
+def test_recall_selects_the_cluster_even_if_a_straggler_is_near_the_mean():
+    act = mission(42, 43, 44, 50, 70)
+    act.ai.units.first.weapon_cooldown = 7
+    assert not frame(act, 100)
+    assert act._recalled_tags == {1, 2, 3}
+    assert sorted(act.driven) == [4, 5]
+    assert act.phase == "withdrawing"
+
+
+def test_explicit_recall_waits_for_a_safe_area_while_fighting():
+    act = mission(45, 46)
+    other = UnitStub(55, position=(45, 0))
+    act.ai.units.append(other)
+    act.ai.units.first.weapon_cooldown = 7
+    assert not frame(act, 100)
+    assert act.recall_report["waiting_for"] == "clear_recall_area"
+    assert not act.ai.structures.first.commands
+    other.position = Point2((30, 0))
+    assert not frame(act, 101)
+    assert act._recalled_tags == {1, 2}
 
 
 def test_defense_takeover_on_arrival_is_observed_without_releasing_defender():

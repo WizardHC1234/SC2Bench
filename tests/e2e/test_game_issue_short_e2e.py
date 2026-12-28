@@ -26,7 +26,7 @@ def test_e2e_short_game_keeps_race_text_events_and_integrity(tmp_path, race):
             race=race, opponent="veryeasy", game_time_limit_seconds=45,
         ))
         opening = render_observation_text(obs.to_dict())
-        assert f"Workers ({worker})" in opening
+        assert f"Workers: {obs.economy.worker_count} {worker}" in opening
         assert f"own race {race}" in opening
 
         train_target = {"terran": "scv", "protoss": "probe", "zerg": "drone"}[race]
@@ -35,7 +35,7 @@ def test_e2e_short_game_keeps_race_text_events_and_integrity(tmp_path, race):
             {"name": "advance", "arguments": {"seconds": 8}},
         ])
         later = render_observation_text(obs.to_dict(), previous={"game": {"game_time_seconds": 0}})
-        assert f"Workers ({worker})" in later
+        assert f"Workers: {obs.economy.worker_count} {worker}" in later
         assert f"own race {race}" in later
         assert all("event_id" in event and "game_time_seconds" in event for event in feedback.events)
         assert feedback.events

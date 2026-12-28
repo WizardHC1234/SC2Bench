@@ -152,6 +152,8 @@ def reconcile_versus_group(
             ("Result.Victory", None) if hall else ("Result.Defeat", None)
             for hall in halls
         ]
+    if sorted(names) not in (["Defeat", "Victory"], ["Tie", "Tie"]):
+        return [("Result.Tie", "desync") for _row in rows]
     return [(result, reason) for result, reason, _hall in rows]
 
 
@@ -873,6 +875,7 @@ class BenchBot(KnowledgeBot):
             return
         point = getattr(gather, "_last_point", None)
         self._saved_home_gather = {
+            "previous_rally": getattr(gather, "_previous_rally", None),
             "rallied_tags": set(getattr(gather, "_rallied_tags", ()) or ()),
             "rally_retry_after": dict(getattr(gather, "_rally_retry_after", {})),
             "point": None if point is None else (float(point.x), float(point.y)),
@@ -883,6 +886,7 @@ class BenchBot(KnowledgeBot):
         saved = getattr(self, "_saved_home_gather", None)
         if gather is None or not isinstance(saved, dict):
             return
+        gather._previous_rally = saved.get("previous_rally")
         gather._rallied_tags = set(saved.get("rallied_tags") or ())
         gather._rally_retry_after = dict(saved.get("rally_retry_after") or {})
         point = saved.get("point")

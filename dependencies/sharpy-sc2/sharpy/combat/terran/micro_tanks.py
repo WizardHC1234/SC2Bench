@@ -17,21 +17,25 @@ class SiegingStatus:
         self.cover_until = 0.0
         self.empty_site = None
         self.empty_time = 0.0
+        self.empty_during_clear = False
         self.confirm_contact = False
         self.contact_since = None
 
-    def repeated_empty_deployment(self, tank, now, order, enemies, *, worker_contact=False):
-        """Break attack-mode transform loops when contact vanishes during deployment."""
+    def repeated_empty_deployment(self, tank, now, order, enemies, *, worker_contact=False, clearing=False):
+        """Break transform loops when contact vanishes during deployment."""
         fired_deployed = tank.type_id == UnitTypeId.SIEGETANKSIEGED and tank.weapon_cooldown > 0
         if (self.empty_site is not None and
-                (fired_deployed or now - self.empty_time >= 12
+                (fired_deployed or clearing != self.empty_during_clear or now - self.empty_time >= 12
                  or (not worker_contact and tank.distance_to(self.empty_site) >= 2))):
             self.empty_site = None
             self.confirm_contact = False
         if (tank.type_id == UnitTypeId.SIEGETANKSIEGED and not enemies.exists
                 and self.requested_status == AbilityId.SIEGEMODE_SIEGEMODE
                 and order == AbilityId.UNSIEGE_UNSIEGE and tank.weapon_cooldown <= 0):
-            self.confirm_contact = self.empty_site is not None
+            # In clear mode only passing workers get the retry guard. Never
+            # delay a fresh fight or carry a search miss into the next attack.
+            self.confirm_contact = not clearing and self.empty_site is not None
+            self.empty_during_clear = clearing
             self.empty_site = tank.position
             self.empty_time = now
         # Moving into gun range of passing workers should not restart an empty siege.
@@ -215,10 +219,17 @@ class MicroTanks(GenericMicro):
             if self.ai.time < status.shot_wait_until:
                 return NoAction()
         status.shot_wait_until = 0.0
-        worker_contact = (immediate_siege and not defending
+        clearing = self.move_type == MoveType.Assault and getattr(rules, "clearing_objectives", False)
+        worker_contact = ((attacking or clearing) and not defending and siege_mode == AbilityId.SIEGEMODE_SIEGEMODE
                           and all(e.type_id in self.unit_values.worker_types for e in local_enemies))
-        if (attacking or defending) and status.repeated_empty_deployment(
-                unit, self.ai.time, siege_mode, local_enemies, worker_contact=worker_contact):
+        if clearing and worker_contact:
+            # Enemy orders aren't observable. Require actual movement by every
+            # worker, preserving deployment against stationary or new contacts.
+            previous = getattr(self.ai, "_enemy_units_previous_map", {})
+            worker_contact = all(e.tag in previous and e.distance_to(previous[e.tag].position) > e.radius
+                                 and e.weapon_cooldown <= 0 for e in local_enemies)
+        if (attacking or defending or clearing) and status.repeated_empty_deployment(
+                unit, self.ai.time, siege_mode, local_enemies, worker_contact=worker_contact, clearing=clearing):
             status.clear_order()
             return super().unit_solve_combat(unit, current_command)
         order = status.relay_order(

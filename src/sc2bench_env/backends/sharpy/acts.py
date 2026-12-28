@@ -141,6 +141,8 @@ class _ObservedAbilityAct(ActBase):
                     point.distance_to(pending["point"]) <= 1 for point in effect.positions)
                 for effect in getattr(self.ai.state, "effects", ()))
         if confirmed:
+            # Keep the observed target's type even if it disappears before the next decision.
+            self.confirmed_target_type = getattr(target, "type_id", None)
             self._done = True
             self._pending_cast = None
             return True
@@ -510,7 +512,58 @@ class ActInject(_ObservedAbilityAct):
             ((queen, hall) for queen in queens for hall in halls),
             key=lambda pair: pair[0].distance_to(pair[1]),
         )
+        if len(queens) > 1 and getattr(self.ai, "all_enemy_units", None):
+            queen = self._inject_caster(queen, hall, queens)
         return self._queue_cast(queen, AbilityId.EFFECT_INJECTLARVA, hall, buff=BuffId.QUEENSPAWNLARVATIMER)
+
+    def _inject_caster(self, nearest, hall, queens):
+        """Keep the selected hall. Avoid walking a Queen through a local fight."""
+        from sc2pathlib import MapType
+        from sc2bench_env.backends.sharpy.weapon_facts import has_active_weapon
+        from sc2bench_env.backends.sharpy.zone_contents import is_currently_visible_enemy
+
+        abilities = getattr(getattr(self.ai, "_game_data", None), "abilities", {})
+        ability = abilities.get(AbilityId.EFFECT_INJECTLARVA.value)
+        terrain = getattr(getattr(self, "pather", None), "map", None)
+        if ability is None or terrain is None:
+            return nearest
+        cast_distance = nearest.radius + hall.radius + ability._proto.cast_range
+        if nearest.distance_to(hall) <= cast_distance:
+            return nearest
+
+        threats = []
+        for enemy in self.ai.all_enemy_units:
+            if not is_currently_visible_enemy(enemy) or not enemy.is_ready:
+                continue
+            if enemy.type_id in self.unit_values.worker_types and not enemy.is_attacking:
+                continue
+            # Banelings use a contact attack absent from the native weapon list.
+            if enemy.type_id != UnitTypeId.BANELING and not has_active_weapon(enemy):
+                continue
+            reach = self.unit_values.real_range(enemy, nearest)
+            if reach > 0:
+                threats.append((enemy, max(reach, self.unit_values.real_range(nearest, enemy))))
+        if not any(nearest.distance_to(e) <= max(nearest.sight_range, reach) for e, reach in threats):
+            return nearest
+
+        # Only change casters if the nearest one's route enters weapon contact
+        # and another ready caster has a clear route to the same cast range.
+        for queen in sorted(queens, key=lambda q: q.distance_to(hall)):
+            try:
+                path, _ = terrain.find_path(
+                    MapType.Ground, tuple(queen.position), tuple(hall.position),
+                    distance_from_target=cast_distance,
+                )
+            except (ValueError, RuntimeError):
+                return nearest
+            if not path or hall.position.distance_to_point2(path[-1]) > cast_distance:
+                if queen is nearest:
+                    return nearest
+                continue
+            if not any((x - e.position.x)**2 + (y - e.position.y)**2 <= reach**2
+                       for e, reach in threats for x, y in path):
+                return queen
+        return nearest
 
 
 class ActSpawnCreepTumor(_ObservedAbilityAct):
@@ -870,6 +923,8 @@ class ActCombatMission(ActBase):
         self._micro_started = False
         self._hold_point: Optional[Point2] = None
         self._march_history = {}
+        self._ramp_key = None
+        self._ramp_deadline = 0.0
         self._ranged_spacing = None
         self._load_started_at: Optional[float] = None
         self._unload_started_at: Optional[float] = None
@@ -1095,7 +1150,8 @@ class ActCombatMission(ActBase):
         self._micro_rules.compact_station = False
         self._micro_rules.station_before_deploy = False
         self._micro_rules.reserved_base_center = None
-        if self.phase == "withdrawing":
+        self._micro_rules.withdrawing = self.phase == "withdrawing"
+        if self._micro_rules.withdrawing:
             return
         if self.style == "defend":
             registry, _ = self._resolve_zone()
@@ -1193,16 +1249,8 @@ class ActCombatMission(ActBase):
         if not free:
             report["waiting_for"] = "members"
             return
-        # Leave actual weapon contact to the existing combat controller.
-        enemies = [e for e in (*self.ai.enemy_units, *self.ai.enemy_structures)
-                   if self._is_visible_enemy(e)]
-        if any(getattr(unit, "weapon_cooldown", 0) > 0 or any(
-                self._can_hit(attacker, target)
-                and unit.distance_to(enemy) <= self.unit_values.real_range(attacker, target)
-                for enemy in enemies for attacker, target in ((unit, enemy), (enemy, unit))
-        ) for unit in free):
-            report["waiting_for"] = "combat"
-            return
+        # Explicit Recall extracts units under fire. Only the Nexus has to be
+        # ready to cast. Until it submits, the group keeps its combat control.
         structures = self.ai.structures(UnitTypeId.NEXUS)
         nexus, reason = select_main_nexus(list(structures), self.ai.start_location)
         if nexus is None:
@@ -2268,9 +2316,19 @@ class ActCombatMission(ActBase):
         units = self._mission_control_units(units)
         if not units.exists:
             return
+        attacking = self.style == "attack" and self.phase == "fight"
+        cover = None
+        if attacking and self._micro_started and getattr(move_type, "name", "") == "Assault":
+            from sc2bench_env.backends.sharpy.ramp_approach import ramp_cover
+
+            joining = getattr(self, "_joining_tags", ())
+            cover = ramp_cover(self, [u for u in units if u.tag not in joining], target)
         ahead, hold = [], None
         if self.style != "clear" and getattr(move_type, "name", "") == "Assault":
             ahead, hold = self._units_to_keep_with_army(units, target)
+            if cover:
+                ahead = [unit for unit in ahead if unit.tag not in cover.aircraft
+                         and unit.tag not in cover.guns and unit.tag not in cover.screen]
         held = {unit.tag for unit in ahead}
         locked = set(getattr(self, "_creep_locked", set()))
         for unit in units:
@@ -2292,6 +2350,7 @@ class ActCombatMission(ActBase):
             if source is not None:
                 rules = copy(source)
                 rules.regroup = False
+                rules.clearing_objectives = True
         if hasattr(rules, "prepare_combat"):
             await rules.prepare_combat(units, self.ai)
         if any(unit.tag not in held and unit.tag not in locked for unit in units):
@@ -2307,10 +2366,6 @@ class ActCombatMission(ActBase):
             formation_rules = self._micro_rules if self._micro_started else None
             previous_context = getattr(formation_rules, "formation_context", None)
             # Defend and clear also use Assault, but keep their own deployment timing.
-            attacking = (
-                self.style == "attack" and self.phase == "fight"
-                and getattr(move_type, "name", "") == "Assault"
-            )
             if formation_rules is not None:
                 formation_rules.formation_context = None
                 if attacking and not getattr(formation_rules, "escorting_attack", False):
@@ -2340,6 +2395,7 @@ class ActCombatMission(ActBase):
                 formation_rules.spacing = self._ranged_spacing
             if formation_rules is not None:
                 formation_rules.immediate_attack_siege = attacking
+                formation_rules.ramp_cover = cover
             try:
                 self.combat.execute(target, move_type, rules)
             finally:
@@ -2349,6 +2405,7 @@ class ActCombatMission(ActBase):
                     formation_rules.formation_context = previous_context
                     formation_rules.spacing = None
                     formation_rules.immediate_attack_siege = False
+                    formation_rules.ramp_cover = None
         if hold is not None:
             for unit in ahead:
                 if unit.tag not in locked:

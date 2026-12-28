@@ -88,6 +88,70 @@ def test_only_a_single_quiet_tank_that_reopens_the_lane_can_pack(sealed):
     assert isinstance(r.guard_action(guard, NoAction()), NoAction)
 
 
+def outbound_lane(count):
+    import numpy as np
+
+    r, mover, _ = scene(U.SIEGETANK)
+    guards = r.ai.units[1:3]
+    r.ai.units = [mover, *guards]
+    grid = np.zeros((30, 30), dtype=np.uint8)
+    grid[9:11, 1:29] = 1
+    grid[9:11, 9:9 + 2 * count] = 0
+    r.ai.game_info = NS(pathing_grid=NS(data_numpy=grid))
+    for index, guard in enumerate(guards):
+        guard.type_id, guard.radius, guard.orders = U.SIEGETANKSIEGED, .875, []
+        guard.position = Point2((10 + 2 * index, 10))
+    return r, mover, guards
+
+
+@pytest.mark.parametrize("count", [0, 1, 2])
+def test_outbound_tank_only_packs_the_minimum_blocking_row(count):
+    r, mover, guards = outbound_lane(count)
+    tick(r, 1)
+    assert not r.ai.bench_passage._lanes
+    tick(r, 3)
+    assert [g for g in guards if r.guard_action(g, NoAction()).ability == A.UNSIEGE_UNSIEGE] == guards[:count]
+    r.ai._macro_tasks.clear()
+    tick(r, 10)
+    assert not r.ai.bench_passage._lanes
+
+
+@pytest.mark.parametrize("case", ["enemy", "withdraw", "emergency", "firing", "moving", "clear", "unit_target"])
+def test_outbound_tank_never_breaks_active_defense_or_retasks_other_orders(case):
+    r, mover, guards = outbound_lane(2)
+    task = r.ai._macro_tasks[0]
+    if case == "enemy":
+        r.ai.all_enemy_units = [UnitStub(99, position=(12, 10))]
+    elif case == "withdraw":
+        task["withdrawing"] = True
+    elif case == "emergency":
+        r.ai.bench_emergency_defense_tags = {guards[0].tag}
+    elif case == "firing":
+        guards[0].weapon_cooldown = 3
+    elif case == "moving":
+        mover.position = Point2((5, 10))
+    elif case == "clear":
+        task["style"] = task["_act"].style = "clear"
+    elif case == "unit_target":
+        mover.orders[0].target = 99
+    tick(r, 3)
+    assert not r.ai.bench_passage._lanes
+
+
+@pytest.mark.parametrize("same_goal", [True, False])
+def test_outbound_stall_needs_the_same_live_order_after_a_drop(same_goal):
+    r, mover, _ = outbound_lane(1)
+    order = mover.orders.pop()
+    tick(r, 2.6)
+    assert not r.ai.bench_passage._lanes
+    order.target = Point2((19, 10))
+    if not same_goal:
+        r.ai._macro_tasks[0]["_act"].zone_id = "zone_5"
+    mover.orders.append(order)
+    tick(r, 3)
+    assert bool(r.ai.bench_passage._lanes) == same_goal
+
+
 @pytest.mark.parametrize("kind", [U.MARINE, U.MARAUDER, U.SIEGETANK])
 @pytest.mark.parametrize("ability", [A.MOVE_MOVE, A.ATTACK_ATTACK])
 def test_home_rally_opens_only_a_stalled_idle_row(kind, ability):

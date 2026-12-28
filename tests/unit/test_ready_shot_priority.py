@@ -115,3 +115,36 @@ def test_siege_model_retains_chase_when_no_enemy_is_in_range():
     micro = setup(own, [far], CombatModel.StalkerToSiege)
     result = micro.unit_solve_combat(own, Action(Point2((30, 0)), True))
     assert result.is_attack and result.target is far
+
+
+@pytest.mark.parametrize("kind,remaining,distance", [
+    (U.VOIDRAY, 88 / 250, 3.91),
+    (U.PHOENIX, 26 / 180, 2.83),
+    (U.INTERCEPTOR, 15 / 80, 2.34),
+])
+def test_stalker_can_finish_an_unlisted_aircraft_instead_of_chasing_a_pylon(kind, remaining, distance):
+    from sharpy.combat.protoss.micro_stalkers import high_priority
+
+    own = actor()
+    own.type_id, own.air_range, own.ground_range, own.radius = U.STALKER, 6, 6, .625
+    aircraft = actor(tag=2, point=(distance, 0))
+    aircraft.type_id, aircraft.is_flying, aircraft.shield_health_percentage = kind, True, remaining
+    pylon = actor(tag=3, point=(8.8, 0))
+    pylon.type_id, pylon.is_structure, pylon.can_attack = U.PYLON, True, False
+    pylon.shield_health_percentage = .875
+    micro = setup(own, [pylon, aircraft])
+    cmd = Action(Point2((30, 0)), True)
+    assert DefaultMicroMethods.focus_fire(micro, own, cmd, high_priority).target is aircraft
+
+
+@pytest.mark.parametrize("case", ["out_of_range", "explicit_deprioritization", "untargetable", "structure"])
+def test_unlisted_target_fallback_is_limited_to_legal_local_unit_shots(case):
+    own = actor()
+    other = actor(tag=2, point=(7 if case == "out_of_range" else 4, 0))
+    other.shield_health_percentage = .01
+    other.is_structure = case == "structure"
+    other.can_be_attacked = case != "untargetable"
+    prio = {U.MARINE: -1} if case == "explicit_deprioritization" else {U.ZEALOT: 2}
+    micro = setup(own, [other])
+    cmd = Action(Point2((30, 0)), True)
+    assert DefaultMicroMethods.focus_fire(micro, own, cmd, prio) is cmd

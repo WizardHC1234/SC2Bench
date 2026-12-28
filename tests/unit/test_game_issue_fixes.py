@@ -36,8 +36,8 @@ def test_later_observation_keeps_the_race_worker_name():
         }
         opening = render_observation_text(observation)
         later = render_observation_text(observation, previous=previous)
-        assert f"Workers ({worker})" in opening
-        assert f"Workers ({worker})" in later
+        assert f"Workers: 12 {worker}" in opening
+        assert f"Workers: 12 {worker}" in later
         assert "Own race" not in later
         assert "Enemy race" not in later
 

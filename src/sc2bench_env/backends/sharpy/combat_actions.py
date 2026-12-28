@@ -36,6 +36,17 @@ def escort_route(micro, unit):
     return center, False
 
 
+def detector_approach(micro, unit):
+    """Reach the sight line before switching into stationary detection."""
+    ramp = getattr(getattr(micro, "rules", None), "ramp_cover", None)
+    if ramp and unit.tag in ramp.aircraft and micro.move_type == MoveType.Assault:
+        point = ramp.aircraft[unit.tag]
+        if unit.distance_to(point) > unit.radius and not any(
+                enemy.is_cloaked or enemy.is_burrowed for enemy in micro.enemies_near_by):
+            return Action(point, False)
+    return None
+
+
 class SafetyRetreatAction(Action):
     """A specialized micro's safe withdrawal or shelter, before station rules."""
 

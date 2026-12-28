@@ -371,6 +371,57 @@ def test_enemy_does_not_pull_a_scout_or_explicit_order_into_home_micro():
     assert not act.eligible(troop,rally_point=act.home_point())
 
 
+@pytest.mark.parametrize("contact", [False, True])
+@pytest.mark.parametrize("delayed", [False, True])
+def test_recruit_inherits_old_rally_when_natural_falls(contact, delayed):
+    factory = unit(10, UnitTypeId.FACTORY, is_structure=True)
+    act = gather(structures=[factory])
+    old = Point2((110.5, 56.5))
+    act.home_point = lambda: old
+    run(act)
+    assert factory.commands == [(AbilityId.RALLY_BUILDING, old)]
+    new = Point2((106.5, 41.5))
+    act.home_point = lambda: new
+    if delayed:
+        run(act)
+    act.ai._units_previous_map = {} if delayed else {1: None}
+    move = SimpleNamespace(ability=SimpleNamespace(id=AbilityId.MOVE_MOVE), target=old)
+    tank = unit(1, UnitTypeId.SIEGETANK, (122, 37), orders=[move], is_idle=False, sight_range=11)
+    act.ai.units = [tank]
+    calls = []
+    act.roles.set_tasks = lambda *_: None
+    act._micro_started = True
+    act._micro_rules = SimpleNamespace()
+    act.combat = SimpleNamespace(add_unit=lambda u: calls.append(u.tag), execute=lambda *_: None)
+    act.ai.all_enemy_units = [unit(2, position=(125, 37), is_visible=True)] if contact else []
+    run(act)
+    if contact:
+        assert calls == [tank.tag]
+        assert not tank.commands
+    else:
+        assert not calls
+        assert tank.commands == [("attack", new)]
+
+
+def test_retired_rally_never_overwrites_missions_or_unrelated_orders():
+    act = gather(structures=[unit(10, UnitTypeId.BARRACKS, is_structure=True)],
+                 roles={2: UnitTask.Scouting})
+    old = act.home_point()
+    run(act)
+    act.home_point = lambda: Point2((105, 70))
+    move = SimpleNamespace(ability=SimpleNamespace(id=AbilityId.MOVE_MOVE), target=old)
+    attack = SimpleNamespace(ability=SimpleNamespace(id=AbilityId.ATTACK_ATTACK), target=old)
+    other = SimpleNamespace(ability=move.ability, target=Point2((100, 90)))
+    act.ai.units = [unit(i, is_idle=False, orders=orders) for i, orders in enumerate(
+        ([move], [move], [attack], [other], [move, other], [move], [move]), 1)]
+    act.ai.bench_combat_tags = {1}
+    act.ai.bench_emergency_defense_tags = {6}
+    act.ai.unit_tags_received_action = {7}
+    run(act)
+    assert not act.ai.bench_group0_tags
+    assert all(not u.commands for u in act.ai.units)
+
+
 def test_all_ready_landed_producers_rally_once_and_landing_reapplies():
     buildings = [unit(i, t, is_structure=True) for i, t in enumerate(
         [UnitTypeId.BARRACKS, UnitTypeId.FACTORY, UnitTypeId.STARPORT], 1)]

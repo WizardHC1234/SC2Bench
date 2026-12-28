@@ -42,8 +42,8 @@ def _blockers(mover, goal, guards, *, margin=1):
             yield guard.tag
 
 
-def _opens_lane(ai, unit, goal, candidates):
-    """SC2 marks sieged footprints as unpathable. Try one footprint at a time."""
+def _opens_lane(ai, unit, goal, candidates, *, allow_pair=False):
+    """Only pack idle tanks whose footprints actually seal the route."""
     from sc2pathlib import PathFinder
 
     grid = ai.game_info.pathing_grid.data_numpy.T
@@ -51,7 +51,7 @@ def _opens_lane(ai, unit, goal, candidates):
     start = tuple(cell(x) for x in unit.position)
     end = tuple(cell(x) for x in goal)
     if any(not (0 <= x < grid.shape[0] and 0 <= y < grid.shape[1]) for x, y in (start, end)):
-        return None
+        return ()
 
     def connected(cells):
         # Large units need clearance on both sides of a grid corner.
@@ -60,18 +60,33 @@ def _opens_lane(ai, unit, goal, candidates):
             cells[1:, 1:] &= cells[:-1, :-1] & cells[1:, :-1] & cells[:-1, 1:]
         return bool(PathFinder(cells).find_path(start, end, distance_from_target=4)[0])
 
-    if connected(grid):
-        return None
-    for tank in candidates:
-        trial = grid.copy()
+    def clear_footprint(trial, tank):
         x, y = map(int, tank.position)
         for i in range(max(x - 1, 0), min(x + 2, grid.shape[0])):
             for j in range(max(y - 1, 0), min(y + 2, grid.shape[1])):
                 if tank.distance_to(Point2((i + .5, j + .5))) < tank.radius:
                     trial[i, j] = 1
+
+    if connected(grid):
+        return ()
+    for tank in candidates:
+        trial = grid.copy()
+        clear_footprint(trial, tank)
         if connected(trial):
-            return tank
-    return None
+            return (tank,)
+    # Two adjacent footprints can seal the same ramp to a tank even
+    # though infantry can get through. Keep the rest of the line deployed.
+    if allow_pair:
+        for i, tank in enumerate(candidates):
+            for other in candidates[:i]:
+                if tank.distance_to(other) > tank.radius + other.radius + 2 * unit.radius:
+                    continue
+                trial = grid.copy()
+                clear_footprint(trial, tank)
+                clear_footprint(trial, other)
+                if connected(trial):
+                    return (tank, other)
+    return ()
 
 
 class ArmyPassage:
@@ -90,16 +105,20 @@ class ArmyPassage:
         if unit.distance_to(goal) >= 9 and _mobile(unit):
             self._approaches[unit.tag] = goal
 
-    def _request_lane(self, ai, unit, goal):
-        if any(unit.distance_to(pos) < 16 for pos, _ in self._lanes.values()):
+    def _request_lane(self, ai, unit, goal, *, outbound=False):
+        # A trailing tank may be trapped behind one more footprint after
+        # the front clears. Never open a second pair in the same area.
+        nearby = sum(unit.distance_to(pos) < 16 for pos, _ in self._lanes.values())
+        if nearby and (not outbound or nearby >= 3):
             return
         parked = [u for u in ai.units if u.type_id == UnitTypeId.SIEGETANKSIEGED
                   and u.distance_to(unit) < 16 and not u.orders and u.weapon_cooldown <= 0
                   and u.tag not in getattr(ai, "bench_emergency_defense_tags", ())
                   and not visible_combat_enemies(ai, u)]
         if parked:
-            tank = _opens_lane(ai, unit, goal, sorted(parked, key=lambda u: u.distance_to(goal)))
-            if tank:
+            parked.sort(key=lambda u: u.distance_to(goal))
+            opening = _opens_lane(ai, unit, goal, parked, allow_pair=outbound and not nearby)
+            for tank in opening:
                 self._lanes[tank.tag] = tank.position, ai.time + 2 * _YIELD_SECONDS
                 self._open_now.add(tank.tag)
 
@@ -133,6 +152,7 @@ class ArmyPassage:
         self._lanes = {tag: lane for tag, lane in self._lanes.items() if lane[1] > ai.time}
         approaches, self._approaches = self._approaches, {}
         marching = set()
+        attack_zones = {}
         joining = set()
         for task in ai._macro_tasks:
             act = task.get("_act")
@@ -140,6 +160,8 @@ class ArmyPassage:
                     and not task.get("withdrawing") and task.get("style") in {"attack", "clear"}
                     and getattr(act, "phase", None) == "fight" and act.style in {"attack", "clear"}):
                 marching.update(act._tags)
+                if act.style == "attack":
+                    attack_zones.update(dict.fromkeys(act._tags, getattr(act, "zone_id", None)))
                 joining.update(getattr(act, "_joining_tags", ()))
         emergency = getattr(ai, "bench_emergency_defense_tags", ())
         # Production rallies can be stuck behind Hold just like reinforcements.
@@ -223,8 +245,20 @@ class ArmyPassage:
                 if unit.tag not in marching or not _mobile(unit):
                     continue
                 goal = approaches.get(unit.tag)
+                outbound = False
+                key = unit.tag
                 if goal is None:
+                    attack_tank = (unit.type_id == UnitTypeId.SIEGETANK and unit.tag in attack_zones
+                                   and unit.tag not in emergency)
+                    if attack_tank:
+                        # Intermediate pathing waypoints vary even at a standstill.
+                        key = (unit.tag, attack_zones[unit.tag])
                     if not unit.orders:
+                        # SC2 can drop an unreachable attack-move. Remember
+                        # the stall briefly, but only act on a live order.
+                        last = self._progress.get(key)
+                        if attack_tank and last and now - last[1] < _STALL_SECONDS + 1:
+                            progress[key] = last
                         continue
                     ability = unit.orders[0].ability.id
                     if ability not in _ATTACK and not (ability in _MOVE and unit.tag in joining):
@@ -235,6 +269,7 @@ class ArmyPassage:
                     goal = Point2((target.x, target.y))
                     if unit.distance_to(goal) < (10 if ability in _MOVE and unit.tag not in arrivals else 4):
                         continue
+                    outbound = attack_tank and ability in _ATTACK
                 elif unit.distance_to(goal) < 9 or visible_combat_enemies(ai, unit):
                     continue
                 opening = self._active.get(unit.tag)
@@ -245,17 +280,17 @@ class ArmyPassage:
                         active[unit.tag] = opening
                         self.yielding.update(opening[1])
                     continue
-                if not guards and unit.tag not in approaches:
+                if not guards and unit.tag not in approaches and not outbound:
                     continue
-                origin, since, previous = self._progress.get(unit.tag, (unit.position, now, goal))
+                origin, since, previous = self._progress.get(key, (unit.position, now, goal))
                 if (unit.distance_to(origin) > 2.5 or now < since
                         or (unit.tag in approaches and goal.distance_to(previous) > 2)):
                     origin, since = unit.position, now
                 if now - since < _STALL_SECONDS:
-                    progress[unit.tag] = origin, since, goal
+                    progress[key] = origin, since, goal
                     continue
-                if unit.tag in approaches:
-                    self._request_lane(ai, unit, goal)
+                if unit.tag in approaches or (outbound and not visible_combat_enemies(ai, unit)):
+                    self._request_lane(ai, unit, goal, outbound=outbound)
                 blocked = corridor(unit, goal)
                 if blocked and not visible_combat_enemies(ai, unit):
                     active[unit.tag] = now + _YIELD_SECONDS, blocked
