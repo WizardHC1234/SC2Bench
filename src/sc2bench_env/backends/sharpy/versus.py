@@ -5,6 +5,7 @@ from __future__ import annotations
 import logging
 import threading
 import time
+from dataclasses import replace
 from pathlib import Path
 from typing import Optional
 
@@ -31,17 +32,7 @@ def _disconnect_after_recorded_result(exc: BaseException, players) -> bool:
 
 
 def _side_config(config: EpisodeConfig, *, race: str, enemy_race: str) -> EpisodeConfig:
-    return EpisodeConfig(
-        race=race,
-        enemy_race=enemy_race,
-        map_name=config.map_name,
-        opponent=config.opponent,
-        game_time_limit_seconds=config.game_time_limit_seconds,
-        seed=config.seed,
-        blocking_decisions=True,
-        enemy_style=config.enemy_style,
-        realtime=config.realtime,
-    )
+    return replace(config, race=race, enemy_race=enemy_race, blocking_decisions=True)
 
 
 class _SharpyPlayerBackend(Backend):
@@ -153,6 +144,20 @@ class SharpyVersusGame:
     def _started_ready(self) -> bool:
         return all(player._bridge.ready.is_set() for player in self.players)
 
+    def _publish_runner_results(self, results) -> None:
+        """Fill missing on_end callbacks through the same two-client adjudication."""
+        bridges = [player._bridge for player in self.players]
+        bridges[0].publish_group_outcome()
+        if all(bridge.snapshot.terminated for bridge in bridges):
+            return
+        if not isinstance(results, (list, tuple)) or len(results) != len(bridges):
+            raise RuntimeError("SC2 runner returned without a result for each player")
+        for bridge, result in zip(bridges, results):
+            if not bridge.raw_result_ready:
+                if result is None:
+                    raise RuntimeError("SC2 runner returned without a game result")
+                bridge.note_raw_result(result, {})
+
     def failure(self) -> Optional[BaseException]:
         return self._error
 
@@ -213,13 +218,7 @@ class SharpyVersusGame:
                 ],
                 **kwargs,
             )
-            if not isinstance(results, (list, tuple)):
-                results = (results, results)
-            for player, result in zip(self.players, results):
-                if not player._bridge.snapshot.terminated:
-                    if result is None:
-                        raise RuntimeError("SC2 runner returned without a game result")
-                    player._bridge.on_game_end(str(result))
+            self._publish_runner_results(results)
         except BaseException as exc:
             if _disconnect_after_recorded_result(exc, self.players):
                 logger.warning("SC2 closed the versus connection after both results were recorded: %s", exc)

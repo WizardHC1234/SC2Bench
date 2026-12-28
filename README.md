@@ -122,6 +122,28 @@ ReAct 目录还提供 `CompactingReActAgent` 和 `PhasedReActAgent` 两个可选
 
 压缩对照实验使用 `scripts/run_react_benchmark.py --record-dir records/<run> --suite <suite.json>`。运行逻辑位于 `agents/react_agent/`；默认按 `tiktoken` 的 `o200k_base` 编码在 48K（49,152 tokens）触发压缩，SC2 临时文件写入项目 `temp/`。每局默认保留可读的 `log.txt` 交互日志，另存配置、结果、结构化对局数据及合并审计；默认关闭工人跟踪与进程树快照。该入口复用原有并发队列并自动补打中断局，说明见 [压缩评测入口与记录布局](agents/react_agent/README.md#压缩评测入口与记录布局)。
 
+## 双 Agent 对局
+
+正式评测使用 [`scripts/run_versus_benchmark.py`](scripts/run_versus_benchmark.py)。指定 8 个模型时，默认赛程为 **28 对模型 × 3 种族镜像 × 2 张地图 × 2 个席位顺序 = 336 局**。每对模型在 KairosJunctionLE 和 AcropolisLE 上分别进行人族、神族和虫族镜像对局。同一组合使用相同种子（默认 `1`）交换双方席位，游戏中的实际出生点不保证对调。
+
+```powershell
+# 仅预览赛程，无需密钥，不启动游戏
+python scripts/run_versus_benchmark.py --models m1 m2 m3 m4 m5 m6 m7 m8 `
+  --record-dir records/versus --max-parallel 2 --dry-run
+```
+
+将 `m1` 至 `m8` 换成 `agents/config.json` 中 `llm_agents_pool` 的配置键，去掉 `--dry-run` 即可启动。打开 `records/versus/report.html` 查看进度和结果。保持代码和实验配置一致，使用相同的 `--record-dir` 重跑命令即可续跑。已通过校验的对局会跳过，中断或记录无效的对局按原配置补打，每局默认最多尝试 10 次（含首次）。
+
+以下示例与正式评测共用 ReAct 对局逻辑。双方各自选择决策间隔，每个决策步默认最多交互 200 轮。各自的上下文达到 49,152 tokens 时压缩早期历史，保留最近 4 个完整决策步。`player_0` 和 `player_1` 分别保存会话与执行记录，双方共用一份回放和控制台日志。单局示例使用不同服务地址时，请单独设置 `LLM_OPPONENT_API_KEY`。
+
+```powershell
+# 单局示例，可分别设置两方模型和 Skill
+python examples/llm_vs_llm.py --race protoss --enemy-race zerg --seed 1 --dry-run
+
+# 同模型异族示例，TvP、TvZ、PvZ 各在两张地图上跑 20 个种子，共 120 局
+python examples/run_deepseek_versus.py --max-parallel 2 --dry-run
+```
+
 ## 其他 LLM Agent 示例
 
 [`agents/llm_agent`](agents/llm_agent/README.md) 是一个可运行的外部 Agent 示例，用于演示模型、Harness、Skill 与平台接口如何组合。它不是平台内部的固定 Agent。
@@ -146,8 +168,6 @@ python -m agents.llm_agent --race terran --skill terran/two-base-tanks `
 python examples/llm_vs_ai.py --opponent easy --map KairosJunctionLE
 python examples/agent_integration.py --opponent easy
 python examples/run_llm_benchmark.py --repetitions 1 --max-parallel 2
-python examples/llm_vs_llm.py --race protoss --enemy-race zerg `
-  --skill none --opponent-skill none --map KairosJunctionLE
 ```
 
 ## 接入自己的 Agent

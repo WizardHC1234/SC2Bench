@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 
+from dataclasses import replace
 from pathlib import Path
 from typing import Any, Optional
 
@@ -11,22 +12,33 @@ from sc2bench_env.env import Environment
 from sc2bench_env.interface.config import EpisodeConfig
 from sc2bench_env.interface.races import require_supported_own_race
 from sc2bench_env.paths import resolve_record_dir
-from sc2bench_env.recording.trajectory import episode_folder_name
+from sc2bench_env.recording.trajectory import _ConsoleLog, episode_folder_name
 from sc2bench_env.runtime.tool_turn import ToolTurn, ToolTurnError
 from sc2bench_env.versus.fake_game import FakeVersusGame
 
 
 def _player_config(config: EpisodeConfig, *, race: str, enemy_race: str) -> EpisodeConfig:
-    return EpisodeConfig(
-        race=race,
-        enemy_race=enemy_race,
-        map_name=config.map_name,
-        opponent=config.opponent,
-        game_time_limit_seconds=config.game_time_limit_seconds,
-        seed=config.seed,
-        blocking_decisions=True,
-        enemy_style=config.enemy_style,
-        realtime=config.realtime,
+    return replace(config, race=race, enemy_race=enemy_race, blocking_decisions=True)
+
+
+def valid_versus_outcome(info: dict[str, Any]) -> bool:
+    """Accept only a completed, consistent pair of player results."""
+    players = info.get("players") if isinstance(info, dict) else None
+    if not isinstance(players, (list, tuple)) or len(players) != 2:
+        return False
+    if not all(isinstance(row, dict) for row in players):
+        return False
+    if any("player" in row for row in players):
+        if tuple(row.get("player") for row in players) not in ((0, 1), (1, 0)):
+            return False
+    reasons = tuple(row.get("end_reason") for row in players)
+    results = tuple(row.get("result") for row in players)
+    if reasons == ("time_limit", "time_limit"):
+        return results == ("Result.Tie", "Result.Tie")
+    return reasons == ("game_ended", "game_ended") and results in (
+        ("Result.Victory", "Result.Defeat"),
+        ("Result.Defeat", "Result.Victory"),
+        ("Result.Tie", "Result.Tie"),
     )
 
 
@@ -51,6 +63,7 @@ class VersusMatch:
         self._record_trajectory = record_trajectory
         self._record_root = resolve_record_dir(record_dir)
         self._match_dir: Optional[Path] = None
+        self._console: Optional[_ConsoleLog] = None
         self._sides: list[Environment] = []
         self._tool_turns: dict[int, ToolTurn] = {}
         self._cursor = 0
@@ -84,12 +97,16 @@ class VersusMatch:
         ):
             environment = Environment(
                 backend, record_trajectory=self._record_trajectory, record_dir=self._match_dir,
-                evaluation_interval_seconds=self._evaluation_interval_seconds,
+                evaluation_interval_seconds=self._evaluation_interval_seconds, record_console=False,
             )
             observations.append(environment.open_player(
                 player_config, snapshot, folder_name=f"player_{index}",
             ))
             self._sides.append(environment)
+        # stdout and stderr belong to the shared process, not either agent's session.
+        if self._record_trajectory:
+            self._console = _ConsoleLog(self._match_dir / "log.txt")
+            self._console.start()
         self._cursor = 0
         return observations[0], observations[1]
 
@@ -99,14 +116,15 @@ class VersusMatch:
     def wait_next(self) -> Optional[int]:
         """Block until one side needs a decision. None when the match is over."""
         while True:
-            waiting = self._game.waiting()
-            if waiting:
-                return self._choose(waiting)
-            if self._game.finished():
-                return None
+            finished = self._game.finished()
             error = self._game.failure()
             if error is not None:
                 raise RuntimeError(f"versus game failed: {error}") from error
+            if finished:
+                return None
+            waiting = self._game.waiting()
+            if waiting:
+                return self._choose(waiting)
             self._game.wait_for_change(1.0)
 
     def request(self, player: int) -> AgentInput:
@@ -163,6 +181,14 @@ class VersusMatch:
     def close(self, *, end_reason: str = "closed_by_caller") -> None:
         if self._closed_match:
             return
+        try:
+            self._close_players(end_reason)
+        finally:
+            if self._console is not None:
+                self._console.stop()
+                self._console = None
+
+    def _close_players(self, end_reason: str) -> None:
         self._game.close(end_reason=end_reason)
         for player in range(len(self._sides)):
             if self._sides[player].has_pending_decision:
@@ -234,6 +260,7 @@ def run_versus(
     *,
     max_decisions: int = 500,
     verbose: bool = True,
+    cancel_event=None,
 ) -> dict[str, Any]:
     """Ask whichever side is paused. The two agents are independent.
 
@@ -251,6 +278,9 @@ def run_versus(
         while True:
             player = match.wait_next()
             if player is None:
+                break
+            if cancel_event is not None and cancel_event.is_set():
+                match.close(end_reason="caller_interrupted")
                 break
             if calls[player] >= max_decisions:
                 match.close(end_reason="decision_limit")
@@ -271,6 +301,9 @@ def run_versus(
                         player, stop.end_reason, agent_context=stop.agent_context,
                     )
                 match.close(end_reason=stop.end_reason)
+                break
+            if cancel_event is not None and cancel_event.is_set():
+                match.close(end_reason="caller_interrupted")
                 break
             if not isinstance(turn, AgentTurn):
                 match.record_protocol_error(player, "agent_protocol_error")

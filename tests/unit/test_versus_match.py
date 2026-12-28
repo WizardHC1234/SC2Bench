@@ -9,6 +9,7 @@ from sc2bench_env import AgentTurn, EpisodeConfig
 from sc2bench_env.interface.tools import ToolCall
 from sc2bench_env.runtime.tool_turn import ToolTurnError
 from sc2bench_env.versus import VersusMatch, run_versus
+from sc2bench_env.versus.match import valid_versus_outcome
 from sc2.data import Result
 
 from sc2bench_env.backends.sharpy.bot import pin_lockstep_step, reconcile_versus_result
@@ -221,3 +222,117 @@ def test_recorded_versus_result_ignores_the_second_client_disconnect():
         (_player("game_ended"), _player(None, terminated=False)),
     )
     assert not _disconnect_after_recorded_result(RuntimeError("create failed"), finished)
+
+
+def test_versus_configuration_preserves_formation_and_clock():
+    from sc2bench_env.backends.sharpy.versus import _side_config
+    from sc2bench_env.versus.match import _player_config
+
+    original = EpisodeConfig(race="protoss", enemy_race="zerg", seed=41,
+                             terran_formation="roles", game_time_limit_seconds=900)
+    for factory in (_player_config, _side_config):
+        other = factory(original, race="zerg", enemy_race="protoss")
+        assert other.to_dict() == {**original.to_dict(), "race": "zerg", "enemy_race": "protoss"}
+
+
+def test_versus_wait_raises_even_if_failed_backend_is_finished(tmp_path):
+    match = VersusMatch(record_dir=tmp_path)
+    failure = ConnectionError("lost game")
+    match._game._error = failure
+    with pytest.raises(RuntimeError, match="lost game") as caught:
+        match.wait_next()
+    assert caught.value.__cause__ is failure
+
+
+@pytest.mark.parametrize("cancel_early", [False, True])
+def test_cancellation_discards_turn_without_releasing_it(tmp_path, cancel_early):
+    import threading
+
+    event = threading.Event()
+    if cancel_early:
+        event.set()
+    calls = []
+
+    def agent(request):
+        calls.append(request)
+        event.set()
+        return AgentTurn()
+
+    match = VersusMatch(backend="fake", record_dir=tmp_path)
+    info = run_versus(match, agent, agent, EpisodeConfig(), verbose=False, cancel_event=event)
+    assert len(calls) == (0 if cancel_early else 1)
+    assert {p["end_reason"] for p in info["players"]} == {"caller_interrupted"}
+    assert not valid_versus_outcome(info)
+
+
+def _connected_game():
+    import threading
+    from sc2bench_env.backends.sharpy.versus import SharpyVersusGame
+
+    game = SharpyVersusGame()
+    left, right = (player._bridge for player in game.players)
+    left.companions, right.companions = [right], [left]
+    left.outcome_lock = right.outcome_lock = threading.Lock()
+    return game, left, right
+
+
+@pytest.mark.parametrize("side", [0, 1])
+def test_shared_clock_cutoff_precedes_a_leave_induced_victory(side):
+    from sc2bench_env.backends.base import BackendSnapshot
+
+    _, left, right = _connected_game()
+    expired, peer = (left, right) if side == 0 else (right, left)
+    expired.max_game_time = peer.max_game_time = 1800
+    expired.on_frame(snapshot=BackendSnapshot(game_time_seconds=1800),
+                     in_production_units={}, in_progress_buildings={},
+                     in_progress_research={}, macro_errors={})
+    peer.note_raw_result(Result.Victory, {})
+    expired.note_raw_result(Result.Defeat, {})
+    for bridge in (expired, peer):
+        assert bridge.snapshot.result == "Result.Tie"
+        assert bridge.snapshot.end_reason == "time_limit"
+    assert peer.raw_own_result == Result.Victory
+
+
+@pytest.mark.parametrize("results", [
+    (Result.Victory, Result.Victory), (Result.Defeat, Result.Defeat),
+    (Result.Tie, Result.Victory), (Result.Defeat, Result.Tie),
+])
+def test_contradictory_results_are_invalid_even_with_a_missing_callback(results):
+    game, left, right = _connected_game()
+    left.note_raw_result(results[0], {})
+    game._publish_runner_results(results)
+    assert left.snapshot.end_reason == right.snapshot.end_reason == "desync"
+    assert (left.raw_own_result, right.raw_own_result) == results
+
+
+@pytest.mark.parametrize("results", [None, Result.Victory, [Result.Victory], [Result.Tie, None]])
+def test_runner_needs_both_player_results(results):
+    game, _, _ = _connected_game()
+    with pytest.raises(RuntimeError, match="SC2 runner"):
+        game._publish_runner_results(results)
+
+
+def test_versus_outcome_accepts_only_consistent_finished_pairs(tmp_path):
+    def agent(request):
+        request.call_tool(ToolCall("advance", {"seconds": 5}))
+        return AgentTurn()
+
+    match = VersusMatch(backend="fake", record_dir=tmp_path)
+    info = run_versus(match, agent, agent, EpisodeConfig(game_time_limit_seconds=4), verbose=False)
+    assert valid_versus_outcome(info)
+    left, right = info["players"]
+    assert not valid_versus_outcome({"players": [left]})
+    assert not valid_versus_outcome({"players": [left, left]})
+    left["end_reason"] = "game_ended"
+    assert not valid_versus_outcome(info)
+    right["end_reason"] = "game_ended"
+    assert valid_versus_outcome(info)
+    left["result"] = "Result.Victory"
+    assert not valid_versus_outcome(info)
+    right["result"] = "Result.Defeat"
+    assert valid_versus_outcome(info)
+    assert valid_versus_outcome({"players": [right, left]})
+    for reason in ("agent_call_failed", "decision_limit", "backend_error", "desync", None):
+        right["end_reason"] = reason
+        assert not valid_versus_outcome(info)
