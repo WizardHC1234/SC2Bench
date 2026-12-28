@@ -29,9 +29,11 @@ _NATIVE_OPEN = client_module.urlopen
 
 def reasoning_options(model):
     effort = model.get("reasoning_effort")
-    if effort is not None and effort not in {"low", "medium", "high", "xhigh", "max"}:
-        raise ValueError("reasoning_effort must be low, medium, high, xhigh or max")
-    thinking = bool(model.get("is_reasoning", False)) or effort is not None
+    if effort is not None and effort not in {"none", "low", "medium", "high", "xhigh", "max"}:
+        raise ValueError("reasoning_effort must be none, low, medium, high, xhigh or max")
+    if effort == "none" and model.get("is_reasoning"):
+        raise ValueError("reasoning_effort none conflicts with is_reasoning=true")
+    thinking = bool(model.get("is_reasoning", False)) or effort not in (None, "none")
     if thinking and effort is None:
         raise ValueError("Thinking models require an explicit reasoning_effort in the model config")
     return {"thinking_requested": thinking, "reasoning_effort": effort}

@@ -23,7 +23,7 @@ if str(_PROJECT_ROOT) not in sys.path:
 
 from agents.llm_agent import LLMAgent, make_llm_call
 from agents.llm_agent.agent import CONVERSATION_MODES
-from agents.llm_agent.config import DEFAULT_TEMPERATURE, positive_float, positive_int
+from agents.llm_agent.config import DEFAULT_TEMPERATURE, positive_float, positive_int, resolve_model_api
 from sc2bench_env.benchmark import BenchmarkRunner, BenchmarkSuite, Evaluator
 from sc2bench_env.paths import resolve_record_dir
 from sc2bench_env.recording.trajectory import source_fingerprints
@@ -50,6 +50,7 @@ def load_model(config_path: Path, model_key: str) -> dict:
     if not isinstance(row, dict):
         known = ", ".join(sorted(pool))
         raise ValueError(f"Unknown model-key {model_key!r}. Available: {known}")
+    row = resolve_model_api(data, row)
     for field in ("api_url", "api_key", "model_name"):
         if not isinstance(row.get(field), str) or not row[field].strip():
             raise ValueError(f"{model_key} is missing {field}")

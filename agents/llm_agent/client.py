@@ -83,16 +83,17 @@ def _retry_after_seconds(error: HTTPError) -> Optional[float]:
 
 
 def build_chat_payload(
-    *, model: str, messages: list[dict[str, Any]], temperature: float, thinking: bool,
+    *, model: str, messages: list[dict[str, Any]], temperature: float | None, thinking: bool,
     tools: Optional[list] = None,
 ) -> dict[str, Any]:
     """OpenAI-compatible body. Kimi K2.5 rejects the DeepSeek thinking fields."""
     payload: dict[str, Any] = {
         "model": model,
         "messages": messages,
-        "temperature": temperature,
         "stream": False,
     }
+    if temperature is not None:
+        payload["temperature"] = temperature
     if "kimi" in model.lower():
         # Kimi K2.5 only accepts 0.6 with thinking off, and 1 with thinking on.
         payload["temperature"] = 1.0 if thinking else 0.6
@@ -109,7 +110,7 @@ def build_chat_payload(
 
 def make_llm_call(
     *, api_key: str, base_url: str = DEFAULT_API_BASE_URL, model: str = DEFAULT_MODEL,
-    timeout: float = 120, temperature: float = DEFAULT_TEMPERATURE, thinking: bool = False,
+    timeout: float = 120, temperature: float | None = DEFAULT_TEMPERATURE, thinking: bool = False,
     preserve_think_tags: bool = False,
     payload_builder: Optional[Callable[..., dict[str, Any]]] = None,
     open_request: Optional[Callable[..., Any]] = None,
@@ -133,7 +134,8 @@ def make_llm_call(
             thinking=thinking, tools=tools,
         )
         if max_tokens is not None:
-            payload["max_tokens"] = max_tokens
+            limit_key = "max_completion_tokens" if "reasoning_effort" in payload else "max_tokens"
+            payload[limit_key] = max_tokens
         request = Request(
             endpoint, data=json.dumps(
                 payload, ensure_ascii=False).encode("utf-8"),

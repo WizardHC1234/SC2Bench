@@ -338,10 +338,10 @@ def main(argv=None):
     if args.model_key is None:
         args.model_key = json.loads(args.config.read_text(encoding="utf-8-sig")).get("default_model_key", DEFAULT_MODEL)
     model = dict(load_model(args.config, args.model_key))
-    model["temperature"] = args.temperature
-    temperature = model["temperature"]
+    temperature = args.temperature
     if type(temperature) not in (int, float) or not math.isfinite(temperature) or temperature < 0:
         parser.error("temperature must be a finite nonnegative number")
+    model["temperature"] = temperature if model.get("send_temperature", True) else None
     try:
         reasoning = reasoning_options(model)
     except ValueError as error:

@@ -61,6 +61,28 @@ def env_setting(name: str, default: str = "") -> str:
     return (os.environ.get(name) or "").strip() or default
 
 
+def resolve_model_api(data: dict, row: dict) -> dict:
+    """Resolve a model's endpoint and key together, leaving inline configs unchanged."""
+    if "provider" not in row:
+        return row
+    name = row["provider"]
+    if not isinstance(name, str) or not name.strip():
+        raise ValueError("Model provider must be a nonempty string")
+    if "api_url" in row or "api_key" in row:
+        raise ValueError("Use either provider or inline api_url and api_key")
+    providers = data.get("providers")
+    provider = providers.get(name) if isinstance(providers, dict) else None
+    if not isinstance(provider, dict):
+        raise ValueError(f"Unknown model provider {name!r}")
+    result = dict(row)
+    for field in ("api_url", "api_key"):
+        value = provider.get(field)
+        if not isinstance(value, str) or not value.strip():
+            raise ValueError(f"Provider {name!r} needs a nonempty {field}")
+        result[field] = value.strip()
+    return result
+
+
 def _local_default_model() -> dict:
     """Read the optional default entry from the existing local model pool."""
     try:
@@ -82,6 +104,7 @@ def _local_default_model() -> dict:
     row = pool.get(key.strip())
     if not isinstance(row, dict):
         raise ValueError("default_model_key must select an existing model entry")
+    row = resolve_model_api(data, row)
     for field in ("api_key", "api_url", "model_name"):
         if not isinstance(row.get(field), str) or not row[field].strip():
             raise ValueError(f"default model entry needs a nonempty {field}")

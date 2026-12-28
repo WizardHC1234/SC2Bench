@@ -1,6 +1,47 @@
 {
+  "providers": {
+    "gateway": {
+      "api_url": "https://gateway.example.com/v1",
+      "api_key": ""
+    }
+  },
   "default_model_key": "deepseek-v4.1-flash",
   "llm_agents_pool": {
+    "gpt-6.2-sol": {
+      "provider": "gateway",
+      "model_name": "gpt-6.2-sol",
+      "temperature": 0.0,
+      "is_reasoning": true,
+      "reasoning_effort": "low"
+    },
+    "gpt-6-luna": {
+      "provider": "gateway",
+      "model_name": "gpt-6-luna",
+      "temperature": 0.0,
+      "is_reasoning": false,
+      "reasoning_effort": "none"
+    },
+    "gpt-6.3-astra": {
+      "provider": "gateway",
+      "model_name": "gpt-6.3-astra",
+      "temperature": 0.0,
+      "is_reasoning": true,
+      "reasoning_effort": "low"
+    },
+    "claude-haiku-5-5": {
+      "provider": "gateway",
+      "model_name": "claude-haiku-5-5",
+      "is_reasoning": false,
+      "send_temperature": false,
+      "reasoning_effort": "none"
+    },
+    "gemini-3.8-flash": {
+      "provider": "gateway",
+      "model_name": "gemini-3.8-flash",
+      "is_reasoning": true,
+      "reasoning_effort": "low",
+      "send_temperature": false
+    },
     "deepseek-v4.1-flash": {
       "api_url": "https://api.deepseek.com",
       "api_key": "EMPTY",

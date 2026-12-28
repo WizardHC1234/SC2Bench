@@ -86,9 +86,24 @@ def main(argv=None) -> int:
             parser.error(str(error))
     model_name = model["model_name"] if model else llm_model()
     base_url = model["api_url"] if model else llm_base_url()
-    temperature = args.temperature
-    thinking = (args.thinking if args.thinking is not None else
-                bool(model.get("is_reasoning", False)) if model else False)
+    temperature = args.temperature if (model or {}).get("send_temperature", True) else None
+    effort = (model or {}).get("reasoning_effort")
+    payload_builder = None
+    if effort is not None:
+        from .benchmark_runtime import _request_handlers, reasoning_options
+        try:
+            options = reasoning_options(model)
+        except ValueError as error:
+            parser.error(str(error))
+        if args.thinking is False:
+            effort = "none"
+        elif args.thinking and effort == "none":
+            effort = "low"
+        thinking = effort != "none"
+        payload_builder, _ = _request_handlers({**options, "reasoning_effort": effort})
+    else:
+        thinking = (args.thinking if args.thinking is not None else
+                    bool((model or {}).get("is_reasoning", False)))
     config = EpisodeConfig(
         race=args.race, enemy_race=args.enemy_race, map_name=args.map,
         enemy_style=args.enemy_style, opponent=args.opponent, seed=args.seed,
@@ -103,7 +118,7 @@ def main(argv=None) -> int:
             "trigger_tokens": args.trigger_tokens,
             "reference_counter": reference_counter_info() if args.trigger_tokens else None,
             "episode": config.to_dict(), "model": model_name, "base_url": base_url,
-            "temperature": temperature, "thinking": thinking, "skill": args.skill,
+            "temperature": temperature, "thinking": thinking, "reasoning_effort": effort, "skill": args.skill,
             **guidance_settings(args.strategic_guidance),
             "conversation_mode": args.conversation_mode,
             "max_decisions": args.max_decisions, "max_tool_rounds": args.max_tool_rounds,
@@ -116,7 +131,7 @@ def main(argv=None) -> int:
             api_key=model["api_key"] if model else llm_api_key(),
             base_url=base_url, model=model_name, timeout=args.api_timeout,
             temperature=temperature, thinking=thinking,
-            preserve_think_tags=True,
+            preserve_think_tags=True, payload_builder=payload_builder,
         )
         compaction = compaction_options(call_llm, args.trigger_tokens)
     except (OSError, ValueError) as error:

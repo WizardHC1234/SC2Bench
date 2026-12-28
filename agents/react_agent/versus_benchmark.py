@@ -267,10 +267,13 @@ def main(argv=None):
                               "max_parallel": args.max_parallel}, ensure_ascii=False, indent=2))
             return 0
         ReferenceTokenCounter()
-        models = {k: {**load_model(args.config, k), "key": k, "temperature": args.temperature}
-                  for k in args.models}
+        models = {}
+        for key in args.models:
+            model = load_model(args.config, key)
+            temperature = args.temperature if model.get("send_temperature", True) else None
+            models[key] = {**model, "key": key, "temperature": temperature}
         implementation = "agents.react_agent.benchmark_runtime.RecordedCompactingAgent"
-        protocol.update(models={k: dict(name=m["model_name"], **reasoning_options(m),
+        protocol.update(models={k: dict(name=m["model_name"], temperature=m["temperature"], **reasoning_options(m),
             endpoint_sha256=sha256(m["api_url"].encode()).hexdigest()) for k, m in models.items()},
             runtime=implementation, agent_sha256=agent_fingerprint(implementation),
             token_counting=reference_counter_info(), source=source_fingerprints())
