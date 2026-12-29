@@ -135,3 +135,13 @@ def test_kimi_payload_uses_its_thinking_switch_and_fixed_temperature():
     assert deepseek["temperature"] == 0.5
     assert deepseek["chat_template_kwargs"]["enable_thinking"] is False
     assert "thinking" not in deepseek
+
+
+@pytest.mark.parametrize("model", ["kimi-k3.2-flash", "provider/Kimi-K3.2-Flash"])
+def test_kimi_flash_uses_reasoning_effort_without_legacy_sampling(model):
+    from agents.react_agent.benchmark_runtime import _request_handlers
+
+    payload, _ = _request_handlers({"reasoning_effort": "low"})
+    body = payload(model=model, messages=[], temperature=0.0, thinking=True)
+    assert body["reasoning_effort"] == "low"
+    assert not {"temperature", "thinking", "chat_template_kwargs"}.intersection(body)

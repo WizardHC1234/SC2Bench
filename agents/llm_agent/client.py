@@ -94,7 +94,10 @@ def build_chat_payload(
     }
     if temperature is not None:
         payload["temperature"] = temperature
-    if "kimi" in model.lower():
+    if model.lower().split("/")[-1] == "kimi-k3.2-flash":
+        # K3.2 Flash fixes sampling and uses reasoning_effort instead of a thinking switch.
+        payload.pop("temperature", None)
+    elif "kimi" in model.lower():
         # Kimi K2.5 only accepts 0.6 with thinking off, and 1 with thinking on.
         payload["temperature"] = 1.0 if thinking else 0.6
         payload["thinking"] = {"type": "enabled" if thinking else "disabled"}
