@@ -2,7 +2,9 @@
 from __future__ import annotations
 
 from copy import deepcopy
+from decimal import Decimal, InvalidOperation
 import json
+import math
 import re
 
 
@@ -49,8 +51,28 @@ def _container_types(schema):
     return kinds & {'array', 'object'}
 
 
+def _numeric_string(value, kind):
+    """Decode a complete JSON numeral only in a declared numeric field."""
+    if not isinstance(value, str) or kind not in ('integer', 'number'):
+        return value
+    text = value.strip()
+    if not text or len(text) > 64 or text[0] not in '-0123456789':
+        return value
+    try:
+        number = json.loads(text)
+        if type(number) is int:
+            return number
+        # Do not round fractional counts or silently overflow/underflow seconds.
+        if (kind == 'number' and isinstance(number, float) and math.isfinite(number)
+                and Decimal(str(number)) == Decimal(text)):
+            return number
+    except (ValueError, InvalidOperation):
+        pass
+    return value
+
+
 def repair_arguments(value, schema):
-    """Return repaired JSON plus paths changed, keeping scalars and names exact."""
+    """Return schema-guided transport repairs and the paths they changed."""
     original = deepcopy(value)
     paths = []
 
@@ -73,10 +95,12 @@ def repair_arguments(value, schema):
                 current = decoded
             break
         if not isinstance(current, (dict, list)):
-            current = starting
+            return _numeric_string(starting, spec.get('type'))
         if isinstance(current, dict):
             properties = spec.get('properties') or {}
-            return {key: visit(item, properties.get(key, {}), path + '.' + key)
+            extra = spec.get('additionalProperties')
+            fallback = extra if isinstance(extra, dict) else {}
+            return {key: visit(item, properties.get(key, fallback), path + '.' + key)
                     for key, item in current.items()}
         if isinstance(current, list) and 'array' in containers:
             item_schema = spec.get('items') or next(
