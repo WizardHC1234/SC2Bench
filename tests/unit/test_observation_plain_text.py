@@ -13,6 +13,27 @@ from sc2bench_env.interface.observation_text import render_feedback_text
 from sc2bench_env.adapters.llm.observation import platform_messages
 
 
+@pytest.mark.parametrize("race", ["terran", "protoss", "zerg"])
+@pytest.mark.parametrize("render", [render_brief_observation_text, render_observation_text])
+def test_final_offensive_reminder_uses_remaining_game_time(race, render):
+    game = {"race": race, "status": "ongoing", "game_time_limit_seconds": 1800}
+    for elapsed, clock in [(1499.9, None), (1500, "05:00"), (1502.4, "04:58"),
+                           (1799.8, "00:01"), (1800, None)]:
+        game.update(game_time_seconds=elapsed, seconds_remaining=1800 - elapsed)
+        text = render({"game": game})
+        if clock is None:
+            assert "Final offensive:" not in text
+        else:
+            assert text.count("Final offensive:") == 1
+            assert (
+                f"Final offensive: Only {clock} remaining. Launch or continue your final offensive "
+                "to destroy all remaining enemy structures before time runs out."
+            ) in text
+    game.update(status="terminated", game_time_seconds=1700, seconds_remaining=100)
+    assert "Final offensive:" not in render({"game": game})
+    assert "Final offensive:" not in render({"game": {"race": race, "status": "ongoing", "game_time_seconds": 1700}})
+
+
 @pytest.mark.parametrize(
     ("race", "label"),
     (("terran", "SCVs"), ("protoss", "Probes"), ("zerg", "Drones")),

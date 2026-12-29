@@ -1,10 +1,11 @@
 """Human-readable model input; canonical Observation remains structured.
 
 Inspired by Commander's summaries and zone/production tables, with no runtime
-dependency on Commander and no strategic recommendations or derived intel.
+dependency on Commander or derived intel.
 """
 from collections import Counter
 from itertools import groupby
+from math import ceil
 from typing import Any
 
 from sc2bench_env.catalog.aliases import formatting_only
@@ -1580,7 +1581,14 @@ def section(key, data, *, production_priority=None, buildings=None, training=Non
             "game_time_seconds", "game_time_limit_seconds", "seconds_remaining",
             "race", "enemy_race", "status", "result", "end_reason",
         }
-        return ["; ".join(parts), *extras(data, extras_keys, "")]
+        lines = ["; ".join(parts)]
+        remaining = data.get("seconds_remaining")
+        if data.get("status") == "ongoing" and remaining is not None and 0 < remaining <= 300:
+            lines.append(
+                f"Final offensive: Only {time_clock(ceil(remaining))} remaining. "
+                "Launch or continue your final offensive to destroy all remaining enemy structures before time runs out."
+            )
+        return [*lines, *extras(data, extras_keys, "")]
     if key == "economy":
         return [*brief_economy_lines(data, race=race),
                 *extras(data, {"minerals", "vespene", "supply_used", "supply_cap", "supply_left",
