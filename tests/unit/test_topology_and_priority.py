@@ -75,8 +75,8 @@ def test_map_and_route_tool_distances_render_with_two_decimals():
             "map_topology": topology,
         },
     )
-    assert "Zone | own-main | enemy-main | ramp" in overview
-    assert "zone_0 | 0.00 | 210.75 | yes" in overview
+    assert "Zone | Center (x, y) | own-main | enemy-main | ramp" in overview
+    assert "zone_0 | unknown | 0.00 | 210.75 | yes" in overview
     assert "zone_1 (29.31)" in overview
     assert "210.75140380859375" not in overview
 
@@ -124,6 +124,10 @@ def test_topology_cache_survives_sharpy_reorder_with_stale_path_indices():
     after = read_topology(registry, list(reversed(zones)))
     assert after == before
     assert registry._topology_links is cached_links
+    assert after["zones"][2]["center"] == [60.5, 0.5]
+    overview = render_tool_result("query_map_overview", {"map_topology": after})
+    assert "x increases east, y increases north" in overview
+    assert "zone_2 | (60.5, 0.5) | 60.00 | 0.00 | no | zone_1 (30.00)" in overview
 
 
 def test_initial_stale_path_mapping_is_rejected_and_later_valid_paths_retry():

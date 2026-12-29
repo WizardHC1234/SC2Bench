@@ -31,6 +31,7 @@ def _linear_topology(count: int = FAKE_ZONE_COUNT, hop: float = 20.0) -> Dict[st
             neighbors.append({"zone_id": f"zone_{index + 1}", "path_distance": hop})
         rows.append({
             "zone_id": f"zone_{index}",
+            "center": [hop * index, 0.0],
             "has_ramp": False,
             "path_distance_from_own_main": hop * index,
             "path_distance_to_enemy_main": hop * (count - 1 - index),

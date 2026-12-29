@@ -85,6 +85,7 @@ def read_topology(registry, zones):
         zone = by_id.get(name)
         rows.append({
             "zone_id": name,
+            "center": list(centers[name]),
             "has_ramp": zone.ramp is not None if zone is not None and hasattr(zone, "ramp") else None,
             "path_distance_from_own_main": path_distance(main, name),
             "path_distance_to_enemy_main": path_distance(name, enemy),

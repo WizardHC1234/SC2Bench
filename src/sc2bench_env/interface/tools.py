@@ -386,7 +386,7 @@ def tool_specs(race: str = "terran") -> Tuple[ToolSpec, ...]:
     return (
         _spec(
             "query_map_overview",
-            "Read zone connections, corridor distances and terrain ramps with lower/upper zone candidates. Does not reveal enemies.",
+            "Read zone centers (x, y), connections, corridor distances and terrain ramps with lower/upper zone candidates. Does not reveal enemies.",
             {},
         ),
         _spec(

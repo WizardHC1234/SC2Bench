@@ -650,13 +650,12 @@ def relevant_zone_ids(
     del previous  # Retained for compatibility with existing callers.
     zones = list(observation.get("zone_state") or [])
     selected: set[str] = set()
-    opening = (observation.get("game") or {}).get("game_time_seconds") == 0
     for row in zones:
         zone_id = row.get("zone_id")
         if not isinstance(zone_id, str):
             continue
-        # The map registry assigns this role only for a known start.
-        if opening and row.get("zone_role") == "enemy_main":
+        # Keep a known spawn as a map reference even when its owner is unconfirmed.
+        if row.get("zone_role") == "enemy_main":
             selected.add(zone_id)
         if row.get("known_owner") == "self":
             selected.add(zone_id)

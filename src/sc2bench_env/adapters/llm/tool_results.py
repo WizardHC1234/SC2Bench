@@ -305,10 +305,15 @@ def _render_map_overview(result: Mapping[str, Any]) -> str:
         lines.append("Zones: none")
         lines.extend(_terrain_ramp_lines(topology.get("ramps")))
         return "\n".join(lines)
-    lines.append("Zone | own-main | enemy-main | ramp | neighbors (path distance)")
+    lines.append("Map coordinates: x increases east, y increases north.")
+    lines.append("Zone | Center (x, y) | own-main | enemy-main | ramp | neighbors (path distance)")
     for zone in zones:
         if not isinstance(zone, Mapping):
             continue
+        center = zone.get("center")
+        center_text = "unknown"
+        if isinstance(center, (list, tuple)) and len(center) == 2 and all(type(v) in (int, float) for v in center):
+            center_text = f"({_display_value(center)})"
         neighbors = []
         for neighbor in zone.get("corridor_neighbors") or []:
             if isinstance(neighbor, Mapping):
@@ -318,6 +323,7 @@ def _render_map_overview(result: Mapping[str, Any]) -> str:
                 )
         lines.append(" | ".join((
             _display_value(zone.get("zone_id")),
+            center_text,
             _display_distance(zone.get("path_distance_from_own_main")),
             _display_distance(zone.get("path_distance_to_enemy_main")),
             _display_value(zone.get("has_ramp")),
