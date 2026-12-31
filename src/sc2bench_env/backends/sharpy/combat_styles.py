@@ -53,12 +53,39 @@ def visible_combat_enemies(ai, unit, group_units=(), *, unit_values=None):
         # weapon range. Spell-range overrides alone must not release a station.
         enemy_reach = float(unit_values.real_range(enemy, ally)) if has_active_weapon(enemy) else 0.0
         return max(sight, float(unit_values.real_range(ally, enemy)), enemy_reach)
+
+    if len(anchors) > 1 and unit_values is not None and getattr(getattr(ai, "bridge", None), "companions", None):
+        state = getattr(ai, "state", None)
+        enemies = getattr(ai, "all_enemy_units", None)
+        if state is not None and enemies:
+            return _versus_group_contacts(ai, state, enemies, unit_values, anchors, reach)
     return [enemy for enemy in getattr(ai, "all_enemy_units", ()) or ()
             if getattr(enemy, "is_visible", False)
             and not getattr(enemy, "is_snapshot", False)
             and not getattr(enemy, "is_memory", False)
             and any(ally.distance_to(enemy) <= reach(ally, enemy)
                     for ally in anchors)]
+
+
+def _versus_group_contacts(ai, state, enemies, unit_values, anchors, reach):
+    """Reuse direct contacts within one player's observation, never the group decision."""
+    frame = getattr(ai, "_frame_direct_contacts", None)
+    if frame is None or frame[0] is not state or frame[1] is not enemies or frame[2] is not unit_values:
+        visible = [e for e in enemies if getattr(e, "is_visible", False)
+                   and not getattr(e, "is_snapshot", False) and not getattr(e, "is_memory", False)]
+        frame = ai._frame_direct_contacts = (state, enemies, unit_values, visible, {})
+
+    visible, contacts = frame[3:]
+    if not visible:
+        return []
+    seen = set()
+    for ally in anchors:
+        if ally.tag not in contacts:
+            contacts[ally.tag] = tuple(i for i, enemy in enumerate(visible)
+                                       if ally.distance_to(enemy) <= reach(ally, enemy))
+        seen.update(contacts[ally.tag])
+    # Keep the engine's ordering for target selection, including equal-priority ties.
+    return [visible[i] for i in sorted(seen)]
 
 
 def at_defend_station(micro, unit, radius: float = DEFEND_DEPLOY_RADIUS) -> bool:

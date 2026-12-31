@@ -92,6 +92,7 @@ class _Bridge:
     companions: List[Any] = field(default_factory=list)
     notify: Optional[threading.Event] = None
     # Versus clients publish one outcome after every side has a raw result.
+    sc2_player_id: Optional[int] = None
     raw_result_ready: bool = False
     raw_own_result: Any = None
     raw_all_results: Dict[Any, Any] = field(default_factory=dict)
@@ -118,7 +119,11 @@ class _Bridge:
 
     def request_leave(self, *, end_reason: Optional[str] = None) -> None:
         with self.lock:
-            if end_reason is not None and not self.snapshot.terminated:
+            if self.companions and end_reason == "desync" and self.snapshot.end_reason == "time_limit":
+                # A cutoff is provisional until the peer confirms the same frame.
+                self.snapshot.end_reason = "desync"
+                self.snapshot.result = None
+            elif end_reason is not None and not self.snapshot.terminated:
                 self.snapshot.terminated = True
                 self.snapshot.end_reason = end_reason
             self.leave_requested = True
@@ -366,7 +371,7 @@ class _Bridge:
     def publish_group_outcome(self) -> None:
         """Write one reconciled result onto every versus client, once."""
         from sc2bench_env.backends.sharpy.bot import (
-            has_townhall, reconcile_versus_group, reconcile_versus_result,
+            reconcile_versus_group, reconcile_versus_result,
         )
 
         group = [self, *list(self.companions)]
@@ -379,21 +384,27 @@ class _Bridge:
         with lock:
             if any(bridge.outcome_published for bridge in group):
                 return
+            if any(not bridge.raw_result_ready for bridge in group):
+                return
+            cutoff = any(b.snapshot.end_reason == "time_limit" for b in group)
+            if self.companions and any(b.sc2_player_id is not None for b in group):
+                from sc2bench_env.versus.results import reports_agree
+
+                reports = [(b.sc2_player_id, b.raw_own_result, b.raw_all_results) for b in group]
+                if not reports_agree(reports, cutoff=cutoff):
+                    for bridge in group:
+                        bridge.outcome_published = True
+                        bridge.request_leave(end_reason="desync")
+                        bridge.on_game_end("Result.Tie", end_reason="desync")
+                    return
             # One versus client can reach the shared deadline and leave before
             # its peer sees the final frame. That leave can look like a win.
-            if self.companions and any(bridge.snapshot.end_reason == "time_limit" for bridge in group):
+            if self.companions and cutoff:
                 for bridge in group:
                     bridge.outcome_published = True
                     bridge.on_game_end("Result.Tie", end_reason="time_limit")
                 return
-            if any(not bridge.raw_result_ready for bridge in group):
-                return
-            rows = []
-            for bridge in group:
-                result, reason = reconcile_versus_result(
-                    bridge.raw_own_result, bridge.raw_all_results,
-                )
-                rows.append((result, reason, has_townhall(bridge.snapshot)))
+            rows = [reconcile_versus_result(b.raw_own_result, b.raw_all_results) for b in group]
             outcomes = reconcile_versus_group(rows)
             for bridge, (result, reason) in zip(group, outcomes):
                 bridge.outcome_published = True

@@ -124,11 +124,18 @@ ReAct 目录还提供 `CompactingReActAgent` 和 `PhasedReActAgent` 两个可选
 
 ## 双 Agent 对局
 
-正式评测使用 [`scripts/run_versus_benchmark.py`](scripts/run_versus_benchmark.py)。指定 8 个模型时，默认赛程为 **28 对模型 × 3 种族镜像 × 2 张地图 × 2 个席位顺序 = 336 局**。每对模型在 KairosJunctionLE 和 AcropolisLE 上分别进行人族、神族和虫族镜像对局。同一组合使用相同种子（默认 `1`）交换双方席位，游戏中的实际出生点不保证对调。
+正式评测使用 [`scripts/run_versus_benchmark.py`](scripts/run_versus_benchmark.py)。8 个模型两两进行人族镜像对局（TvT），共 **28 对模型 × 2 张地图 × 5 个种子 × 2 个出生点顺序 = 560 局**。每对模型交手 20 局，每个模型参赛 140 局。每张地图的每个种子下打两局，双方各从两个出生点出发一次。运行时请显式指定人族和种子 1–5，脚本默认使用三个种族和种子 1。
+
+镜像评测使用双出生点地图。平台在首次决策前按实际出生点坐标排序，先比较 x，再比较 y。两局交换模型席位，`player_0` 和 `player_1` 始终对应排序后的两个位置。核对回放时，使用每局 `match.json` 中的 `sc2_player_id` 和 `start_location` 对照 SC2 玩家编号和出生点。单局示例仍按传入顺序分配客户端。
+
+双 Agent 实机对局使用 SC2 4.10.0（Base75689）。平台在创建对局前核对两端的程序及数据版本。缺少该版本时会停止启动。对战内置 AI 仍沿用原有的版本选择。
+
+双方可以选择不同的决策间隔。每次推进前，平台等待两端完成本帧操作。若一端只推进了部分帧，平台先补齐差额，再向 Agent 提供观测。`match.json` 的 `engine` 字段记录版本、补帧次数、首次帧号分歧、单位归属冲突和原始结算。正式评测还会核对双方记录与回放。未对齐、归属冲突或胜负矛盾的对局不计分。达到平台时限时，回放仍可能显示 `Undecided`，这类正常超时按平局处理。
 
 ```powershell
 # 仅预览赛程，无需密钥，不启动游戏
 python scripts/run_versus_benchmark.py --models m1 m2 m3 m4 m5 m6 m7 m8 `
+  --races terran --maps KairosJunctionLE AcropolisLE --seeds 1 2 3 4 5 `
   --record-dir records/versus --max-parallel 2 --dry-run
 ```
 

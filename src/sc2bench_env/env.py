@@ -809,6 +809,15 @@ class Environment:
         if self.recorder is None:
             return
         reason = self._episode_end_reason(snapshot)
+        if self.recorder.config.get("opponent") == "agent" and reason not in {"game_ended", "time_limit"}:
+            # The shared game also terminates both snapshots on cancellation
+            # or desync. A synthetic leave result must not score for either seat.
+            self.recorder.finalize(
+                status="failed" if reason in {"desync", "backend_error"} else "interrupted",
+                end_reason=reason, error=snapshot.result if reason == "backend_error" else None,
+                observation=observation,
+            )
+            return
         status = ("failed" if reason == "backend_error" else
                   "interrupted" if reason == "closed_by_caller" else "completed")
         self.recorder.finalize(

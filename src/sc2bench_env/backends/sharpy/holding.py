@@ -174,6 +174,21 @@ def base_ramp(ai, zone, fallback):
 
 
 def ramp_slots(ai, zone, fallback):
+    """Share the terrain scan across this player's squads for this observation."""
+    state = getattr(ai, "state", None)
+    if state is None or not getattr(getattr(ai, "bridge", None), "companions", None):
+        return _compute_ramp_slots(ai, zone, fallback)
+    frame = getattr(ai, "_frame_ramp_slots", None)
+    if frame is None or frame[0] is not state:
+        frame = ai._frame_ramp_slots = (state, {})
+    slots = frame[1]
+    key = tuple(getattr(zone, "center_location", None) or fallback)
+    if key not in slots:
+        slots[key] = _compute_ramp_slots(ai, zone, fallback)
+    return list(slots[key])
+
+
+def _compute_ramp_slots(ai, zone, fallback):
     """Candidate centers for ONE army, preferably between the base's exits."""
     ramps=base_ramps(ai,zone,fallback)
     if not ramps:return []

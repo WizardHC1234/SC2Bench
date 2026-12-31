@@ -946,6 +946,7 @@ class ActCombatMission(ActBase):
         self._return_reason = "withdrawn"
         self._command_revision = -1
         self.withdraw_arrival = None
+        self._withdraw_edge = None
         self._membership_revision = 0
         self.merge_transferred_counts: Dict[str, int] = {}
         self.membership_error: Optional[str] = None
@@ -968,6 +969,7 @@ class ActCombatMission(ActBase):
             return
         self._march_history.clear()
         self.withdraw_arrival = None
+        self._withdraw_edge = None
         if self.recall_status is not None:
             self._recall_cast_at = None
             self._recalled_tags.clear()
@@ -1348,6 +1350,35 @@ class ActCombatMission(ActBase):
         self._creep_locked = locked
         self.creep_generating = generating
 
+    def _withdraw_edge_arrived(self, units, home, positions):
+        """A grounded straggler can be touching the arrival circle while wedged in traffic."""
+        from sc2bench_env.backends.sharpy.combat_styles import MARCH_STALL_SECONDS, PROVISIONAL_WITHDRAW_ARRIVAL
+
+        previous = self._withdraw_edge
+        self._withdraw_edge = None
+        if len(units) < 2 or self._creep_locked or self._recalled_tags:
+            return False
+        edge = None
+        for unit in units:
+            if positions.get(unit.tag) != self.zone_id or getattr(unit, "cargo_used", 0):
+                return False
+            gap = unit.distance_to(home) - PROVISIONAL_WITHDRAW_ARRIVAL
+            if gap <= 0:
+                continue
+            if (edge is not None or unit.is_flying or not unit.is_ready
+                    or getattr(unit, "is_burrowed", False) or unit.type_id == UnitTypeId.SIEGETANKSIEGED
+                    or gap > getattr(unit, "radius", 0)):
+                return False
+            edge = unit
+        if edge is None or self._army_in_contact(units):
+            return False
+        now = self.ai.time
+        if previous is None or previous[0] != edge.tag or edge.distance_to(previous[1]) > edge.radius:
+            self._withdraw_edge = (edge.tag, edge.position, now)
+            return False
+        self._withdraw_edge = previous
+        return now - previous[2] >= MARCH_STALL_SECONDS
+
     def _run_withdraw(self, free_units, destination=None) -> bool:
         from sc2bench_env.backends.sharpy.combat_styles import PROVISIONAL_WITHDRAW_ARRIVAL
         from sharpy.interfaces.combat_manager import MoveType
@@ -1357,6 +1388,7 @@ class ActCombatMission(ActBase):
         pending_arrival = any(int(unit.tag) in self._recalled_tags for unit in free_units)
         free_units = [unit for unit in free_units if unit.tag not in self._creep_locked and int(unit.tag) not in self._recalled_tags]
         if not free_units:
+            self._withdraw_edge = None
             return False
         self.transport_activity = "withdrawal"
         self._configure_micro_boundary(None)
@@ -1366,7 +1398,11 @@ class ActCombatMission(ActBase):
         positions = getattr(registry, "own_zones", {}) if destination is not None else {}
         arrived = all(unit.distance_to(home) <= PROVISIONAL_WITHDRAW_ARRIVAL
                       and positions.get(unit.tag, self.zone_id) == self.zone_id for unit in free_units)
+        if (not arrived and destination is not None and self.retreat_method == "zone"
+                and getattr(getattr(self.ai, "bridge", None), "companions", None)):
+            arrived = self._withdraw_edge_arrived(free_units, home, positions)
         if arrived:
+            self._withdraw_edge = None
             # Do not release still-loaded infantry as inaccessible "free" units.
             loaded = [
                 unit for unit in free_units

@@ -273,6 +273,7 @@ def agent_factory(model, options):
                 "finished_at": datetime.now(timezone.utc).isoformat(),
                 "input_game_time_seconds": 60 * int(match[1]) + int(match[2]) if match else None,
                 "usage": response.get("usage") or {},
+                "model_requested": model["model_name"],
                 "model_reported": response.get("model_reported"),
                 **{key: response[key] for key in ("request_sha256", "system_fingerprint_sha256")
                    if key in response},

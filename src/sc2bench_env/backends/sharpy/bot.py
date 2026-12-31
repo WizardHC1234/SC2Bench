@@ -52,10 +52,8 @@ def pin_lockstep_step(bot: Any) -> None:
     """Keep both versus clients on one step size.
 
     Sharpy treats a repeated game loop as realtime and drops that client to
-    ``game_step = 1``. The other client stays on the configured size. A local
-    two-client game then simulates two different matches: each side keeps its
-    own buildings and stops seeing the opponent's army, and both can be told
-    they won.
+    ``game_step = 1``. That would put the two observations on different
+    frames, even when the underlying simulations agree.
     """
     step = configured_step_size(bot)
     bot.realtime = False
@@ -82,26 +80,9 @@ def lock_client_step(client: Any, step: int) -> None:
     client._sc2bench_step_locked = True
 
 
-_TOWNHALLS = frozenset({
-    "command_center", "orbital_command", "planetary_fortress",
-    "hatchery", "lair", "hive", "nexus",
-})
-
-
 def _result_name(result: Any) -> str:
     text = getattr(result, "name", None) or str(result)
     return text.split(".")[-1]
-
-
-def has_townhall(snapshot: Any) -> bool:
-    """True when this side still has a base in the last published frame."""
-    buildings = getattr(snapshot, "buildings", None) or {}
-    info = getattr(snapshot, "info", None) or {}
-    under = info.get("under_construction") or {}
-    for name in _TOWNHALLS:
-        if int(buildings.get(name, 0) or 0) > 0 or int(under.get(name, 0) or 0) > 0:
-            return True
-    return False
 
 
 def reconcile_versus_result(own_result: Any, all_results: Any) -> tuple[str, Optional[str]]:
@@ -131,36 +112,21 @@ def _copy_lost_units(bucket: Any) -> Dict[Any, list]:
 
 
 def reconcile_versus_group(
-    rows: List[tuple[str, Optional[str], bool]],
+    rows: List[tuple[str, Optional[str]]],
 ) -> List[tuple[str, Optional[str]]]:
-    """Both clients reporting Victory while both bases still exist is a desync.
-
-    Each local result map often contains only that player's Victory, so the
-    per-client check never sees the pair. A side whose protocol result is
-    already Defeat keeps that loss.
-    """
+    """Only credit a coherent pair of results. A lost town hall can leave other structures alive."""
     if len(rows) < 2:
-        return [(result, reason) for result, reason, _hall in rows]
-    if any(reason == "desync" for _result, reason, _hall in rows):
+        return rows
+    names = sorted(_result_name(result) for result, _ in rows)
+    if any(reason == "desync" for _, reason in rows) or names not in (["Defeat", "Victory"], ["Tie", "Tie"]):
         return [("Result.Tie", "desync") for _row in rows]
-    names = [_result_name(result) for result, _reason, _hall in rows]
-    halls = [hall for _result, _reason, hall in rows]
-    if all(name == "Victory" for name in names) and all(halls):
-        return [("Result.Tie", "desync") for _row in rows]
-    if all(name == "Victory" for name in names) and sum(bool(hall) for hall in halls) == 1:
-        return [
-            ("Result.Victory", None) if hall else ("Result.Defeat", None)
-            for hall in halls
-        ]
-    if sorted(names) not in (["Defeat", "Victory"], ["Tie", "Tie"]):
-        return [("Result.Tie", "desync") for _row in rows]
-    return [(result, reason) for result, reason, _hall in rows]
+    return rows
 
 
 class BenchBot(KnowledgeBot):
     """Runs always-on Terran tactics plus platform-submitted macro Acts."""
 
-    def __init__(self, bridge: "_Bridge", adapter: Any, name: str = "SC2Bench"):
+    def __init__(self, bridge: "_Bridge", adapter: Any, name: str = "SC2Bench", *, versus_sync=None):
         super().__init__(name)
         # SkeletonBot queues one worker before it can tell lockstep from realtime.
         # That spends the opening minerals on a unit the agent never ordered.
@@ -173,6 +139,7 @@ class BenchBot(KnowledgeBot):
         self._macro_tasks: List[Dict[str, Any]] = []
         self.bench_passage = ArmyPassage()
         self._replay_saved = False
+        self._versus_sync = versus_sync
         # The independent Sharpy fork has no secondary Commander recorder.
         # SC2Bench owns episode recording through TrajectoryRecorder.
 
@@ -185,12 +152,15 @@ class BenchBot(KnowledgeBot):
         return loop / FRAMES_PER_SECOND + offset
 
     async def create_plan(self) -> BuildOrder:
-        return BuildOrder(
+        plan = BuildOrder(
             [
                 ActOngoingMacroTasks(self._macro_tasks, race=self.adapter.race_name),
                 self.adapter.create_tactics(),
             ]
         )
+        if self._versus_sync:
+            self._versus_plan = plan
+        return plan
 
     async def pre_step_execute(self) -> None:
         try:
@@ -231,8 +201,12 @@ class BenchBot(KnowledgeBot):
                     self._sync_macro_tasks()
                 else:
                     await self._wait_for_release()
+            if getattr(self, "_versus_sync", None) and self.bridge.should_leave():
+                # Sharpy's ActManager runs after this callback in the same frame.
+                self._versus_plan.orders.clear()
+                return
             self.bench_passage.update(self)
-            if self.bridge.should_leave():
+            if self.bridge.should_leave() and not getattr(self, "_versus_sync", None):
                 # Explicit leave can bypass BurnySC2's post-game replay saver.
                 await self._save_replay_once("before leave")
                 try:
@@ -547,6 +521,9 @@ class BenchBot(KnowledgeBot):
             sink(sample)
 
     async def on_before_start(self):
+        if self._versus_sync:
+            self.bridge.sc2_player_id = self.player_id
+            self._versus_sync.bind(self.client, self.player_id)
         self._capture_action_results()
         await super().on_before_start()
         pin_lockstep_step(self)
@@ -564,13 +541,24 @@ class BenchBot(KnowledgeBot):
         self.bridge.knowledge_snapshot = matched
 
     async def _after_step(self) -> int:
+        if self._versus_sync and self.bridge.should_leave():
+            # No endpoint may send pending commands or advance after cutoff.
+            self.actions.clear()
+            self.unit_tags_received_action.clear()
+            await self._save_replay_once("before leave")
+            await self.client.leave()
+            return self.state.game_loop
         # The save frame and every quick_load frame share one rule. quick_load
         # reports game_loop 0, and a second load ignores commands issued on
         # that same loop. Continuing straight from the save would otherwise
         # act one step earlier than a restored branch. Hold this frame so
         # both paths command from the next observation.
         self._hold_load_frame_actions()
-        return await super()._after_step()
+        frame = await super()._after_step()
+        if getattr(self, "_versus_sync", None) and not await self._versus_sync.ready_to_step():
+            await self._save_replay_once("peer stopped")
+            await self.client.leave()
+        return frame
 
     def _hold_load_frame_actions(self) -> None:
         if not getattr(self, "_drop_actions_after_load", False):
@@ -604,6 +592,12 @@ class BenchBot(KnowledgeBot):
 
     async def on_step(self, iteration):
         try:
+            sync = getattr(self, "_versus_sync", None)
+            if sync and not sync.observe(self.player_id, iteration, self.state.game_loop,
+                                         self.bridge, self.all_own_units.tags):
+                for bridge in (self.bridge, *self.bridge.companions):
+                    bridge.request_leave(end_reason="desync")
+                return
             await self._run_platform_step(iteration)
         except Exception as exc:
             # BurnySC2 otherwise catches callback failures and resigns as a
@@ -673,6 +667,12 @@ class BenchBot(KnowledgeBot):
             self.bridge.request_leave(end_reason="time_limit")
 
     async def on_end(self, game_result) -> None:
+        # BurnySC2 calls on_end(Defeat) inside its on_start exception handler.
+        # Sharpy's managers may not exist yet. Let the pair runner handle
+        # the missing terminal observation without publishing a resignation.
+        if (self._versus_sync and not self.bridge.ready.is_set()
+                and not getattr(self.client, "_game_result", None)):
+            return
         # Hold the platform result until every versus client has one. Publishing
         # the first Victory wakes that agent and freezes a double win before
         # the other client reports.

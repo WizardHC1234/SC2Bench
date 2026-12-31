@@ -3,12 +3,96 @@ import hashlib
 import io
 import json
 from types import SimpleNamespace
+from unittest.mock import Mock
 
 import pytest
 
 from agents.react_agent import benchmark_runtime as runtime
-from sc2bench_env import EpisodeConfig
+from agents.react_agent import versus
+from sc2bench_env import AgentTurn, EpisodeConfig
+from sc2bench_env.interface.tools import ToolCall
 from sc2bench_env.versus import VersusMatch, run_versus
+
+
+def test_self_play_requires_separate_react_sessions(tmp_path):
+    from agents.react_agent.agent import ReActAgent
+
+    agent = ReActAgent(lambda *args, **kwargs: pytest.fail("shared agent was called"), verbose=False)
+    match = VersusMatch(backend="fake", record_dir=tmp_path)
+    with pytest.raises(ValueError, match="separate agent instances"):
+        run_versus(match, agent, agent, EpisodeConfig(), verbose=False)
+    assert not list(tmp_path.iterdir())
+    assert not agent.messages
+
+
+@pytest.fixture
+def paired_models(monkeypatch):
+    def factory(model, options):
+        def agent(request):
+            request.call_tool(ToolCall("advance", {"seconds": 5}))
+            return AgentTurn()
+
+        agent.episode_instance = f"instance-{model['model_name']}"
+        return agent
+
+    monkeypatch.setattr(versus, "agent_factory", factory)
+    return [dict(model_name=name, temperature=0, api_key="private-key")
+            for name in ("left", "right")]
+
+
+def test_match_links_each_seat_to_its_closed_record(tmp_path, paired_models):
+    info = versus.play_match(EpisodeConfig(game_time_limit_seconds=4), paired_models,
+                             record_dir=tmp_path, backend="fake")
+    marker, = tmp_path.glob("*/match.json")
+    saved = json.loads(marker.read_bytes())
+    assert saved["valid_result"] and "error_type" not in saved
+    for i, seat in enumerate(saved["players"]):
+        metrics = json.loads((marker.parent / f"player_{i}" / "metrics.json").read_bytes())
+        assert seat["episode_id"] == metrics["episode_id"] == info["players"][i]["episode_id"]
+    assert len({seat["episode_id"] for seat in saved["players"]}) == 2
+
+
+@pytest.mark.parametrize("opened", [0, 1, 2])
+def test_failed_match_retains_available_diagnostics(monkeypatch, tmp_path, paired_models, opened):
+    rows = [dict(player=i, episode_id=f"episode-{i}", sc2_player_id=2-i,
+                 start_location=[10+i, 20], end_reason="time_limit", result="Result.Tie")
+            for i in range(opened)]
+    engine = {"partial_steps": 3}
+    info = dict(record_dir=str(tmp_path), players=rows, engine=engine)
+    match = SimpleNamespace(close=Mock(), outcome=lambda: info)
+    monkeypatch.setattr(versus, "_Match", lambda **kwargs: match)
+    failure = RuntimeError("unredacted message with private-key")
+    monkeypatch.setattr(versus, "run_versus", Mock(side_effect=failure))
+    with pytest.raises(RuntimeError) as caught:
+        versus.play_match(EpisodeConfig(), paired_models, record_dir=tmp_path, order_by_spawn=True)
+    assert caught.value is failure
+    match.close.assert_called_once()
+    raw = (tmp_path / "match.json").read_text(encoding="utf-8")
+    assert "unredacted" not in raw and "private-key" not in raw
+    saved = json.loads(raw)
+    assert saved["error_type"] == "RuntimeError" and saved["valid_result"] is False
+    assert saved["engine"] == engine
+    assert [s["instance"] for s in saved["players"]] == ["instance-left", "instance-right"]
+    for i, seat in enumerate(saved["players"]):
+        for key in ("episode_id", "sc2_player_id", "start_location"):
+            if i < opened:
+                assert seat[key] == rows[i][key]
+            else:
+                assert key not in seat
+
+
+def test_diagnostic_failure_preserves_runner_exception(monkeypatch, tmp_path, paired_models):
+    match = SimpleNamespace(close=Mock(side_effect=OSError("cleanup failed")),
+                            outcome=lambda: {"record_dir": str(tmp_path), "players": []})
+    monkeypatch.setattr(versus, "_Match", lambda **kwargs: match)
+    failure = RuntimeError("runner failed")
+    monkeypatch.setattr(versus, "run_versus", Mock(side_effect=failure))
+    write = Mock(side_effect=OSError("write failed"))
+    monkeypatch.setattr(versus, "atomic_json", write)
+    with pytest.raises(RuntimeError) as caught:
+        versus.play_match(EpisodeConfig(), paired_models, record_dir=tmp_path)
+    assert caught.value is failure
+    write.assert_called_once()
 
 
 @pytest.mark.parametrize("native_thinking", [True, False])

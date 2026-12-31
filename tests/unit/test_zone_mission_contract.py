@@ -199,3 +199,66 @@ def test_destroyed_building_is_attributed_without_inflating_army_losses(name):
     assert not reg.army_losses
     reg.reset()
     assert not reg.own_zones and not reg.losses_by_zone
+
+
+def edge_retreat(kind):
+    rear = UnitStub(1, kind, position=(10.32, 0), radius=0.75)
+    front = UnitStub(2, U.MARINE, position=(3, 0))
+    act = mission(own=[rear, front])
+    act.ai.zone_registry = NS(own_zones={1: act.zone_id, 2: act.zone_id})
+    act.ai.bridge = NS(companions=[object()])
+    act.update_order("defend", act.zone_id, True, 1, retreat_method="zone")
+    act.combat = NS(add_unit=lambda unit: None, execute=lambda *args: None)
+    return act, rear, front
+
+
+@pytest.mark.parametrize("kind", [U.SIEGETANK, U.IMMORTAL, U.ROACH])
+def test_versus_stalled_ground_member_touching_zone_rejoins_defense(kind):
+    act, rear, front = edge_retreat(kind)
+    act._tags = [1, 2]
+    for now in (0, 2, 5.9, 6.1):
+        act.ai.time = now
+        act._run_withdraw(act.ai.units, Point2((0, 0)))
+        assert act.phase == ("fight" if now > 6 else "withdrawing")
+    assert act.withdraw_arrival == 1 and act._tags == [1, 2]
+    assert act.end_reason is None and act.transport_activity == "support"
+
+
+@pytest.mark.parametrize("kind", [U.SIEGETANK, U.IMMORTAL, U.ROACH])
+@pytest.mark.parametrize("case", ["builtin", "far", "zone", "missing", "air", "solo", "two",
+                                  "contact", "cargo", "recalled", "burrowed", "sieged", "moving", "order", "gap"])
+def test_no_early_arrival_during_zone_withdrawal(kind, case):
+    act, rear, front = edge_retreat(kind)
+    home = Point2((0, 0))
+    if case == "builtin":
+        act.ai.bridge.companions.clear()
+    elif case == "far":
+        rear.position = Point2((10.8, 0))
+    elif case == "zone":
+        act.ai.zone_registry.own_zones[1] = "zone_1"
+    elif case == "missing":
+        del act.ai.zone_registry.own_zones[1]
+    elif case == "air":
+        rear.is_flying = True
+    elif case == "solo":
+        act.ai.units.pop()
+    elif case == "two":
+        front.radius, front.position = .5, Point2((10.2, 0))
+    elif case == "contact":
+        act.ai.enemy_units.append(UnitStub(9, position=(12, 1)))
+    elif case == "cargo":
+        front.cargo_used = 1
+    elif case == "recalled":
+        act._recalled_tags.add(2)
+    elif case == "burrowed":
+        rear.is_burrowed = True
+    elif case == "sieged":
+        rear.type_id = U.SIEGETANKSIEGED
+    for now in (0, 4, 7):
+        if now == 4 and case == "order":
+            act.update_order("defend", act.zone_id, True, 2, retreat_method="zone")
+        if now == 4 and case == "moving":
+            rear.position = Point2((10.32, 1))
+        act.ai.time = now
+        act._run_withdraw([] if now == 4 and case == "gap" else act.ai.units, home)
+        assert act.phase == "withdrawing" and act.withdraw_arrival is None

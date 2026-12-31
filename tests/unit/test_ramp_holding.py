@@ -103,3 +103,58 @@ def test_rear_entrance_is_excluded_when_forward_entrances_exist():
               game_info=NS(map_ramps=[left,right,rear]),enemy_start_locations=[enemy])
         ramps=base_ramps(ai,zone,zone.center_location)
         assert {tuple(r.top_center) for r in ramps}=={tuple(r.top_center) for r in expected}
+
+
+def test_same_observation_shares_candidates_not_the_returned_list(monkeypatch):
+    from sc2bench_env.backends.sharpy import holding
+    from unittest.mock import Mock
+
+    ai, zone = fixture()
+    center = zone.center_location
+    ai.state = NS(game_loop=10)
+    ai.bridge = NS(companions=[object()])
+    compute = Mock(wraps=holding._compute_ramp_slots)
+    monkeypatch.setattr(holding, "_compute_ramp_slots", compute)
+    first = ramp_slots(ai, zone, center)
+    best = first[0]
+    first.clear()
+    assert ramp_slots(ai, zone, center)[0] == best
+    assert compute.call_count == 1
+
+    # New observations can revisit the same loop after restoring a savepoint.
+    ai.structures = [NS(position=best, radius=2)]
+    ai.state = NS(game_loop=10)
+    assert best not in ramp_slots(ai, zone, center)
+    assert compute.call_count == 2
+
+
+def test_empty_ramp_results_are_local_to_one_player_and_zone(monkeypatch):
+    from sc2bench_env.backends.sharpy import holding
+    from unittest.mock import Mock
+
+    left, zone = fixture()
+    right, _ = fixture()
+    left.state = right.state = NS(game_loop=20)
+    left.bridge = right.bridge = NS(companions=[object()])
+    compute = Mock(return_value=[])
+    monkeypatch.setattr(holding, "_compute_ramp_slots", compute)
+    for _ in range(3):
+        assert ramp_slots(left, zone, zone.center_location) == []
+    assert compute.call_count == 1
+    ramp_slots(right, zone, zone.center_location)
+    ramp_slots(left, NS(center_location=Point2((5, 8))), zone.center_location)
+    assert compute.call_count == 3
+
+
+def test_builtin_ai_keeps_original_ramp_queries(monkeypatch):
+    from sc2bench_env.backends.sharpy import holding
+    from unittest.mock import Mock
+
+    ai, zone = fixture()
+    ai.state = NS(game_loop=10)
+    ai.bridge = NS(companions=[])
+    compute = Mock(wraps=holding._compute_ramp_slots)
+    monkeypatch.setattr(holding, "_compute_ramp_slots", compute)
+    for _ in range(2):
+        ramp_slots(ai, zone, zone.center_location)
+    assert compute.call_count == 2 and not hasattr(ai, "_frame_ramp_slots")
