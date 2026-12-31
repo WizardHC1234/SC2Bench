@@ -164,7 +164,8 @@ def source_fingerprints() -> Dict[str, Any]:
         if root is None or not root.is_dir():
             return None
         digest = hashlib.sha256()
-        paths = sorted(root.rglob("*.py"))
+        # Native Windows path comparison folds case, unlike Linux (e.g. BuildId.py).
+        paths = sorted(root.rglob("*.py"), key=lambda p: p.parts)
         if not paths:
             return None
         for path in paths:

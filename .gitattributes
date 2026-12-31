@@ -1,0 +1,6 @@
+# Keep benchmark source, prompts and suite definitions byte-identical on checkout.
+*.py text eol=lf
+*.md text eol=lf
+*.json text eol=lf
+*.sh text eol=lf
+/.gitignore text eol=lf

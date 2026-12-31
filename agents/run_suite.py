@@ -87,7 +87,7 @@ def agent_fingerprint(implementation: str) -> str:
         paths.update(Path(spec.origin).parent.rglob("*.py"))
     paths.update((Path(__file__).parent / "llm_agent").rglob("*.py"))
     digest = hashlib.sha256()
-    for path in sorted(paths):
+    for path in sorted(paths, key=lambda p: p.parts):
         if path.name == "config.py":
             continue
         digest.update(path.relative_to(_PROJECT_ROOT).as_posix().encode("utf8"))
