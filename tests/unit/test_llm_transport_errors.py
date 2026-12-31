@@ -145,3 +145,32 @@ def test_kimi_flash_uses_reasoning_effort_without_legacy_sampling(model):
     body = payload(model=model, messages=[], temperature=0.0, thinking=True)
     assert body["reasoning_effort"] == "low"
     assert not {"temperature", "thinking", "chat_template_kwargs"}.intersection(body)
+
+
+@pytest.mark.parametrize("race", ["terran", "protoss", "zerg"])
+def test_kimi_flash_preserves_exclusive_target_or_mode_without_mutating_shared_tools(race):
+    from copy import deepcopy
+    from agents.react_agent.benchmark_runtime import _request_handlers
+    from agents.react_agent.prompts import gameplay_tool_schemas
+    from sc2bench_env.interface.tools import tool_specs
+
+    tools = gameplay_tool_schemas(tool_specs(race))
+    original = deepcopy(tools)
+    payload, _ = _request_handlers({"reasoning_effort": "low"})
+    kwargs = dict(messages=[], tools=tools, temperature=0, thinking=True)
+    kimi = payload(model="kimi-k3.2-flash", **kwargs)
+    assert tools == original
+    assert payload(model="gpt-6.2-sol", **kwargs)["tools"] == original
+    changed = set()
+    for before, after in zip(original, kimi["tools"]):
+        if before == after:
+            continue
+        changed.add(after["function"]["name"])
+        schema = before["function"]["parameters"]
+        assert schema.pop("oneOf") == [{"required": ["target"]}, {"required": ["mode"]}]
+        assert schema["additionalProperties"] is False
+        assert set(schema["properties"]) - set(schema["required"]) == {"target", "mode"}
+        schema["minProperties"] = schema["maxProperties"] = len(schema["required"]) + 1
+        assert before == after
+    assert changed == {"attack_group", "dispatch_group"}
+    assert len(kimi["tools"]) == len(tools)

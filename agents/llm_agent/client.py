@@ -82,6 +82,26 @@ def _retry_after_seconds(error: HTTPError) -> Optional[float]:
     return max(0.0, min(60.0, seconds))
 
 
+def _kimi_tool_schema(tool: dict[str, Any]) -> dict[str, Any]:
+    """Encode the exclusive target/mode choice for gateways rejecting oneOf."""
+    fn = tool.get("function", {})
+    if fn.get("name") not in ("dispatch_group", "attack_group"):
+        return tool
+    p = fn.get("parameters", {})
+    required = set(p.get("required", ()))
+    alternatives = {"target", "mode"}
+    if (p.get("oneOf") != [{"required": ["target"]}, {"required": ["mode"]}]
+            or p.get("additionalProperties") is not False
+            or required & alternatives or set(p.get("properties", {})) != required | alternatives
+            or "minProperties" in p or "maxProperties" in p):
+        return tool
+    # Required keys plus exactly one of the two remaining, no other keys allowed.
+    size = len(required) + 1
+    schema = dict(p, minProperties=size, maxProperties=size)
+    del schema["oneOf"]
+    return dict(tool, function=dict(fn, parameters=schema))
+
+
 def build_chat_payload(
     *, model: str, messages: list[dict[str, Any]], temperature: float | None, thinking: bool,
     tools: Optional[list] = None,
@@ -97,6 +117,8 @@ def build_chat_payload(
     if model.lower().split("/")[-1] == "kimi-k3.2-flash":
         # K3.2 Flash fixes sampling and uses reasoning_effort instead of a thinking switch.
         payload.pop("temperature", None)
+        if tools:
+            tools = [_kimi_tool_schema(tool) for tool in tools]
     elif "kimi" in model.lower():
         # Kimi K2.5 only accepts 0.6 with thinking off, and 1 with thinking on.
         payload["temperature"] = 1.0 if thinking else 0.6
