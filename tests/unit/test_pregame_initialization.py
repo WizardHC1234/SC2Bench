@@ -160,7 +160,7 @@ def test_actual_opening_version_tools_and_session_are_isolated(tmp_path, race, w
         assert "ready_slots" not in planning and "window_seconds" not in planning
         assert "Workspace references" not in seen[0][1]["content"]
         system, user = [message["content"] for message in seen[0]]
-        assert system.startswith(initialization.system_prompt(race))
+        assert system.startswith(initialization.planning_prompt(race))
         assert system.count(initialization.TERRAN_STRATEGY_REVIEW) == int(race == "terran")
         assert system.count(initialization.TERRAN_FINAL_REVIEW) == int(race == "terran")
         if race == "terran":
@@ -195,7 +195,7 @@ def test_actual_opening_version_tools_and_session_are_isolated(tmp_path, race, w
         assert ("Target roster" if race == "terran" else "At 200 supply") in policy_template
         config = json.loads((directory / "config.json").read_text(encoding="utf-8"))
         assert config["prompt_sha256"] == initialization.digest(
-            initialization.system_prompt(race) + initialization.USER_PROMPT)
+            initialization.planning_prompt(race) + initialization.USER_PROMPT)
         assert config["economy_reference_sha256"] == initialization.digest(economy)
         assert config["planning_template_sha256"] == initialization.digest(planning)
         assert config["strategic_guidance_sha256"] == initialization.digest(PLANNING_GUIDANCE)

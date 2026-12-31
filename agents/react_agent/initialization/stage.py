@@ -61,7 +61,7 @@ class InitializationFailed(RuntimeError):
     """A separate strategy session did not submit a usable policy."""
 
 
-def system_prompt(race):
+def planning_prompt(race):
     return SYSTEM_PROMPT.format(strategy_review=TERRAN_STRATEGY_REVIEW if race == "terran" else "",
                                 final_review=TERRAN_FINAL_REVIEW if race == "terran" else "")
 
@@ -78,7 +78,7 @@ def metadata(*, strategic_guidance=False, thinking_requested=False, model_name=N
             **({"model": model_name} if model_name else {}),
             "thinking_requested": thinking_requested,
             **guidance_settings(strategic_guidance, text=PLANNING_GUIDANCE),
-            "prompt_sha256": digest(system_prompt(race) + USER_PROMPT),
+            "prompt_sha256": digest(planning_prompt(race) + USER_PROMPT),
             "economy_reference_sha256": digest(ECONOMY_REFERENCE.read_text(encoding="utf-8")),
             "planning_template_sha256": digest(planning),
             "template_sha256": digest(policy),
@@ -334,7 +334,7 @@ def run_initialization(request, call_llm, directory, *, episode_instance,
         context.append("Strategic guidance\n" + parts.strategic_guidance)
     controls = [s for s in request.tool_specs if s.kind != "knowledge"]
     gameplay = gameplay_tool_schemas(controls)
-    messages = [{"role": "system", "content": system_prompt(race) + "\n\n".join(context)},
+    messages = [{"role": "system", "content": planning_prompt(race) + "\n\n".join(context)},
                 {"role": "user", "content": USER_PROMPT.format(
                     match=json.dumps(match, ensure_ascii=False), economy=economy,
                     planning_template=planning_template, template=template,
