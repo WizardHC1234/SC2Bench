@@ -21,6 +21,8 @@ from .prompts import (
 class ReActAgent(LLMAgent):
     """Allow interleaved tools and require a separate reply to advance."""
 
+    strategy_heading = None
+
     def __init__(self, call_llm, *, strategic_guidance: bool = False, **agent_options):
         super().__init__(call_llm, **agent_options)
         self.strategic_guidance = strategic_guidance
@@ -162,7 +164,8 @@ class ReActAgent(LLMAgent):
             parts = react_prompt_parts(race, strategic_guidance=self.strategic_guidance)
             content = LLMAdapter(parts, race=race).system_prompt().rstrip()
             if self.skill_text:
-                content += f"\n\n{POLICY_GUIDANCE}\n\n[Agent Skill: {self.skill_name}]\n{self.skill_text}\n"
+                heading = self.strategy_heading or f"[Agent Skill: {self.skill_name}]"
+                content += f"\n\n{POLICY_GUIDANCE}\n\n{heading}\n{self.skill_text}\n"
             self.messages[0] = {"role": "system", "content": content}
 
     def _complete_once(self, schemas):

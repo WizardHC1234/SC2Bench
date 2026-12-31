@@ -21,7 +21,7 @@ if str(ROOT) not in sys.path:
 
 from agents.llm_agent.config import DEFAULT_MODEL, DEFAULT_TEMPERATURE
 from agents.react_agent.benchmark import atomic_json, coordinator_lock
-from agents.react_agent.benchmark_runtime import reasoning_options
+from agents.react_agent.benchmark_runtime import DEFAULT_PREGAME_MODEL, reasoning_options
 from agents.react_agent.prompts import add_guidance_argument, guidance_settings
 from agents.react_agent.token_counting import DEFAULT_TRIGGER_TOKENS, reference_counter_info
 from agents.run_suite import agent_fingerprint, load_model
@@ -38,6 +38,7 @@ def parser():
     result.add_argument("--record-dir", type=Path, required=True)
     result.add_argument("--config", type=Path, default=ROOT / "agents/config.json")
     result.add_argument("--model-key", default=DEFAULT_MODEL)
+    result.add_argument("--pregame-model-key", default=DEFAULT_PREGAME_MODEL)
     result.add_argument("--suite", type=Path, default=ROOT / "benchmarks/kairos_tvt_200.json")
     result.add_argument("--tokenizer-dir", help=argparse.SUPPRESS)
     result.add_argument("--max-parallel", type=int, default=10)
@@ -77,7 +78,7 @@ def child_command(args, record_dir, *, pregame):
         command.append("--debug-requests")
     command.append("--strategic-guidance" if args.strategic_guidance else "--no-strategic-guidance")
     if pregame:
-        command.append("--pregame-strategy")
+        command.extend(["--pregame-model-key", args.pregame_model_key, "--pregame-strategy"])
     return command
 
 
@@ -110,6 +111,8 @@ def validate_stage_inputs(args, state):
         raise RuntimeError("Source files changed after the comparison was prepared")
     if model_identity(load_model(args.config, args.model_key)) != state["settings"]["model_configuration"]:
         raise RuntimeError("Selected model configuration changed after the comparison was prepared")
+    if model_identity(load_model(args.config, args.pregame_model_key)) != state["settings"]["pregame_model_configuration"]:
+        raise RuntimeError("Pre-game model configuration changed after the comparison was prepared")
     if BenchmarkSuite.load(args.suite).sha256 != state["settings"]["suite_sha256"]:
         raise RuntimeError("Benchmark suite changed after the comparison was prepared")
 
@@ -145,7 +148,7 @@ def interrupt(signum, frame):
     raise KeyboardInterrupt
 
 
-def run(args, suite, model):
+def run(args, suite, model, planner):
     root = args.record_dir.resolve()
     digest = hashlib.sha256(str(root).encode()).hexdigest()[:10]
     log_dir = ROOT / "temp" / "pregame_comparison" / f"{root.name}_{digest}"
@@ -155,6 +158,7 @@ def run(args, suite, model):
         "expected_valid_games_per_group": expected, "total_expected_valid_games": 2 * expected,
         "config": str(args.config.resolve()), "model_key": args.model_key, "model": model["model_name"],
         "model_configuration": model_identity(model),
+        "pregame_model_key": args.pregame_model_key, "pregame_model_configuration": model_identity(planner),
         "service_url_sha256": hashlib.sha256(model["api_url"].encode()).hexdigest(),
         "temperature": args.temperature, "thinking": False,
         **guidance_settings(args.strategic_guidance),
@@ -277,11 +281,12 @@ def main(argv=None):
             raise ValueError("Invalid parallelism, compaction, temperature or API budget")
         suite = BenchmarkSuite.load(args.suite)
         model = load_model(args.config, args.model_key)
-        if reasoning_options(model)["thinking_requested"]:
+        planner = load_model(args.config, args.pregame_model_key)
+        if any(reasoning_options(m)["thinking_requested"] for m in (model, planner)):
             raise ValueError("This comparison requires a non-thinking model configuration")
         previous_sigterm = signal.signal(signal.SIGTERM, interrupt)
         try:
-            return run(args, suite, model)
+            return run(args, suite, model, planner)
         finally:
             signal.signal(signal.SIGTERM, previous_sigterm)
     except (OSError, ValueError, RuntimeError) as error:

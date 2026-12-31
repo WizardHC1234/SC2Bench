@@ -83,7 +83,7 @@ python scripts/run_react_benchmark.py --model-key deepseek-v4.1-flash \
 python scripts/analyze_react_benchmark.py --record-dir records/my_run
 ```
 
-默认非 Thinking，压缩阈值 49,152，保留最近 4 个完整决策，摘要上限 1600 token，每个决策最多 200 次模型回复。温度沿用选中模型配置，可显式覆盖。公共 Suite 示例仅一局，实际组数、风格、种子、游戏时限和重复次数由 `--suite` 决定。
+默认非 Thinking，压缩阈值 49,152，保留最近 4 个完整决策，摘要上限 1600 token，每个决策最多 200 次模型回复。温度默认 0.0，可用 `--temperature` 覆盖。公共 Suite 示例仅一局，实际组数、风格、种子、游戏时限和重复次数由 `--suite` 决定。
 
 使用接受 OpenAI 风格 `reasoning_effort` 的模型时，在私有模型配置中设置
 `"reasoning_effort": "medium"`（支持 low、medium、high、xhigh、max）。入口会记录
@@ -109,21 +109,38 @@ records/my_run/
 
 ### 可选赛前策略生成
 
-启用 `--pregame-strategy` 后，模型在游戏开始前用一个独立会话完成规划和策略编写。模型自行划分发展阶段，按[规划模板](initialization/planning.md) 在 `planning.md` 中列出累计目标和产能可用时间。模型根据相邻两行计算新增任务，核对哪些建造、训练和研究可以同时进行，以及哪项任务决定成军时间，再按[三节策略模板](initialization/policy.md) 编写并提交 `policy.md`。对局会话只接收最终策略。规划、初始化对话和工具回执保存在赛前记录中。
+启用 `--pregame-strategy` 后，主进程在并发对局开始前完成一次赛前规划。首次成功提交的 `initialization/policy.md` 用于本实验目录下的全部对局，包括补打和续跑。各局独立开始，不共享对话、战果或复盘。赛前模型默认使用 `deepseek-v4.1-flash`，可用 `--pregame-model-key` 单独指定。`--model-key` 选择对局和上下文压缩使用的模型。
 
-`submit_strategy` 按当前游戏版本逐行核算 `planning.md` 阶段表中的军队人口和总人口，检查各阶段是否超过 200，并核对最后一行与 `policy.md` 中的 `At 200 supply —` 是否列出相同的工人和各兵种数量。该行用逗号分隔数量和兵种，包含支援单位。模型可根据反馈在同一会话修正。资源收支、科技前置和各阶段能否按时完成仍由模型判断。直接加载已有 `--skill` 时不经过赛前提交检查。
+模型在同一个赛前会话中先按[规划模板](initialization/planning.md) 列出阶段、预计时间、经济规模、生产与科技、分兵种数量，再按[策略模板](initialization/policy.md) 编写并提交 `policy.md`。模型自行决定阶段数量、打法与攻防时机。200 人口是满编目标，出击条件单独制定。核算所需的查询和计算工具可按需调用，规划表无需另附逐阶段的计算说明。对局会话只接收最终策略。规划表、赛前对话和工具回执保存在赛前记录中。
+
+写入或编辑草稿时，工具按版本数据计算工人和军队的总人口。规划表的经济栏以工人总数开头，兵种栏用逗号分隔各兵种及其数量，包括支援单位。通过人口校验后，回执列出各行人口和最终部队的直接生产成本，后者不含工人、建筑、科技和变形所需的原有单位。模型可在同一会话里修正草稿。`submit_strategy` 检查各阶段是否超过 200，并核对最后一行与 `policy.md` 的 `At 200 supply —` 行是否为相同的满编阵容。它允许工人减少并提示变化。已有 `--skill` 不经过赛前提交检查。
+
+人族使用[人族规划表](initialization/terran_planning.md)。每行记录该时点已经完成的总量。基地总数包括轨道指挥中心和行星要塞，升级后的形态另列在生产与科技栏。回执分别核对阵容占用和可用人口上限，还会检查科技前置、挂件占用、已完成研究和生产队列的时间下界。估算允许并行建造，假定资源充足，并考虑上一阶段可能已经开工的任务。通过检查仍需在实战中验证收入、建造顺序和战损的影响。
+
+人族规划只列模型选定的关键节点。规划回执中的 `interval_costs` 按相邻两行新增的完工项目计算直接成本，扣除已知开局资产。任务可能提前付款，因此记账时点与实际扣款时点可能不同。瓦斯估算仅供复核。工人训练、军队生产和研究均跨阶段核算，同一条产线在一个时段内只抵扣一次已开工的进度。
+
+按[人族策略模板](initialization/terran_policy.md)，模型为规划表中每个非零时点写一条建造顺序，说明先后关系和并行安排。提交时按时间逐行核对，将 `opening_targets` 中的经济规模、新增或变化的设施目标、已完成的升级和各兵种数量填入对应步骤。时间遗漏、顺序不符或明确的累计数量冲突会阻止提交。只有提交成功才改写草稿，原始回复保留在会话里。
+
+两份人族草稿首次通过基础检查时，写入回执的 `review` 会同时给出规划表和补齐阶段数量后的完整策略预览。模型在下一次回复中决定修改或提交。后续修改只返回检查结果。程序核对可计算的约束，作战时机和策略中的条件由模型自行审阅。
+
+人口不符时模型仍可查询、重写或局部修改。连续换算同一批任务且估算结果重复时，计算工具暂停一轮。两版错误草稿反复交替时，最近使用的写入工具暂停一轮。回执和交互历史均保留。提交后保留两份文件的摘要值，续跑会核对已提交的策略和对应规划表。
+
+`calculate_production` 返回本批任务的直接成本、人口需求、新增人口容量、前置条件与队列工时。只给出 `window_seconds` 时可估算所需并行槽位的下限。给出 `ready_slots` 后，按该时段全程可用的槽位计算最低耗时。两者一起提供时，还会标出确定的时间缺口。普通生产槽位计入附带科技实验室的训练槽位，研究队列独立计算。估算使用基础速度，假设资源和前置条件已满足。模型仍需自行安排收入、建造顺序和产能启用时间。
 
 对于支持 thinking 开关的服务，可在 `--pregame-strategy` 基础上加 `--pregame-thinking` 单独请求赛前推理。对局和上下文压缩沿用原模型配置。两个阶段共用 `--temperature`。赛前记录中的 `thinking_requested` 表示请求参数，实际推理用量以服务返回的 token 统计为准。
 
 ```bash
 python scripts/run_react_benchmark.py --model-key deepseek-v4.1-flash \
   --suite benchmarks/react_example.json --record-dir records/pregame_run \
-  --temperature 0.0 --max-parallel 10 --direct-http --pregame-strategy
+  --temperature 0.0 --max-parallel 10 --direct-http --pregame-strategy \
+  --pregame-model-key deepseek-v4.1-flash
 ```
 
-初始化开放五个知识工具、`calculate_production`、`read_file`、`write_file`、`edit_file`、`submit_strategy`。每个独立会话最多 200 轮模型回复、200 次工具执行。每次请求的尝试次数由 `--api-attempts` 指定，默认五次。初始化无法执行游戏动作或推进时间。公开开局资产及知识版本取自当前环境，难度、对手风格和实验种子不会进入初始化输入。仅当整个 Suite 使用同一地图时提供该地图名称。
+同一策略对应相同的双方种族和单局时限。主进程逐张地图读取公开开局状态后关闭环境，不推进游戏时间，不计入评测局数。模型可见地图名称、双方种族、时限、开局资产、游戏版本、采集估算、平台执行规则及局内工具说明。观测字段和局内交互流程可查阅 `reference/platform.md`，局内工具完整参数可查阅 `reference/gameplay_tools.json`。难度、对手风格、种子及历史记录不进入赛前会话。知识查询、`calculate_production`、文件读写与提交工具可在赛前调用。预算为 200 轮模型回复和 200 次工具执行。每次请求最多尝试 `--api-attempts` 次，默认五次。
 
-策略文件、完整初始化会话、各次 API 返回、工具回执与用量保存在 `initialization/<instance>/`，与 `audits/<instance>.jsonl` 使用相同标识。API 用量使用单独的 `initialization` 角色，包含重试；提示词和模板哈希写入实验参数。初始化未成功提交时，本次尝试终止，交由现有有效局配额机制重试。默认不加此开关，保持无赛前策略的基线流程。
+赛前会话、规划表、各次 API 返回、工具回执和提交信息保存在 `initialization/`。策略哈希写入 `protocol.json` 和各局审计记录。生成未完成或已提交的策略发生变化时停止实验，不自动重新生成。`report.json` 在 `shared_initialization` 中单列一次生成开销，并将其计入实验总量。人工与模型策略使用相同的局内引导和中性标题，不向对局模型标注作者。
+
+不传 `--pregame-strategy` 或 `--skill` 时运行无策略基线。若需跨实验目录复用同一份策略，可将冻结的 `policy.md` 原样保存至相应种族的 Skill 目录，再用 `--skill` 加载。比较策略来源时应统一对局模型、地图、对手配置和种子，提前固定策略，在未用于调试的对局上评估。
 
 默认原生单局/Suite 入口的日志行为保持兼容；`Environment` 和 `BenchmarkRunner` 也可显式设置 `record_console=False`，关闭 `log.txt` 而保留结构化记录。新入口没有修改游戏观测、原生 ReAct 循环或模型决策提示词，沿用已有评测运行时的清图工具说明补充。
 

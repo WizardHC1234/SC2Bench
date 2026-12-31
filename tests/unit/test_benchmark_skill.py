@@ -22,7 +22,7 @@ def options(tmp_path, **overrides):
 
 
 @pytest.mark.parametrize("guidance", [False, True])
-@pytest.mark.parametrize("skill", ["none", SKILL, "terran/tvt-tank-timing", "terran/production-efficiency"])
+@pytest.mark.parametrize("skill", ["none", SKILL, "terran/tvt-tank-timing", "terran/three-base-bio-tank"])
 def test_native_skill_system_injection_survives_compaction(tmp_path, monkeypatch, skill, guidance):
     monkeypatch.setattr(benchmark_runtime, "ReferenceTokenCounter", lambda: _tokens)
     seen = []
@@ -43,11 +43,34 @@ def test_native_skill_system_injection_survives_compaction(tmp_path, monkeypatch
     assert all(messages[0]["content"].count(POLICY_GUIDANCE) == int(bool(loaded)) for messages in seen)
     assert all(messages[0]["content"].count(STRATEGIC_GUIDANCE) == int(guidance) for messages in seen)
     if loaded:
-        assert all(f"[Agent Skill: {skill}]\n{loaded[1]}" in messages[0]["content"] for messages in seen)
+        assert all(f"[Pre-game strategy]\n{loaded[1]}" in messages[0]["content"] for messages in seen)
         assert agent.skill_name == skill and agent.skill_text == loaded[1]
     else:
         assert agent.skill_name is None and not agent.skill_text
         assert all("[Agent Skill:" not in messages[0]["content"] for messages in seen)
+
+
+def test_same_strategy_has_identical_player_input_regardless_of_source(tmp_path, monkeypatch):
+    from sc2bench_env.catalog.knowledge import record_fields
+    monkeypatch.setattr(benchmark_runtime, "ReferenceTokenCounter", lambda: _tokens)
+    name, text = load_skill("terran/three-base-bio-tank")
+    digest = sha256(text.encode("utf-8")).hexdigest()
+    shared = {"policy": text, "sha256": digest, "knowledge": record_fields()}
+    prompts = []
+
+    def call(messages, tools=None):
+        prompts.append(messages[0]["content"])
+        return _advance("Continue.")
+
+    call.summarize = call
+    for index, condition in enumerate([dict(skill_name=name, skill_sha256=digest),
+                                       dict(pregame_strategy=True, shared_policy=shared)]):
+        agent = benchmark_runtime.RecordedCompactingAgent(
+            call, options(tmp_path, trigger_tokens=0, **condition),
+            benchmark_runtime.EpisodeAudit(tmp_path, str(index)))
+        _play(agent, 1, record_dir=tmp_path / f"game{index}")
+    assert len(prompts) == 2 and prompts[0] == prompts[1]
+    assert prompts[0].count(text) == 1 and name not in prompts[0]
 
 
 @pytest.mark.parametrize("overrides,match", [

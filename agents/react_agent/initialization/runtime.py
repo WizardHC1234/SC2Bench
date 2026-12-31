@@ -224,7 +224,7 @@ class AgentRuntime:
         """Run until this stage yields, fails, or exhausts its per-run budget."""
         if wall_seconds is not None and (not math.isfinite(wall_seconds) or wall_seconds <= 0):
             raise ValueError("wall_seconds must be positive")
-        self._sent_tools = tool_schemas(stage.tool_specs)
+        next_specs = stage.tool_specs
         result = RunResult()
         started = time.monotonic()
 
@@ -237,6 +237,8 @@ class AgentRuntime:
         for round_number in range(1, self.max_tool_rounds + 1):
             if wall_seconds is not None and time.monotonic() - started >= wall_seconds:
                 return finish("wall_limit")
+            self._sent_tools = tool_schemas(next_specs)
+            paused = stage.specs.keys() - {s.name for s in next_specs}
             response, attempt, failures = self._complete_once(self._sent_tools, round_number)
             result.response, result.attempt = response, attempt
             result.failures.extend(failures)
@@ -264,6 +266,7 @@ class AgentRuntime:
                 if response.get("reasoning"):
                     _print_block("Model reasoning", response["reasoning"])
             if not calls:
+                next_specs = stage.tools_after([])
                 self.messages.append({"role": "user", "content": stage.no_tools_message(response)})
                 if self.on_round:
                     self.on_round(self, result)
@@ -274,19 +277,29 @@ class AgentRuntime:
                 problem = "The reply was truncated. None of these calls was submitted. Submit a complete tool reply."
             elif any(not isinstance(c.get("arguments"), dict) for c in calls):
                 problem = "None of these calls was submitted. Tool arguments must be JSON objects."
-            else:
-                problem = stage.validate_calls(calls)
             if problem:
+                next_specs = stage.tools_after([])
                 self._reject_calls(calls, problem, round_number)
                 self.messages.append({"role": "user", "content": problem})
                 if self.on_round:
                     self.on_round(self, result)
                 continue
 
-            if self.tool_calls + len(calls) > self.max_tool_calls:
+            submitted = [c for c in calls if str(c.get("name")) not in paused]
+            if self.tool_calls + len(submitted) > self.max_tool_calls:
                 self._reject_calls(calls, "Initialization tool-call budget exhausted.", round_number)
                 return finish("tool_call_limit")
+            # The model can only see a tool receipt on its next reply.
+            review_pending = False
             for index, call in enumerate(calls):
+                if review_pending and call.get("name") == "submit_strategy":
+                    self._reject_calls([call], "Review the two files returned above before submitting.", round_number)
+                    continue
+                if str(call.get("name")) in paused:
+                    message = ("Continue with the draft using the previous estimates."
+                               if paused == {"calculate_production"} else "Tool unavailable for this round.")
+                    self._reject_calls([call], message, round_number)
+                    continue
                 self.tool_calls += 1
                 tool_call = ToolCall(str(call.get("name") or ""), deepcopy(call["arguments"]))
                 if self.verbose:
@@ -307,6 +320,8 @@ class AgentRuntime:
                     self._reject_calls(calls[index + 1:], "Not submitted after a tool execution error.", round_number)
                     return finish("execution_unknown")
                 self._tool_message(call, tool_result, rendered, round_number, time.monotonic() - before)
+                if tool_result.status == "ok" and "review" in tool_result.data:
+                    review_pending = True
                 try:
                     completed = stage.completed(tool_call, tool_result)
                 except ValueError:
@@ -315,6 +330,7 @@ class AgentRuntime:
                 if completed:
                     self._reject_calls(calls[index + 1:], "Stage completed; no further operation was executed.", round_number)
                     return finish("completed")
+            next_specs = stage.tools_after(calls, paused=paused)
             if self.on_round:
                 self.on_round(self, result)
         return finish("tool_round_limit")

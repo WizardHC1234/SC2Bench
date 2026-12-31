@@ -44,20 +44,19 @@ def json_file(path, warnings):
 
 
 def json_lines(path, warnings):
-    result = []
+    """Stream records so a generation transcript need not fit in memory."""
     try:
-        lines = path.read_text(encoding="utf-8").splitlines()
+        with path.open("rb") as stream:
+            for number, line in enumerate(stream, 1):
+                try:
+                    row = json.loads(line)
+                except ValueError:
+                    warnings.append(f"Incomplete/invalid JSON line {path.relative_to(ROOT)}:{number}")
+                    continue
+                if isinstance(row, dict):
+                    yield row
     except OSError as error:
         warnings.append(f"Cannot read {path.relative_to(ROOT)}: {type(error).__name__}")
-        return result
-    for number, line in enumerate(lines, 1):
-        try:
-            row = json.loads(line)
-            if isinstance(row, dict):
-                result.append(row)
-        except ValueError:
-            warnings.append(f"Incomplete/invalid JSON line {path.relative_to(ROOT)}:{number}")
-    return result
 
 
 def integer(value):
@@ -517,7 +516,20 @@ def main(argv=None):
             "source": "preflight.json", "excluded_from_game_totals_and_averages": True,
             "usage": usage_summary(preflight_rows),
         }
-        report["whole_experiment_usage_including_preflight"] = usage_summary(all_rows + preflight_rows)
+        shared_rows = []
+        initialization = protocol.get("initialization")
+        if isinstance(initialization, dict) and initialization.get("scope") == "run":
+            source = "initialization/model_calls.jsonl"
+            # One record per provider attempt, including retries. Keep no
+            # generated strategy text, reasoning or tool output in the report.
+            shared_rows = [{"usage": row.get("usage"), "error": bool(row.get("error")),
+                            "model_reported": row.get("model_reported")}
+                           for row in json_lines(ROOT / source, warnings)]
+            report["shared_initialization"] = {
+                "source": source, "excluded_from_game_totals_and_averages": True,
+                "usage": usage_summary(shared_rows),
+            }
+        report["whole_experiment_usage_including_preflight"] = usage_summary(all_rows + shared_rows + preflight_rows)
         overall = group_report(attempts, instances, expected, all_rows=all_rows)
         valid = [a for a in attempts if a["counts_toward_quota"]]
         assigned = {a["instance"] for a in attempts if a.get("instance") is not None}
@@ -591,6 +603,7 @@ def main(argv=None):
         "main_calls_all_attempts": report.get("all_attempt_usage", {}).get("main", {}).get("calls", 0),
         "summary_calls_all_attempts": report.get("all_attempt_usage", {}).get("compaction", {}).get("calls", 0),
         "initialization_calls_all_attempts": report.get("all_attempt_usage", {}).get("initialization", {}).get("calls", 0),
+        "shared_initialization_calls": report.get("shared_initialization", {}).get("usage", {}).get("calls", 0),
         "failed_api_calls_all_attempts": report.get("all_attempt_usage", {}).get("total", {}).get("failed_calls", 0),
         "unmapped_instances": len(report.get("unmapped_instances", [])), "warnings": len(warnings), "error": report.get("error")}))
     return 1 if report["status"] == "error" else 0

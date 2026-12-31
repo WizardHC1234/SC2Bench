@@ -21,6 +21,7 @@ from agents.react_agent.compacting_agent import CompactingReActAgent
 from .token_counting import ReferenceTokenCounter
 
 PROJECT = Path(__file__).resolve().parents[2]
+DEFAULT_PREGAME_MODEL = "deepseek-v4.1-flash"
 API_ROLE = ContextVar("sc2bench_benchmark_api_role", default="main")
 _NATIVE_PAYLOAD = client_module.build_chat_payload
 _NATIVE_CALL = client_module.make_llm_call
@@ -54,6 +55,13 @@ def _request_handlers(options):
         thinking = ((role == "initialization" and options.get("pregame_thinking", False))
                     or (role == "main" and effort is None and options.get("native_thinking", False)))
         result = _NATIVE_PAYLOAD(**{**kwargs, "thinking": thinking})
+        tools = result.get("tools", [])
+        if role == "initialization":
+            names = {tool["function"]["name"] for tool in tools}
+            if names == {"write_file"}:
+                result["tool_choice"] = {"type": "function", "function": {"name": "write_file"}}
+            elif names in ({"edit_file", "write_file"}, {"edit_file", "write_file", "submit_strategy"}):
+                result["tool_choice"] = "required"
         if effort is not None:
             result.pop("chat_template_kwargs", None)
             result["reasoning_effort"] = effort
@@ -141,19 +149,18 @@ class EpisodeAudit:
 
 
 class RecordedCompactingAgent(CompactingReActAgent):
+    strategy_heading = "[Pre-game strategy]"
+
     def __init__(self, call, options, audit):
         self._audit_log = audit
         self._debug_requests = options.get("debug_requests", False)
-        self._pregame_enabled = bool(options.get("pregame_strategy", False))
-        self._pregame_thinking = _pregame_thinking(options)
+        self._policy = options.get("shared_policy")
         skill_name = options.get("skill_name", "none")
-        if self._pregame_enabled and skill_name != "none":
-            raise ValueError("Pre-game strategy generation and a built-in skill cannot be combined")
-        self._initialization_dir = Path(options["record_dir"]) / "initialization" / audit.instance
-        self._initialization_call = getattr(call, "initialize", None)
-        self._initialization_attempted = False
-        self._public_map_name = options.get("public_map_name")
-        self._policy = None
+        if options.get("pregame_strategy") or self._policy is not None:
+            if skill_name != "none":
+                raise ValueError("Pre-game strategy generation and a built-in skill cannot be combined")
+            if not self._policy:
+                raise ValueError("The coordinator must prepare the shared policy before starting games")
         super().__init__(
             call, trigger_tokens=options["trigger_tokens"],
             token_counter=ReferenceTokenCounter(),
@@ -173,36 +180,20 @@ class RecordedCompactingAgent(CompactingReActAgent):
             if actual_sha256 != options["skill_sha256"]:
                 raise ValueError("The loaded skill changed after benchmark preflight")
 
-    def __call__(self, request):
-        if self._pregame_enabled and not self._initialization_attempted:
-            from .initialization import run_initialization
-            from sc2bench_env.interface.agent import AgentStopped
+        if self._policy is not None:
+            text = self._policy["policy"]
+            if hashlib.sha256(text.encode("utf-8")).hexdigest() != self._policy["sha256"]:
+                raise ValueError("Shared policy changed after benchmark preflight")
+            self.skill_text = text.strip()
 
-            self._initialization_attempted = True
-            try:
-                if not callable(self._initialization_call):
-                    raise ValueError("The initial-strategy model callback is unavailable")
-                self._policy = run_initialization(
-                    request, self._initialization_call, self._initialization_dir,
-                    episode_instance=self.episode_instance, api_attempts=self.max_api_attempts,
-                    retry_delay=self.api_retry_delay_seconds, verbose=self.verbose,
-                    map_name=self._public_map_name, strategic_guidance=self.strategic_guidance,
-                    thinking_requested=self._pregame_thinking,
-                )
-            except Exception as error:
-                self._audit_log.write("event", {"event": "initialization_failed",
-                    "reason": str(error), "error_type": type(error).__name__})
-                raise AgentStopped("agent_stopped", agent_context={
-                    "episode_instance": self.episode_instance, "stage": "initialization",
-                    "initialization_failed": True, "initialization_error": str(error),
-                }) from error
-            self._audit_log.write("event", {"event": "initialization_completed",
-                "policy_sha256": self._policy["sha256"], "directory": self._policy["directory"]})
-        if self._pregame_enabled and self._policy is None:
-            from sc2bench_env.interface.agent import AgentStopped
-            raise AgentStopped("agent_stopped", agent_context={
-                "episode_instance": self.episode_instance, "initialization_failed": True})
-        return super().__call__(request)
+    def _append_turn_input(self, request):
+        if self._policy is not None and not self.messages:
+            from sc2bench_env.catalog.knowledge import record_fields
+            if self._policy["knowledge"] != record_fields():
+                raise ValueError("Game data differs from the version used for the shared policy")
+            self._audit_log.write("event", {"event": "shared_policy_loaded",
+                                            "policy_sha256": self._policy["sha256"]})
+        super()._append_turn_input(request)
 
     def _turn_context(self, response, request, attempt, failures):
         context = super()._turn_context(response, request, attempt, failures)
@@ -211,25 +202,35 @@ class RecordedCompactingAgent(CompactingReActAgent):
             context["policy_sha256"] = self._policy["sha256"]
         return context
 
-    def _append_turn_input(self, request):
-        fresh = not self.messages
-        super()._append_turn_input(request)
-        if fresh and self._policy is not None:
-            from .prompts import POLICY_GUIDANCE
-            self.messages[0]["content"] += (
-                "\n\n[Pre-game strategy]\n" + POLICY_GUIDANCE + "\n\n"
-                + self._policy["policy"] + "\n[End pre-game strategy]\n"
-            )
-
     def _write_audit(self, filename, values):
         if filename == "requests.jsonl" and not self._debug_requests:
             return
         self._audit_log.write("request" if filename == "requests.jsonl" else "event", values)
 
 
-def _pregame_thinking(options):
-    return bool(options.get("pregame_thinking") or (
-        options.get("thinking_requested") and not options.get("native_thinking")))
+def _client(model, options, thinking):
+    payload_builder, open_request = _request_handlers(
+        {**options, "reasoning_effort": model.get("reasoning_effort")})
+    return _NATIVE_CALL(
+        api_key=model["api_key"], base_url=model["api_url"], model=model["model_name"],
+        timeout=options["api_timeout"], temperature=model.get("temperature", DEFAULT_TEMPERATURE),
+        preserve_think_tags=True, payload_builder=payload_builder, open_request=open_request,
+        thinking=thinking)
+
+
+def planning_client(model, options):
+    """A coordinator-only client. The planning runtime records each API attempt."""
+    thinking = options["pregame_thinking"] or reasoning_options(model)["thinking_requested"]
+    client = _client(model, options, thinking)
+
+    def call(messages, tools=None):
+        token = API_ROLE.set("initialization")
+        try:
+            return client(messages, tools=tools)
+        finally:
+            API_ROLE.reset(token)
+
+    return call
 
 
 def agent_factory(model, options):
@@ -238,16 +239,10 @@ def agent_factory(model, options):
     reasoning = ({"thinking_requested": True, "reasoning_effort": None}
                  if native_thinking else reasoning_options(model))
     options = {**options, **reasoning, "native_thinking": native_thinking}
-    payload_builder, open_request = _request_handlers(options)
     audit = EpisodeAudit(options["record_dir"], uuid4().hex)
-    settings = dict(api_key=model["api_key"], base_url=model["api_url"],
-                    model=model["model_name"], timeout=options["api_timeout"],
-                    temperature=model.get("temperature", DEFAULT_TEMPERATURE), preserve_think_tags=True,
-                    payload_builder=payload_builder, open_request=open_request)
     thinking = {"main": options["thinking_requested"],
-                "compaction": options["thinking_requested"] and not native_thinking,
-                "initialization": _pregame_thinking(options)}
-    clients = {flag: _NATIVE_CALL(**settings, thinking=flag) for flag in set(thinking.values())}
+                "compaction": options["thinking_requested"] and not native_thinking}
+    clients = {flag: _client(model, options, flag) for flag in set(thinking.values())}
     counts = dict.fromkeys(thinking, 0)
 
     def invoke(role, messages, tools=None):
@@ -278,7 +273,7 @@ def agent_factory(model, options):
                 **{key: response[key] for key in ("request_sha256", "system_fingerprint_sha256")
                    if key in response},
                 "thinking_requested": thinking[role],
-                "reasoning_effort_requested": options.get("reasoning_effort"),
+                "reasoning_effort_requested": model.get("reasoning_effort"),
                 "error": error or response.get("error"), "http_status": response.get("http_status"),
                 "wall_time_seconds": round(time.perf_counter() - tick, 6),
             })
@@ -287,5 +282,4 @@ def agent_factory(model, options):
         return invoke("main", messages, tools)
 
     call.summarize = lambda messages, tools=None: invoke("compaction", messages, tools)
-    call.initialize = lambda messages, tools=None: invoke("initialization", messages, tools)
     return RecordedCompactingAgent(call, options, audit)

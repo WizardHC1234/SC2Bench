@@ -55,21 +55,30 @@ class WorkspaceFiles:
         if name == "read_file":
             content = path.read_text(encoding="utf-8")
             return {"path": relative, "content": content, "characters": len(content)}
+        draft = relative in ("planning.md", "policy.md")
+        previous = None
         line = None
         if name == "edit_file":
-            content = path.read_text(encoding="utf-8")
+            previous = path.read_text(encoding="utf-8")
             old = arguments["old_text"]
-            count = content.count(old) if old else 0
+            count = previous.count(old) if old else 0
             if count != 1:
                 raise ValueError(f"Expected one exact nonempty match; found {count}")
-            line = content[:content.index(old)].count("\n") + 1
-            content = content.replace(old, arguments["new_text"], 1)
+            line = previous[:previous.index(old)].count("\n") + 1
+            content = previous.replace(old, arguments["new_text"], 1)
         else:
             content = arguments["content"]
+            if draft and path.is_file():
+                previous = path.read_text(encoding="utf-8")
+        data = {"path": relative, "characters": len(content), "sha256": digest(content)}
+        if draft and content == previous:
+            data.update(written=False, unchanged=True)
+            if line is not None:
+                data["replacements"] = 0
+            return data
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(content, encoding="utf-8")
-        data = {"path": relative, "written": True, "characters": len(content),
-                "sha256": digest(content)}
+        data["written"] = True
         if line is not None:
             data.update(replacements=1, changed_start_line=line,
                         old_text=old, new_text=arguments["new_text"])

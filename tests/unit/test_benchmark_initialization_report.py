@@ -197,3 +197,58 @@ def test_report_files_include_initialization_but_exclude_orphans_from_case_means
     assert row["all_attempt_output_known"] == "117"
     printed = json.loads(capsys.readouterr().out)
     assert printed["initialization_calls_all_attempts"] == 4
+
+
+@pytest.mark.parametrize("shared", [False, True])
+def test_run_policy_cost_is_counted_once_outside_games(tmp_path, monkeypatch, mixed_usage, capsys, shared):
+    attempts, instances, _ = mixed_usage
+    expected = {("macro", 1): {}, ("macro", 2): {}}
+    instances.pop("orphan")
+    for seed, attempt in enumerate(attempts, 1):
+        attempt.update(seed=seed, valid_for_quota=True, counts_toward_quota=True,
+                       evaluated_status="completed", outcome="victory", assistant_messages=1,
+                       metrics={"model_calls": [{"status": "ok", "role": "main"}]})
+        instances[attempt["instance"]]["rows"] = [api_row("main", 100, 10, 80)]
+    monkeypatch.setattr(report, "ROOT", tmp_path)
+    monkeypatch.setattr(report, "read_attempts", lambda warnings: attempts)
+    monkeypatch.setattr(report, "read_instances", lambda warnings: instances)
+    monkeypatch.setattr(report, "plan_and_classify", lambda rows: (
+        SimpleNamespace(to_dict=lambda: {"suite_id": "fixture"}), expected,
+        {"macro": {"opponent": "harder", "enemy_style": "macro"}},
+    ))
+    settings = {"initialization": {"scope": "run"} if shared else {"max_model_rounds": 200}}
+    (tmp_path / "protocol.json").write_text(json.dumps(settings), encoding="utf-8")
+    (tmp_path / "preflight.json").write_text(json.dumps(api_row("preflight", 7, 1)), encoding="utf-8")
+    init = tmp_path / "initialization"
+    init.mkdir()
+    log = init / "model_calls.jsonl"
+    with log.open("w", encoding="utf-8") as stream:
+        for number, row in enumerate([api_row("initialization", 50, 0, error="retryable"),
+                                      api_row("initialization", 300, 40, 150)], 1):
+            row.pop("role")
+            row.update(round=1, attempt=number, content="private policy" * 10_000)
+            stream.write(json.dumps(row) + "\n")
+    assert report.main(["--record-dir", str(tmp_path), "--debug-report"]) == 0
+    printed = json.loads(capsys.readouterr().out)
+    assert printed["shared_initialization_calls"] == (2 if shared else 0)
+    for filename in ("report.json", "analysis.json"):
+        text = (tmp_path / filename).read_text(encoding="utf-8")
+        assert "private policy" not in text
+        saved = json.loads(text)
+        assert saved["valid_games"] == 2
+        assert saved["all_attempt_usage"]["total"]["calls"] == 2
+        assert saved["averages"]["input_tokens_per_valid_game"] == 100
+        assert saved["by_case"]["macro"]["all_attempt_usage"]["initialization"]["calls"] == 0
+        assert saved["unassigned_api_usage"]["total"]["calls"] == 0
+        assert not saved.get("unmapped_instances")
+        total = saved["whole_experiment_usage_including_preflight"]
+        assert total["calls"] == (5 if shared else 3)
+        assert total["tokens"]["input"]["total_if_all_reported"] == (557 if shared else 207)
+        assert total["tokens"]["output"]["total_if_all_reported"] == (61 if shared else 21)
+        if shared:
+            usage = saved["shared_initialization"]["usage"]
+            assert usage["calls"] == 2 and usage["failed_calls"] == 1
+            assert usage["tokens"]["input"]["known_sum"] == 350
+            assert usage["tokens"]["cache_read"]["missing_calls"] == 1
+        else:
+            assert "shared_initialization" not in saved

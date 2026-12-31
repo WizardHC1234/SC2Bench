@@ -33,7 +33,7 @@ from sc2bench_env.benchmark.runner import _pid_is_alive, _platform_fingerprint
 from sc2bench_env.recording.trajectory import collect_versions
 from agents.react_agent.benchmark_runtime import (
     agent_factory as create_recorded_agent, backend_factory as create_backend, CLEAR_NOTE,
-    reasoning_options,
+    DEFAULT_PREGAME_MODEL, planning_client, reasoning_options,
 )
 from agents.react_agent.token_counting import (
     DEFAULT_TRIGGER_TOKENS, ReferenceTokenCounter, reference_counter_info,
@@ -306,7 +306,8 @@ def main(argv=None):
     parser.add_argument("--skill", choices=(*AVAILABLE_SKILLS, "none"), default="none",
                         help="Use a built-in strategic reference throughout each game")
     parser.add_argument("--pregame-strategy", action="store_true",
-                        help="Generate a separate initial strategy with the same model before each game")
+                        help="Generate one shared strategy before the run and reuse it for all games and retries")
+    parser.add_argument("--pregame-model-key", help=f"Strategy generator (default: {DEFAULT_PREGAME_MODEL})")
     parser.add_argument("--pregame-thinking", action="store_true",
                         help="Request thinking during strategy generation only, leaving gameplay settings unchanged")
     add_guidance_argument(parser)
@@ -327,6 +328,8 @@ def main(argv=None):
         parser.error("--pregame-strategy and --skill cannot be combined")
     if args.pregame_thinking and not args.pregame_strategy:
         parser.error("--pregame-thinking requires --pregame-strategy")
+    if args.pregame_model_key and not args.pregame_strategy:
+        parser.error("--pregame-model-key requires --pregame-strategy")
     try:
         suite = BenchmarkSuite.load(args.suite).with_overrides(terran_formation=args.terran_formation)
         tasks = make_tasks(suite)
@@ -380,9 +383,23 @@ def main(argv=None):
     options.update(reasoning)
     options.update(skill_name=skill_settings["skill"], skill_sha256=skill_settings.get("skill_sha256"))
     from agents.react_agent.initialization import metadata as initialization_metadata
-    initialization = (initialization_metadata(strategic_guidance=args.strategic_guidance,
-                                             thinking_requested=args.pregame_thinking or reasoning["thinking_requested"])
-                      if args.pregame_strategy else None)
+    initialization = pregame_model = None
+    if args.pregame_strategy:
+        from agents.react_agent.initialization.shared import prepare_run_policy, public_openings
+        planner_key = args.pregame_model_key or DEFAULT_PREGAME_MODEL
+        try:
+            openings = public_openings([task["config"] for task in tasks])
+            pregame_model = dict(load_model(args.config, planner_key), temperature=temperature)
+            planner_reasoning = reasoning_options(pregame_model)
+        except ValueError as error:
+            parser.error(f"Pre-game model: {error}")
+        initialization = initialization_metadata(race=openings[0].race,
+            strategic_guidance=args.strategic_guidance, model_name=pregame_model["model_name"],
+            thinking_requested=args.pregame_thinking or planner_reasoning["thinking_requested"])
+        initialization.update(scope="run", model_key=planner_key, temperature=temperature,
+                              maps=[c.map_name for c in openings],
+                              reasoning_effort=planner_reasoning["reasoning_effort"],
+                              service_url_sha256=hashlib.sha256(pregame_model["api_url"].encode()).hexdigest())
     if args.dry_run:
         print(json.dumps({"suite_id": suite.to_dict()["suite_id"], "expected_valid_games": len(tasks),
                           "case_count": len(suite.to_dict()["cases"]), "max_parallel": args.max_parallel,
@@ -443,6 +460,20 @@ def main(argv=None):
         if loaded_skill:
             save_skill_snapshot(HERE, loaded_skill[1], skill_settings["skill_sha256"])
         attempted, valid = previous_attempts(matches, tasks)
+        if args.pregame_strategy:
+            prior = HERE / "protocol.json"
+            expected = None
+            if prior.exists():
+                expected = json.loads(prior.read_text(encoding="utf-8"))["initialization"]["policy_sha256"]
+            if attempted and not expected:
+                raise ValueError("Existing attempts have no verified shared policy")
+            frozen = prepare_run_policy(
+                HERE, openings, backend_factory, planning_client(pregame_model, options),
+                expected_sha256=expected, model_name=initialization["model"],
+                api_attempts=args.api_attempts, verbose=args.debug_logs,
+                strategic_guidance=args.strategic_guidance, thinking_requested=initialization["thinking_requested"])
+            initialization["policy_sha256"] = frozen["sha256"]
+            options["shared_policy"] = frozen
         atomic_json(HERE / "process.json", {
             "coordinator_pid": os.getpid(), "coordinator_create_time": psutil.Process(os.getpid()).create_time(),
             "started_at": now(), "command": sys.argv, "workspace": str(ROOT),

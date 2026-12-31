@@ -95,7 +95,7 @@ def test_all_builtin_skills_are_discovered_and_nonempty():
         if name not in builtin:
             assert text.strip()
             continue
-        if name == "terran/production-efficiency":
+        if name == "terran/three-base-bio-tank":
             assert [line for line in text.splitlines() if line.startswith("## ")] == [
                 "## Overall Strategy", "## Macro Management", "## Military Strategy"]
             assert "**Opening and Build Order**" in text and "**Production Priorities**" in text

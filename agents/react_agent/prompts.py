@@ -33,11 +33,9 @@ ADVANCE_REMINDER = (
     "Keep advance separate from every action and query."
 )
 POLICY_GUIDANCE = (
-    "Follow the strategy below as your primary plan throughout the match. "
-    "At each decision, compare the current observation and pending orders with the plan's "
-    "goals for this stage. Prioritize actions that close gaps, including missing prerequisites. "
-    "Verify the stated conditions before committing to an attack. "
-    "Adjust the plan when the observed situation requires it, and resume it when feasible."
+    "Use the following strategy as a reference throughout the match. "
+    "At each decision, compare the current observation and pending orders with the strategy's goals for this stage. "
+    "Use any gaps to guide your priorities, adapting to the current game state and the opponent's actions."
 )
 NO_TOOLS = (
     "No tool was called. Game time and orders are unchanged. "

@@ -2,20 +2,31 @@
 
 ## Overall Strategy
 
-- <Summarize the playstyle and how the strategy aims to win.>
+**Game Plan**
+
+- <Summarize the playstyle and how it leads to victory.>
+
+**Target Composition**
+
+- <Give the intended numbers of bases and gas structures. The full roster is independent of attack timing.>
 - At 200 supply — <count> workers, <count> <unit>, <count> <unit>, ...
 
 ## Macro Management
 
 **Opening and Build Order**
 
-<Number the stages. Give each stage's timing or trigger and target counts by unit type, including support. Show what runs in parallel and what must finish first. Update cumulative counts for workers, bases, gas structures, production facilities and add-ons as they change.>
+<Number the key steps by time or trigger. Carry over the cumulative worker, base, gas, facility and unit counts that guide each step. Show what starts together and which prerequisites, supply increases or upgrades matter.>
 
 **Production Priorities**
 
-- <State what to keep producing, how to use spare resources or capacity, and what to defer under pressure.>
+- <State what to keep producing, what to defer under pressure and how to use spare resources.>
 
 ## Military Strategy
 
-- <Describe what to scout and how to counter likely threats.>
-- <Give conditions for attacking, defending, reinforcing and withdrawing based on both armies and timing.>
+**Scouting and Adaptation**
+
+- <Identify what to scout and how enemy units, defenses or technology would change the plan.>
+
+**Combat Plan**
+
+- <Describe when and where to attack or defend, which forces can take part, and when to reinforce, withdraw or regroup.>

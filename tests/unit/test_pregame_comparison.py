@@ -91,7 +91,7 @@ def test_two_groups_use_existing_benchmark_identically_and_run_sequentially(tmp_
     baseline, strategy = commands
     assert baseline[:3] == [comparison.sys.executable, "-m", "agents.react_agent.benchmark"]
     assert "--pregame-strategy" not in baseline
-    assert strategy[-1] == "--pregame-strategy"
+    assert strategy[-3:] == ["--pregame-model-key", "deepseek-v4.1-flash", "--pregame-strategy"]
     for command in commands:
         assert ("--strategic-guidance" in command) == guidance
         assert ("--no-strategic-guidance" in command) == (not guidance)
@@ -101,7 +101,7 @@ def test_two_groups_use_existing_benchmark_identically_and_run_sequentially(tmp_
         assert all(command[command.index(flag) + 1] == value for flag, value in expected.items())
     normalized = [command[:command.index("--record-dir") + 1] + ["RECORD"]
                   + command[command.index("--record-dir") + 2:] for command in commands]
-    assert normalized[0] == normalized[1][:-1]
+    assert normalized[0] == normalized[1][:-3]
     state = json.loads((root / "comparison.json").read_text())
     assert state["status"] == "completed"
     assert state["source_commit"] == "test-source-commit"

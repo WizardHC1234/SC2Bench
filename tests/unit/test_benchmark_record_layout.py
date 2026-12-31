@@ -28,10 +28,12 @@ def test_console_capture_can_be_disabled_without_losing_records(tmp_path, parall
         assert {"episode.txt", "session.json", "metrics.json"} <= {p.name for p in directory.iterdir()}
 
 
-@pytest.mark.parametrize("reasoning_effort", [None, "medium"])
-def test_shared_tokenizer_compaction_usage_and_resume_end_to_end(tmp_path, reasoning_effort):
+@pytest.mark.parametrize("reasoning_effort,pregame", [(None, False), ("medium", False), ("medium", True)])
+def test_shared_tokenizer_compaction_usage_and_resume_end_to_end(tmp_path, reasoning_effort, pregame):
     pytest.importorskip("cloudpickle")
+    from tests.unit.test_pregame_initialization import POLICY, plan
     received = []
+    planning = []
 
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, *args):
@@ -39,10 +41,19 @@ def test_shared_tokenizer_compaction_usage_and_resume_end_to_end(tmp_path, reaso
 
         def do_POST(self):
             data = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
-            received.append(data)
+            planner = data["model"] == "deepseek-v4.1-flash"
+            (planning if planner else received).append(data)
             summary = str(data["messages"][-1].get("content", "")).startswith("Summarize the supplied")
             message = {"role": "assistant", "content": "Earlier actions were submitted." if summary else "<think>" + "historical note " * 80 + "</think>Continue the current plan."}
-            if not summary:
+            if planner:
+                calls = [
+                    ("write_file", {"path": "planning.md", "content": plan()}),
+                    ("write_file", {"path": "policy.md", "content": POLICY}),
+                ] if len(planning) == 1 else [("submit_strategy", {"path": "policy.md"})]
+                message["tool_calls"] = [{"id": uuid4().hex, "type": "function", "function": {
+                    "name": name, "arguments": json.dumps(args),
+                }} for name, args in calls]
+            elif not summary:
                 message["tool_calls"] = [{"id": uuid4().hex, "type": "function", "function": {
                     "name": "advance", "arguments": json.dumps({"seconds": 1}),
                 }}]
@@ -68,7 +79,11 @@ def test_shared_tokenizer_compaction_usage_and_resume_end_to_end(tmp_path, reaso
     }
     if reasoning_effort is not None:
         model.update(is_reasoning=True, reasoning_effort=reasoning_effort)
-    config.write_text(json.dumps({"default_model_key": "mock", "llm_agents_pool": {"mock": model}}))
+    pool = {"mock": model}
+    if pregame:
+        pool["deepseek-v4.1-flash"] = dict(api_url=model["api_url"], api_key="test-private-key",
+                                           model_name="deepseek-v4.1-flash")
+    config.write_text(json.dumps({"default_model_key": "mock", "llm_agents_pool": pool}))
     suite = tmp_path / "suite.json"
     suite.write_text(json.dumps({"schema_version": "1", "suite_id": "layout", "suite_version": "1",
         "purpose": "evaluation", "repetitions": 2, "game_seeds": [1, 2], "max_decisions": 20,
@@ -80,6 +95,8 @@ def test_shared_tokenizer_compaction_usage_and_resume_end_to_end(tmp_path, reaso
                "--config", str(config), "--suite", str(suite), "--record-dir", str(record),
                "--backend", "fake", "--max-parallel", "2",
                "--trigger-tokens", "1", "--direct-http"]
+    if pregame:
+        command.append("--pregame-strategy")
     try:
         dry = subprocess.run(command + ["--dry-run"], cwd=root, capture_output=True, text=True, timeout=30)
         assert dry.returncode == 0, dry.stderr
@@ -90,6 +107,16 @@ def test_shared_tokenizer_compaction_usage_and_resume_end_to_end(tmp_path, reaso
         report = json.loads((record / "report.json").read_text())
         assert report["status"] == "complete", report
         assert report["valid_games"] == 2
+        if pregame:
+            assert len(planning) == 2
+            assert all(r["thinking"] == {"type": "disabled"} and "reasoning_effort" not in r for r in planning)
+            review = json.loads(planning[1]["messages"][-1]["content"])["data"]["review"]
+            assert review == {"planning.md": plan(), "policy.md": POLICY}
+            assert report["shared_initialization"]["usage"]["calls"] == 2
+            assert report["whole_experiment_usage_including_preflight"]["calls"] == len(received) + 2
+            assert all(POLICY in r["messages"][0]["content"] for r in received if r.get("tools"))
+            assert all("private budget marker" not in json.dumps(r) for r in received)
+            assert len(list(record.rglob("submission.json"))) == 1
         assert report["all_attempt_usage"]["total"]["calls"] == len(received)
         assert report["all_attempt_usage"]["total"]["tokens"]["input"]["total_if_all_reported"] == 128 * len(received)
         assert report["all_attempt_usage"]["total"]["matched_cache_sample"]["hit_rate"] == .5
@@ -133,6 +160,7 @@ def test_shared_tokenizer_compaction_usage_and_resume_end_to_end(tmp_path, reaso
         resumed = subprocess.run(command, cwd=root, capture_output=True, text=True, timeout=90)
         assert resumed.returncode == 0, resumed.stdout + resumed.stderr
         assert len(received) == before, "Resume replayed already completed games"
+        assert len(planning) == (2 if pregame else 0), "Resume generated another policy"
     finally:
         server.shutdown()
         server.server_close()
