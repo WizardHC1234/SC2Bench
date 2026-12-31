@@ -11,7 +11,9 @@ pytestmark = pytest.mark.skipif(
 
 
 def test_real_serial_runner_writes_only_episode_files_and_one_batch_summary(tmp_path, monkeypatch):
+    from sc2bench_env import AgentTurn
     from sc2bench_env.benchmark import BenchmarkRunner, BenchmarkSuite
+    from sc2bench_env.interface.tools import ToolCall
     from tests.helpers.terran_baseline import DEFAULT_SUITE
 
     data = BenchmarkSuite.load(DEFAULT_SUITE).to_dict()
@@ -23,11 +25,11 @@ def test_real_serial_runner_writes_only_episode_files_and_one_batch_summary(tmp_
     suite = BenchmarkSuite.from_dict(data)
 
     monkeypatch.setenv("SC2BENCH_OUTPUT_DIR", str(tmp_path))
-    runner = BenchmarkRunner()
-    result = runner.run(
-        suite,
-        lambda: lambda _request: [{"name": "advance", "arguments": {"seconds": 1}}],
-    )
+    def advance_once(request):
+        request.call_tool(ToolCall("advance", {"seconds": 1}))
+        return AgentTurn()
+
+    result = BenchmarkRunner().run(suite, lambda: advance_once)
     row = result["episodes"][0]
     assert result["suite"]["sha256"] == suite.sha256
     assert row["case_id"] == "short_sc2_smoke" and row["repetition"] == 1
@@ -39,7 +41,7 @@ def test_real_serial_runner_writes_only_episode_files_and_one_batch_summary(tmp_
     assert result["output_paths"]["record_dir"] == str(tmp_path / "records")
     directory = Path(row["record_directory"]).resolve()
     assert {path.name for path in directory.iterdir()} == {
-        "episode.txt", "session.json", "metrics.json", "log.txt", "replay.SC2Replay",
+        "episode.txt", "session.json", "metrics.json", "log.txt", "replay.SC2Replay", "evaluation.jsonl.gz",
     }
     batch_dir = Path(result["output_paths"]["batch_dir"])
     assert directory.parent == batch_dir / "episodes"
